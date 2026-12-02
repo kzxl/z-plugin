@@ -185,6 +185,7 @@ try {
   const html = renderWikiViewerHtml(xssData);
   ok(html.includes('id="diagramSvg"') && html.includes('id="mermaidSource"'), 'viewer contains inline SVG diagram and Mermaid panel');
   ok(html.includes('id="loadingOverlay"') && html.includes('id="emptyOverlay"') && html.includes('id="errorBanner"'), 'viewer implements 4-state UI containers');
+  ok(html.includes('ui/notifications/tool-result') && html.includes('ui/notifications/host-context-changed') && html.includes('com.google.antigravity/toggle-aux-pane'), 'viewer implements Antigravity MCP App side-pane protocol');
   ok(!/<script[^>]+src=["']https?:/i.test(html), 'viewer loads zero external CDN scripts');
   ok(!html.includes('<script>alert(1)</script>'), 'viewer safely escapes embedded JSON payloads');
 
@@ -264,6 +265,23 @@ try {
   });
 
   await runMcpSession('plugins/z-brain/scripts/mcp-server.mjs', async (rpc) => {
+    const toolsRes = await rpc('tools/list', {});
+    const wikiTool = (toolsRes.result?.tools || []).find((t) => t.name === 'zbrain_wiki');
+    const entrypoints = wikiTool?._meta?.['com.google.antigravity/ui']?.entrypoints || [];
+    ok(
+      entrypoints.some((e) => e.type === 'aux_pane' && e.title === 'Repo Wiki')
+        && entrypoints.some((e) => e.type === 'global' && e.title === 'Repo Wiki'),
+      'zbrain_wiki exposes aux_pane and global Antigravity entrypoints'
+    );
+
+    const defaultRes = await rpc('tools/call', { name: 'zbrain_wiki', arguments: { workspace: repoDir } });
+    ok(
+      !defaultRes.result?.isError
+        && (defaultRes.result?.content?.[0]?.text || '').includes('[Z-BRAIN WIKI L0]')
+        && Array.isArray(defaultRes.result?.structuredContent?.modules),
+      'zbrain_wiki() with omitted action returns L0 map + structuredContent for side pane'
+    );
+
     const mapRes = await rpc('tools/call', { name: 'zbrain_wiki', arguments: { action: 'map', workspace: repoDir } });
     ok(!mapRes.result?.isError && (mapRes.result?.content?.[0]?.text || '').includes('[Z-BRAIN WIKI L0]'), 'zbrain_wiki(map) responds via MCP');
 

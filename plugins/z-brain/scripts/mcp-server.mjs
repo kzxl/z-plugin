@@ -263,15 +263,26 @@ const TOOLS = [
   },
   {
     name: 'zbrain_wiki',
+    title: 'Repo Wiki',
     description:
-      'Repo Wiki knowledge base: deterministic topology init, L0 architecture map, L1 module card, FTS5 search, semantic enrichment, stale check, bidirectional .z-wiki/ sync, and interactive SVG/Mermaid viewer.',
+      'Repo Wiki knowledge base: deterministic topology init, L0 architecture map, L1 module card, FTS5 search, semantic enrichment, stale check, bidirectional .z-wiki/ sync, and built-in interactive SVG/Mermaid viewer.',
+    _meta: {
+      'ui/resourceUri': WIKI_PANEL_URI,
+      ui: { resourceUri: WIKI_PANEL_URI, visibility: ['model', 'app'] },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: 'Repo Wiki' },
+          { type: 'global', title: 'Repo Wiki' }
+        ]
+      }
+    },
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
           enum: ['init', 'map', 'page', 'search', 'update', 'stale', 'sync', 'view'],
-          description: 'Wiki action to perform (default: map)'
+          description: 'Wiki action to perform (defaults to built-in view when omitted)'
         },
         slug: { type: 'string', description: 'Module or page slug (for page/update, e.g. "overview" or "plugins/z-token")' },
         query: { type: 'string', description: 'Search keywords (for action="search")' },
@@ -499,7 +510,19 @@ async function handleToolCall(name, args) {
 
     case 'zbrain_wiki': {
       const workspace = resolveWorkspace(args.workspace || process.env.Z_PLUGIN_WORKSPACE || process.cwd());
-      const action = args.action || 'map';
+      const action = args.action || 'default_view';
+      if (action === 'default_view') {
+        const data = await collectWikiViewerData(db, workspace, { autoInit: true });
+        const text = getWikiL0Map(db, workspace, { budgetChars: args.budget || 2400 });
+        return {
+          content: [{ type: 'text', text }],
+          structuredContent: data,
+          _meta: {
+            'ui/resourceUri': WIKI_PANEL_URI,
+            ui: { resourceUri: WIKI_PANEL_URI },
+          },
+        };
+      }
       if (action === 'init') {
         const res = await initWiki(db, workspace, {
           outDir: args.out || '.z-wiki',
@@ -560,11 +583,11 @@ async function handleToolCall(name, args) {
           autoInit: true,
         });
         return {
-          content: [{ type: 'text', text: `Generated interactive Repo Wiki viewer (${res.moduleCount} modules, ${res.edgeCount} edges, ${res.staleCount} stale): ${res.outPath}` }],
+          content: [{ type: 'text', text: `Repo Wiki viewer ready (${res.moduleCount} modules, ${res.edgeCount} edges, ${res.staleCount} stale): ${res.outPath}` }],
           structuredContent: res.data,
           _meta: {
             'ui/resourceUri': WIKI_PANEL_URI,
-            ui: { resourceUri: WIKI_PANEL_URI, showInline: true, preferredDisplayMode: 'inline', prefersBorder: true },
+            ui: { resourceUri: WIKI_PANEL_URI },
           },
         };
       }
@@ -656,7 +679,7 @@ rl.on('line', (line) => {
               text: renderWikiViewerHtml(data),
               _meta: {
                 'ui/resourceUri': WIKI_PANEL_URI,
-                ui: { resourceUri: WIKI_PANEL_URI, showInline: true, preferredDisplayMode: 'inline', prefersBorder: true }
+                ui: { resourceUri: WIKI_PANEL_URI, prefersBorder: false }
               }
             }
           ]

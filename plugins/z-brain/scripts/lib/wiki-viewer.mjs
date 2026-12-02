@@ -147,7 +147,18 @@ button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px so
 .btn.active{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
 .workspace{display:grid;grid-template-columns:250px minmax(360px,1fr) 360px;min-height:0;overflow:hidden}
 @media (max-width:1080px){.workspace{grid-template-columns:220px 1fr 310px}}
-@media (max-width:860px){.workspace{grid-template-columns:1fr;grid-template-rows:200px 360px 1fr;overflow:auto}}
+@media (max-width:860px){.workspace{grid-template-columns:1fr;grid-template-rows:170px 340px 1fr;overflow:auto}}
+@media (max-width:780px){
+  .topbar{flex-wrap:wrap;height:auto;min-height:44px;padding:6px 10px;gap:6px}
+  .app{grid-template-rows:auto 1fr}
+  .stats-bar{margin-left:0}
+  .workspace{grid-template-columns:1fr;grid-template-rows:160px 340px minmax(220px,auto);overflow:auto}
+  .sidebar{border-right:0;border-bottom:1px solid var(--border)}
+  .inspector{border-left:0;border-top:1px solid var(--border)}
+}
+@media (max-width:520px){
+  .stats-bar .pill:not(.ok):not(.warn){display:none}
+}
 .sidebar{display:flex;flex-direction:column;border-right:1px solid var(--border);background:var(--surface);min-height:0}
 .sidebar-head{padding:8px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:6px}
 .search{width:100%;padding:5px 8px;border:1px solid var(--border);border-radius:5px;background:var(--bg);font-size:12px}
@@ -201,7 +212,9 @@ svg#diagramSvg{width:100%;height:100%;display:block}
 .md-body code{font-family:var(--mono);font-size:11px;padding:1px 4px;border-radius:3px;background:var(--surface-2)}
 .md-body pre{padding:8px;border:1px solid var(--border);border-radius:5px;background:var(--bg);overflow:auto;font-family:var(--mono);font-size:11px}
 .cite-list{display:flex;flex-direction:column;gap:4px}
-.cite-row{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg)}
+.cite-row{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);width:100%;text-align:left}
+button.cite-row{cursor:pointer}
+button.cite-row:hover{border-color:var(--accent);background:var(--surface-2)}
 .cite-sym{font-family:var(--mono);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cite-loc{font-family:var(--mono);color:var(--muted);font-size:11px;flex:none}
 .gotcha-card{padding:7px 9px;border:1px solid var(--border);border-left:3px solid var(--warn);border-radius:4px;background:var(--bg);font-size:11.5px}
@@ -583,7 +596,7 @@ svg#diagramSvg{width:100%;height:100%;display:block}
     if (cites.length > 0) {
       html += '<div><div class="section-label">Code Citations (' + cites.length + ')</div><div class="cite-list">'
         + cites.slice(0, 12).map(function (c) {
-            return '<div class="cite-row"><span class="cite-sym">' + esc(c.symbol) + '</span><span class="cite-loc">' + esc(c.file + ':' + c.line) + '</span></div>';
+            return '<button type="button" class="cite-row" data-open-file="' + esc(c.file) + '" title="Open ' + esc(c.file) + '"><span class="cite-sym">' + esc(c.symbol) + '</span><span class="cite-loc">' + esc(c.file + ':' + c.line) + '</span></button>';
           }).join("")
         + '</div></div>';
     }
@@ -600,6 +613,44 @@ svg#diagramSvg{width:100%;height:100%;display:block}
     el.querySelectorAll("[data-jump]").forEach(function (btn) {
       btn.addEventListener("click", function () { selectModule(btn.getAttribute("data-jump")); });
     });
+    el.querySelectorAll("[data-open-file]").forEach(function (btn) {
+      btn.addEventListener("click", function () { openCitationInSidePane(btn.getAttribute("data-open-file")); });
+    });
+  }
+
+  function toFileUri(ws, relFile) {
+    var base = String(ws || "").replace(/\\\\/g, "/").replace(/\\/+$/, "");
+    var rel = String(relFile || "").replace(/\\\\/g, "/").replace(/^\\/+/, "");
+    if (!base || !rel) return "";
+    var joined = base + "/" + rel;
+    return joined.startsWith("/") ? "file://" + joined : "file:///" + joined;
+  }
+
+  function openCitationInSidePane(relFile) {
+    if (!inIframe || !data.workspace) return;
+    var uri = toFileUri(data.workspace, relFile);
+    if (!uri) return;
+    rpcCall("com.google.antigravity/toggle-aux-pane", { tabType: "fileView", uri: uri }).catch(function () {});
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    if (ctx.theme === "light" || ctx.theme === "dark") {
+      document.documentElement.setAttribute("data-theme", ctx.theme);
+    }
+    var vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === "object") {
+      var st = document.documentElement.style;
+      Object.keys(vars).forEach(function (k) {
+        if (k.indexOf("--") === 0 && typeof vars[k] === "string") st.setProperty(k, vars[k]);
+      });
+      if (vars["--color-background-primary"]) st.setProperty("--bg", vars["--color-background-primary"]);
+      if (vars["--color-background-secondary"]) st.setProperty("--surface", vars["--color-background-secondary"]);
+      if (vars["--color-background-tertiary"]) st.setProperty("--surface-2", vars["--color-background-tertiary"]);
+      if (vars["--color-text-primary"]) st.setProperty("--fg", vars["--color-text-primary"]);
+      if (vars["--color-text-secondary"]) st.setProperty("--muted", vars["--color-text-secondary"]);
+      if (vars["--color-border-primary"]) st.setProperty("--border", vars["--color-border-primary"]);
+    }
   }
 
   function renderMermaidPanel() {
@@ -662,6 +713,22 @@ svg#diagramSvg{width:100%;height:100%;display:block}
     window.addEventListener("message", function (e) {
       var msg = e.data;
       if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+      if (msg.method === "ping" && msg.id !== undefined) {
+        window.parent.postMessage({ jsonrpc: "2.0", id: msg.id, result: {} }, "*");
+        return;
+      }
+      if (msg.method === "ui/notifications/tool-result") {
+        var sc = msg.params && (msg.params.structuredContent || msg.params.structured_content);
+        if (sc && Array.isArray(sc.modules)) {
+          data = sc;
+          renderAll(true);
+        }
+        return;
+      }
+      if (msg.method === "ui/notifications/host-context-changed") {
+        applyHostContext(msg.params);
+        return;
+      }
       if (msg.id !== undefined && pendingRpc[msg.id]) {
         var p = pendingRpc[msg.id]; delete pendingRpc[msg.id];
         if (msg.error) p.reject(new Error(msg.error.message || "RPC error"));
@@ -781,7 +848,8 @@ svg#diagramSvg{width:100%;height:100%;display:block}
       appInfo: { name: "z-brain-wiki", version: "1.0.0" },
       appCapabilities: {},
       protocolVersion: "2025-11-21"
-    }).then(function () {
+    }).then(function (initRes) {
+      if (initRes && initRes.hostContext) applyHostContext(initRes.hostContext);
       window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
     }).catch(function () {});
   }
