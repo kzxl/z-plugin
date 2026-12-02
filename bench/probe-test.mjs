@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { createProbeEngine } from '../plugins/z-probe/scripts/lib/probe-engine.mjs';
 import { openStore } from '../plugins/z-probe/scripts/lib/store.mjs';
 import { SEVERITY_FLOOR } from '../plugins/z-probe/scripts/lib/epistemic.mjs';
+import { scanSurface } from '../plugins/z-probe/scripts/lib/surface-scanner.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -387,6 +388,107 @@ try {
   );
   ok(mcpOut.planData.planned_count === 1 && mcpOut.recData.recorded.outcome === 'CAUGHT_BUG', 'T10b full 5-tool MCP workflow completed cleanly');
   ok(SEVERITY_FLOOR === 0.75, 'T10c Catastrophic Severity Floor constant verified');
+
+  // T11: Zero false-positive noise on comments, imports, and non-sink Error templates
+  const noiseRelPath = 'src/noise-only.mjs';
+  fs.writeFileSync(
+    path.join(tmpDir, noiseRelPath),
+    [
+      '// Asynchronous backoff & retry comment mentioning SQLITE_BUSY',
+      "import { helper } from './sub/helper.mjs';",
+      'export function formatMsg(n) {',
+      '  return new Error(`Failed after ${n} attempts`);',
+      '}'
+    ].join('\n'),
+    'utf8'
+  );
+  const noiseScan = await scanSurface({ cwd: tmpDir, files: [noiseRelPath] });
+  ok(noiseScan.active_axes.length === 0 && noiseScan.anchors.length === 0, 'T11 comments, imports, and plain Error templates produce zero false-positive anchors');
+
+  // T12: Structural detectors (MISSING_FINALLY_GUARD and TOCTOU_CHECK_THEN_ACT)
+  const structRelPath = 'src/structural-risks.mjs';
+  fs.writeFileSync(
+    path.join(tmpDir, structRelPath),
+    [
+      'export class Worker {',
+      '  async run() {',
+      '    this.processing = true;',
+      '    await stepOne();',
+      '    this.processing = false;',
+      '  }',
+      '}',
+      'export function claimSlot(db, key) {',
+      '  const current = getMeta(db, key);',
+      '  if (current && current.active) return false;',
+      '  setMeta(db, key, { active: true });',
+      '  return true;',
+      '}'
+    ].join('\n'),
+    'utf8'
+  );
+  const structScan = await scanSurface({ cwd: tmpDir, files: [structRelPath] });
+  ok(
+    structScan.structural_findings.some((f) => f.pattern_id === 'MISSING_FINALLY_GUARD'),
+    'T12a detects MISSING_FINALLY_GUARD structural risk'
+  );
+  ok(
+    structScan.structural_findings.some((f) => f.pattern_id === 'TOCTOU_CHECK_THEN_ACT'),
+    'T12b detects TOCTOU_CHECK_THEN_ACT structural risk'
+  );
+
+  // T13: Behavioral coverage gap & dead mock detection
+  const workerRelPath = 'src/worker.mjs';
+  fs.writeFileSync(
+    path.join(tmpDir, workerRelPath),
+    'export function run() { return 1; }\nexport function clear() { return 0; }\n',
+    'utf8'
+  );
+  fs.mkdirSync(path.join(tmpDir, 'tests'), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpDir, 'tests', 'worker-test.mjs'),
+    [
+      "import { run } from '../src/worker.mjs';",
+      'class MockFailWorker {}',
+      '// Fail with SQLITE_BUSY only in comment',
+      'if (run() !== 1) throw new Error("unexpected");'
+    ].join('\n'),
+    'utf8'
+  );
+  const covScan = await scanSurface({ cwd: tmpDir, files: [workerRelPath] });
+  const workerCov = covScan.coverage[workerRelPath];
+  ok(workerCov.status === 'HAPPY_PATH_ONLY', 'T13a flags test suite lacking real fault paths/coverage as HAPPY_PATH_ONLY');
+  ok(workerCov.untested_methods.includes('clear'), 'T13b detects untested public method clear()');
+  ok(workerCov.suspicious_dead_mocks.includes('MockFailWorker'), 'T13c detects unused MockFailWorker declaration');
+  ok(covScan.coverage_gaps.includes(workerRelPath), 'T13d includes HAPPY_PATH_ONLY file in coverage_gaps');
+
+  // T14: Real dogfood regression on harvest-queue.mjs + leader.mjs
+  const dogfoodScan = await scanSurface({
+    cwd: root,
+    files: [
+      'plugins/z-brain/scripts/lib/harvest-queue.mjs',
+      'plugins/z-brain/scripts/lib/leader.mjs'
+    ],
+    prompt: 'concurrency lock retry'
+  });
+  const dogfoodBytes = Buffer.byteLength(JSON.stringify(dogfoodScan, null, 2), 'utf8');
+  ok(
+    !dogfoodScan.active_axes.some((a) => a.axis === 'AUTH_SECURITY_INJECTION'),
+    'T14a zero false AUTH_SECURITY_INJECTION on Error template strings'
+  );
+  ok(
+    dogfoodScan.structural_findings.some((f) => f.pattern_id === 'MISSING_FINALLY_GUARD' && f.source_ref.includes('harvest-queue.mjs')),
+    'T14b detects real MISSING_FINALLY_GUARD in harvest-queue.mjs'
+  );
+  ok(
+    dogfoodScan.structural_findings.some((f) => f.pattern_id === 'TOCTOU_CHECK_THEN_ACT' && f.source_ref.includes('leader.mjs')),
+    'T14c detects real TOCTOU_CHECK_THEN_ACT in leader.mjs'
+  );
+  ok(
+    dogfoodScan.coverage['plugins/z-brain/scripts/lib/harvest-queue.mjs']?.status === 'HAPPY_PATH_ONLY' &&
+    dogfoodScan.coverage['plugins/z-brain/scripts/lib/harvest-queue.mjs']?.suspicious_dead_mocks?.includes('MockLockQueue'),
+    'T14d detects HAPPY_PATH_ONLY + unused MockLockQueue in bench/harvest-queue-test.mjs'
+  );
+  ok(dogfoodBytes < 6500, `T14e compact surface payload < 6500 B (got ${dogfoodBytes} B)`);
 
   console.log('\nall z-probe tests passed!');
 } finally {
