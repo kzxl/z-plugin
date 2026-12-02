@@ -27,7 +27,7 @@ Autonomous Software Craftsmanship & Canonical Design System Engine for autonomou
 
 | Group | Rule IDs | Scope |
 | :--- | :--- | :--- |
-| **UI Visual, Motion & Ergonomics** | `AS-01`..`AS-12` | Token discipline (no arbitrary hex), neutral black elevation, one-shot compositor motion & GSAP allowlist (`AS-03a..f`), rectangular radius, icon/no-emoji chrome, flat surfaces (no gradients), dense row bands & zebra opt-in (`AS-07z`), WCAG 2.1 AA contrast & no `backdrop-blur`, `:focus-visible` & native desktop focus, chart restraint, verb-first copy & no placeholders, 4-state matrix |
+| **UI Visual, Motion & Ergonomics** | `AS-01`..`AS-12` | Token discipline (no arbitrary hex), neutral black elevation, one-shot compositor motion & GSAP allowlist (`AS-03a..f`), rectangular radius, icon/no-emoji chrome, flat surfaces (no gradients), dense row bands, zebra opt-in (`AS-07z`) & responsive fixed-width guard (`AS-07r`), WCAG 2.1 AA contrast & no `backdrop-blur`, `:focus-visible`, `img` `alt`, icon-button & input A11y (`AS-09a..c`) + native desktop focus, chart restraint, verb-first copy & no placeholders, 4-state matrix |
 | **Interaction & Structure** | `AS-I1`, `AS-S1` | No dead click handlers/links; no nested `<Card><Card>` wrappers |
 | **Desktop ERP Runtime** | `AS-D1`..`AS-D4` | DevExpress `BeginUpdate`/`EndUpdate` wrapping around loop mutations, WinForms wait indicator on async work, WPF `Dispatcher.InvokeAsync` inside `async` methods, centralized font definitions |
 | **Code Hygiene** | `AS-C1`..`AS-C5` | Self-documenting names (diff-scoped), no commented-out dead code, no AI attribution metadata in source |

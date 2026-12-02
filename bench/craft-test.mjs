@@ -507,4 +507,42 @@ ok(viScaffold.language === 'vi' && viScaffold.code.includes('Thử lại') && !v
 const viScaffoldLint = lintUiContent(viScaffold.code, viScaffold.filename);
 ok(viScaffoldLint.passed && viScaffoldLint.score === 100, `Vietnamese React scaffold passes linter 100/100 (got: ${JSON.stringify(viScaffoldLint.violations)})`);
 
+console.log('10. z-craft: static A11y (AS-09a..c), responsive (AS-07r) & 4-state fetch (AS-12)');
+
+// AS-09a: img alt
+const badImg = lintUiContent('export const A = () => <img src="/logo.png" />;', 'ImgBad.tsx');
+ok(badImg.violations.some((v) => v.ruleId === 'AS-09a' && v.severity === 'error'), 'AS-09a catches <img> without alt');
+const goodImg = lintUiContent('export const A = () => <div><img src="/logo.png" alt="Company logo" /><img src="/decor.png" alt="" /></div>;', 'ImgGood.tsx');
+ok(goodImg.passed && goodImg.violations.length === 0, 'AS-09a allows alt="text" and decorative alt=""');
+
+// AS-09b: icon-only button (including arrow-function onClick with =>)
+const badIconBtn = lintUiContent('export const B = ({ onClose }: Props) => <button type="button" onClick={() => onClose()}><svg viewBox="0 0 24 24"><path d="M6 6l12 12"/></svg></button>;', 'IconBtnBad.tsx');
+ok(badIconBtn.violations.some((v) => v.ruleId === 'AS-09b' && v.severity === 'error'), 'AS-09b catches icon-only <button> without aria-label even with arrow onClick');
+const goodIconBtn = lintUiContent('export const B = ({ onClose }: Props) => <div><button type="button" aria-label="Close" onClick={() => onClose()}><svg viewBox="0 0 24 24"><path d="M6 6l12 12"/></svg></button><button type="button" onClick={onClose}><CloseIcon /> Close</button></div>;', 'IconBtnGood.tsx');
+ok(goodIconBtn.passed && goodIconBtn.violations.length === 0, 'AS-09b allows aria-label and icon + visible text');
+
+// AS-09c: placeholder-only input
+const badInput = lintUiContent('export const C = () => <input type="text" placeholder="Search orders..." />;', 'InputBad.tsx');
+ok(badInput.violations.some((v) => v.ruleId === 'AS-09c' && v.severity === 'warning'), 'AS-09c catches placeholder-only <input> without label or id');
+const goodInput = lintUiContent('export const C = () => <div><input id="search" placeholder="Search orders..." /><input aria-label="Search" placeholder="Search..." /><label>Email <input placeholder="a@b.co" /></label></div>;', 'InputGood.tsx');
+ok(goodInput.passed && goodInput.violations.length === 0, 'AS-09c allows id, aria-label, and enclosing <label>');
+
+// AS-12: async fetch missing loading/error states
+const badFetch = lintUiContent('export function Orders() { const [rows, setRows] = useState([]); useEffect(() => { fetch("/api/orders").then(r => r.json()).then(setRows); }, []); return <ul>{rows.map(r => <li key={r.id}>{r.id}</li>)}</ul>; }', 'OrdersBad.tsx');
+ok(badFetch.violations.some((v) => v.ruleId === 'AS-12' && v.severity === 'warning'), 'AS-12 catches fetch() component missing loading & error states');
+const goodFetch = lintUiContent('export function Orders() { const { data, isLoading, error } = useQuery({ queryKey: ["orders"], queryFn: () => fetch("/api/orders") }); if (isLoading) return <div aria-busy="true" />; if (error) return <div role="alert">Failed</div>; return <div>{data?.length}</div>; }', 'OrdersGood.tsx');
+ok(goodFetch.passed && goodFetch.violations.length === 0, 'AS-12 passes when loading and error states are handled');
+const mutationOnly = lintUiContent('export function SaveBtn() { const onSave = () => axios.post("/api/orders", {}); return <button type="button" onClick={onSave}>Save</button>; }', 'MutationOnly.tsx');
+ok(mutationOnly.passed && mutationOnly.violations.length === 0, 'AS-12 does not trigger on mutation-only axios.post');
+
+// AS-07r: fixed width >= 768px without overflow-x-auto / max-w-*
+const badWidth = lintUiContent('export const W = () => <div className="w-[1024px]">Wide</div>;', 'WidthBad.tsx');
+ok(badWidth.violations.some((v) => v.ruleId === 'AS-07r' && v.severity === 'warning'), 'AS-07r catches unguarded fixed width >= 768px');
+const goodWidth = lintUiContent('export const W = () => <div className="overflow-x-auto"><div className="w-[1024px] max-w-[1024px]">Wide</div></div>;', 'WidthGood.tsx');
+ok(goodWidth.passed && goodWidth.violations.length === 0, 'AS-07r allows fixed width inside overflow-x-auto or max-w-*');
+
+// Inline suppression via parent ID AS-09 covers AS-09a
+const suppressedImg = lintUiContent('export const S = () => <img src="/decor.png" />; // anti-slop-ignore AS-09: decorative preview', 'ImgSuppressed.tsx');
+ok(suppressedImg.passed && suppressedImg.violations.length === 0 && suppressedImg.suppressions[0]?.suppressed.includes('AS-09a'), 'anti-slop-ignore AS-09 suppresses AS-09a cleanly');
+
 console.log('\nall z-craft canonical tests passed!');

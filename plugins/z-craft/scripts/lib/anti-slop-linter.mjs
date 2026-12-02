@@ -131,7 +131,13 @@ const PATTERNS = {
   agentBracketTag: /\[(?:ai|agent|claude|gemini|gpt|chatgpt|copilot|antigravity|cursor)\]|@(?:ai|agent|claude|gemini|copilot|antigravity)\b/i,
   agentName: /\b(?:ai|agent|claude|gemini|chatgpt|copilot|antigravity|cursor)\b/i,
   isoDate: /\b\d{4}-\d{2}-\d{2}\b/,
-  suppression: /anti-slop-ignore\s+(AS-[A-Za-z0-9]+(?:\s*,\s*AS-[A-Za-z0-9]+)*)\s*(?::\s*(.*))?/
+  suppression: /anti-slop-ignore\s+(AS-[A-Za-z0-9]+(?:\s*,\s*AS-[A-Za-z0-9]+)*)\s*(?::\s*(.*))?/,
+  fixedWidthUtility: /\b(?:min-)?w-\[(\d+)px\]/,
+  fixedWidthCss: /(?:^|[;\s{])(?:min-)?width\s*:\s*(\d+)px\b/i,
+  responsiveSafeContext: /overflow-x-(?:auto|scroll)|overflow-auto|max-w-|max-width|@media/i,
+  dataFetchCall: /\b(?:fetch|useQuery|useSWR|useInfiniteQuery)\s*\(|\baxios\s*\.\s*(?:get|request)\s*\(/,
+  loadingStateSignal: /\b(?:isLoading|isPending|isFetching|loading|skeleton|spinner)\b|aria-busy|data-role=["']skeleton["']/i,
+  errorStateSignal: /\b(?:isError|hasError|error|errorMessage|errMsg)\b|\bcatch\s*\(|role=["']alert["']/i
 };
 
 /**
@@ -144,10 +150,11 @@ export const SLOP_RULES = [
   { id: "AS-04", name: "RECTANGULAR_RADIUS", severity: ERROR, description: "Use --radius-xs/sm/md/lg; restrict pill radius (9999px / rounded-full) to avatars, counters, and active spinners." },
   { id: "AS-05", name: "NO_EMOJI_CHROME", severity: ERROR, description: "Use 16px project icons on nav/action bars and plain copy; forbid emoji in UI chrome." },
   { id: "AS-06", name: "FLAT_SURFACES", severity: ERROR, description: "Use flat solid surface tokens; forbid CSS, Tailwind, XAML, and WinForms gradients." },
-  { id: "AS-07", name: "DENSE_GRID_BANDS", severity: WARN, description: "Keep desktop row heights within 24-28px (default 28px) and keep zebra striping opt-in only (AS-07z)." },
+  { id: "AS-07", name: "DENSE_GRID_BANDS", severity: WARN, description: "Keep desktop row heights within 24-28px (default 28px), zebra striping opt-in (AS-07z), and avoid unguarded >=768px fixed widths (AS-07r)." },
   { id: "AS-08", name: "WCAG_CONTRAST_OPAQUE", severity: ERROR, description: "Enforce WCAG 2.1 AA contrast (>=4.5:1 text, >=3:1 input/focus via --tokens) and forbid backdrop-blur glassmorphism." },
-  { id: "AS-09", name: "VISIBLE_FOCUS_INDICATOR", severity: ERROR, description: "Preserve :focus-visible outlines on web and native focus cues on desktop." },
+  { id: "AS-09", name: "VISIBLE_FOCUS_INDICATOR", severity: ERROR, description: "Preserve :focus-visible outlines, img alt (AS-09a), icon-button aria-labels (AS-09b), and accessible input labels (AS-09c)." },
   { id: "AS-11", name: "REALISTIC_DOMAIN_COPY", severity: WARN, description: "Forbid Lorem ipsum and generic dummy placeholder data in components." },
+  { id: "AS-12", name: "FOUR_STATE_MATRIX", severity: WARN, description: "Components performing async data fetches should handle loading and error states (Populated/Loading/Empty/Error)." },
   { id: "AS-I1", name: "NO_DEAD_INTERACTION", severity: ERROR, description: "Forbid no-op onClick handlers and href='#' / javascript:void(0) links." },
   { id: "AS-S1", name: "NO_NESTED_CARDS", severity: WARN, description: "Keep card containment to a single level; avoid nested <Card><Card> wrappers." },
   { id: "AS-D1", name: "DEVEXPRESS_BEGIN_UPDATE", severity: ERROR, description: "Wrap DevExpress GridView loop mutations in BeginUpdate()/EndUpdate() and never hold BeginUpdate across await." },
@@ -740,6 +747,118 @@ function analyzeCSharpDesktop(cleanSource, lineOffsets, report) {
 }
 
 // ---------------------------------------------------------------------------
+// Web A11y & 4-State Matrix Analyzers (AS-09a..c, AS-12)
+// ---------------------------------------------------------------------------
+
+function scanOpeningTagEnd(text, attrStartIndex) {
+  let quote = null;
+  let braceDepth = 0;
+  for (let i = attrStartIndex; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+    } else if (ch === "{") {
+      braceDepth++;
+    } else if (ch === "}") {
+      if (braceDepth > 0) braceDepth--;
+    } else if (ch === ">" && braceDepth === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function analyzeWebA11yAndStates(cleanSource, ext, lineOffsets, report) {
+  // AS-09a: <img> requires alt (alt="" allowed for decorative images)
+  const imgRe = /<img(?=[\s/>])/gi;
+  let imgMatch;
+  while ((imgMatch = imgRe.exec(cleanSource)) !== null) {
+    const endIdx = scanOpeningTagEnd(cleanSource, imgMatch.index + imgMatch[0].length);
+    if (endIdx === -1) continue;
+    const attrs = cleanSource.slice(imgMatch.index + imgMatch[0].length, endIdx);
+    if (/\balt\s*=/i.test(attrs) || /\baria-label(?:ledby)?\s*=/i.test(attrs) || /\baria-hidden\s*=\s*["']true["']/i.test(attrs) || /\{\s*\.\.\./.test(attrs)) {
+      continue;
+    }
+    const line = lineNumberAt(lineOffsets, imgMatch.index);
+    report("AS-09a", "IMG_ALT_REQUIRED", ERROR, line, 1, cleanSource.slice(imgMatch.index, Math.min(endIdx + 1, imgMatch.index + 80)),
+      "<img> element missing alt attribute for screen readers (AS-09).",
+      'Add descriptive alt="..." or alt="" for purely decorative images.');
+  }
+
+  // AS-09b: Icon-only <button> requires accessible label
+  const btnOpenRe = /<button(?=[\s>])/gi;
+  let btnMatch;
+  while ((btnMatch = btnOpenRe.exec(cleanSource)) !== null) {
+    const openEnd = scanOpeningTagEnd(cleanSource, btnMatch.index + btnMatch[0].length);
+    if (openEnd === -1) continue;
+    if (cleanSource[openEnd - 1] === "/") continue;
+    const attrs = cleanSource.slice(btnMatch.index + btnMatch[0].length, openEnd);
+    if (/\b(?:aria-label|aria-labelledby|title)\s*=/i.test(attrs) || /\{\s*\.\.\./.test(attrs)) {
+      continue;
+    }
+    const closeIdx = cleanSource.indexOf("</button>", openEnd + 1);
+    if (closeIdx === -1) continue;
+    const inner = cleanSource.slice(openEnd + 1, closeIdx);
+    if (!/<(?:svg|[A-Z]\w*Icon|Icon[A-Z]\w*|i)\b/.test(inner)) continue;
+    if (/sr-only/i.test(inner)) continue;
+
+    const visibleText = inner
+      .replace(/<svg\b[\s\S]*?<\/svg>/gi, "")
+      .replace(/<[^>]+>/g, "")
+      .trim();
+    if (visibleText.length > 0) continue;
+
+    const line = lineNumberAt(lineOffsets, btnMatch.index);
+    report("AS-09b", "ICON_BUTTON_LABEL_REQUIRED", ERROR, line, 1, "<button>...</button>",
+      "Icon-only <button> lacks an accessible label (AS-09).",
+      'Add aria-label="..." (or visible text / <span className="sr-only">...</span>).');
+  }
+
+  // AS-09c: Placeholder-only inputs/textarea/select should have an accessible label or id
+  const fieldRe = /<(?:input|textarea|select)(?=[\s/>])/gi;
+  let fieldMatch;
+  while ((fieldMatch = fieldRe.exec(cleanSource)) !== null) {
+    const endIdx = scanOpeningTagEnd(cleanSource, fieldMatch.index + fieldMatch[0].length);
+    if (endIdx === -1) continue;
+    const attrs = cleanSource.slice(fieldMatch.index + fieldMatch[0].length, endIdx);
+    if (!/\bplaceholder\s*=/i.test(attrs)) continue;
+    if (/\btype\s*=\s*["'](?:hidden|submit|button|reset|checkbox|radio)["']/i.test(attrs)) continue;
+    if (/\b(?:id|aria-label|aria-labelledby|title)\s*=/i.test(attrs) || /\{\s*\.\.\./.test(attrs)) continue;
+
+    const before = cleanSource.slice(Math.max(0, fieldMatch.index - 200), fieldMatch.index);
+    const lastOpenLabel = Math.max(before.lastIndexOf("<label "), before.lastIndexOf("<label>"));
+    const lastCloseLabel = before.lastIndexOf("</label>");
+    if (lastOpenLabel !== -1 && lastOpenLabel > lastCloseLabel) continue;
+
+    const line = lineNumberAt(lineOffsets, fieldMatch.index);
+    report("AS-09c", "INPUT_LABEL_REQUIRED", WARN, line, 1, cleanSource.slice(fieldMatch.index, Math.min(endIdx + 1, fieldMatch.index + 80)),
+      "Form control uses placeholder without id, aria-label, or enclosing <label> (AS-09).",
+      'Bind a <label htmlFor="..."> via id or provide aria-label="...".');
+  }
+
+  // AS-12: Component files performing async data fetch should handle loading & error states
+  if (/^\.(?:tsx|jsx|vue|svelte)$/i.test(ext) && /<[A-Za-z]/.test(cleanSource)) {
+    const fetchMatch = cleanSource.match(PATTERNS.dataFetchCall);
+    if (fetchMatch) {
+      const hasLoading = PATTERNS.loadingStateSignal.test(cleanSource);
+      const hasError = PATTERNS.errorStateSignal.test(cleanSource);
+      if (!hasLoading || !hasError) {
+        const missing = [!hasLoading ? "loading" : null, !hasError ? "error" : null].filter(Boolean);
+        const line = lineNumberAt(lineOffsets, fetchMatch.index);
+        report("AS-12", "FOUR_STATE_MATRIX", WARN, line, 1, fetchMatch[0],
+          `Async data fetch missing ${missing.join(" and ")} UI state handling (AS-12).`,
+          "Implement Populated, Loading skeleton, Empty + CTA, and Error + Retry states.");
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Core Linter Engine
 // ---------------------------------------------------------------------------
 
@@ -1046,6 +1165,16 @@ export function lintUiContent(content, filename = "snippet.tsx", optionsOrCwd = 
           "Focus outline removed without a :focus-visible replacement in this file.",
           "Keep default focus outline or add :focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 2px; }.");
       }
+
+      // AS-07r: Large fixed pixel widths (>= 768px) without responsive/scroll containment
+      const fixedUtility = code.match(PATTERNS.fixedWidthUtility);
+      const fixedCss = !/max-width\s*:/i.test(code) ? code.match(PATTERNS.fixedWidthCss) : null;
+      const fixedMatch = fixedUtility || fixedCss;
+      if (fixedMatch && parseInt(fixedMatch[1], 10) >= 768 && !PATTERNS.responsiveSafeContext.test(nearbyContext)) {
+        report("AS-07r", "RESPONSIVE_FIXED_WIDTH", WARN, lineNumber, raw.indexOf(fixedMatch[0].trim()) + 1, fixedMatch[0].trim(),
+          `Fixed pixel width (${fixedMatch[1]}px >= 768px) risks horizontal overflow on narrower viewports.`,
+          "Use fluid %/fr/max-w-* sizing or wrap wide tables inside an overflow-x-auto container.");
+      }
     }
 
     function checkDesktopLine() {
@@ -1141,6 +1270,11 @@ export function lintUiContent(content, filename = "snippet.tsx", optionsOrCwd = 
           "Animate x, y, scale, or autoAlpha instead of width/height/top/left/margin/padding.");
       }
     }
+  }
+
+  // Scoped Web A11y & 4-State Matrix checks (AS-09a..c, AS-12)
+  if (isCode) {
+    analyzeWebA11yAndStates(cleanSource, ext, lineOffsets, report);
   }
 
   // Scoped C# Desktop checks (AS-D1, AS-D2, AS-D3)
