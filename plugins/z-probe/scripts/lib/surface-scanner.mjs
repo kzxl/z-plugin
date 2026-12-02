@@ -131,8 +131,8 @@ export const RISK_AXES = [
     label: 'Security, AuthZ & Untrusted Input Sinks',
     defaultSeverity: 0.92,
     rawPatterns: [
-      /`[^`]*\b(SELECT|INSERT|UPDATE|DELETE|WHERE|FROM|EXEC|DROP)\b[^`]*\$\{[^}]+\}[^`]*`/i,
-      /(\$"|["'])\s*(SELECT|INSERT|UPDATE|DELETE|WHERE)\b.*(\{|\+\s*[a-zA-Z_])/i,
+      /`[^`]*\b(?:SELECT\s+.+\bFROM\b|INSERT\s+INTO\b|UPDATE\s+\S+\s+SET\b|DELETE\s+FROM\b|DROP\s+(?:TABLE|DATABASE|VIEW|INDEX)\b|EXEC(?:UTE)?\s+\w+)[^`]*\$\{[^}]+\}[^`]*`/i,
+      /(\$"|["'])\s*(SELECT\s+.+\bFROM\b|INSERT\s+INTO\b|UPDATE\s+\S+\s+SET\b|DELETE\s+FROM\b).*(\{|\+\s*[a-zA-Z_])/i,
       /\b(child_process\.)?exec\s*\(\s*`[^`]*\$\{[^}]+\}[^`]*`/
     ],
     patterns: [
@@ -364,7 +364,7 @@ export function detectMissingFinallyGuard(filePath, lines) {
 const FN_START_RE = /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s+\w+\s*\(|(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:\([^)]*\)|[a-zA-Z_]\w*)\s*=>|(?:public|private|protected|internal)\s+(?:(?:static|virtual|override|async|sealed)\s+)*[\w<>?[\]]+\s+\w+\s*\(|def\s+\w+\s*\(|func\s+(?:\([^)]+\)\s*)?\w+\s*\(|(?!(?:if|for|while|switch|catch|with|else|try|finally|using)\b)[a-zA-Z_]\w*\s*\([^;{]*\)\s*\{)/;
 const READ_CALL_RE = /\b(getMeta|leaseStatus|get[A-Z]\w*|read[A-Z]\w*|find[A-Z]\w*|exists\w*|Select\w*|FirstOrDefault)\s*\(/;
 const WRITE_CALL_RE = /\b(setMeta|set[A-Z]\w*|writeFile\w*|appendFile\w*|save[A-Z]\w*|SaveChanges\w*|ExecuteNonQuery\w*|update[A-Z]\w*|insert[A-Z]\w*|delete[A-Z]\w*)\s*\(/;
-const ATOMIC_GUARD_RE = /\b(BEGIN\s+IMMEDIATE|BEGIN\s+TRAN|BeginTransaction|TransactionScope|with\w*Transaction|transact\s*\(|UPDLOCK|HOLDLOCK|lock\s*\(|SemaphoreSlim|Mutex|Atomics\.)\b/i;
+const ATOMIC_GUARD_RE = /\b(?:BEGIN\s+IMMEDIATE\b|BEGIN\s+TRAN\b|BeginTransaction|TransactionScope|with\w*Transaction\b|transact\s*\(|UPDLOCK\b|HOLDLOCK\b|lock\s*\(|SemaphoreSlim\b|Mutex\b|Atomics\.)/i;
 const BENIGN_IF_RE = /\bif\s*\([^)]*(?:existsSync\s*\(|\)\s*throw\b)/;
 
 /**

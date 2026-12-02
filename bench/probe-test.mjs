@@ -1276,11 +1276,17 @@ try {
     ok(defaultSurf.perspective_briefs === undefined, 'T25a-1 default surface omits perspective_briefs');
 
     const perspSurf = await t25Engine.surface({ cwd: t25Dir, files: [payFile], perspectives: true });
+    const chaosBrief = perspSurf.perspective_briefs?.investigators?.find((b) => b.perspective === 'CHAOS_CONCURRENCY');
+    const atkBrief = perspSurf.perspective_briefs?.investigators?.find((b) => b.perspective === 'ATTACKER');
     ok(
       perspSurf.perspective_briefs?.investigators?.length === 3 &&
       perspSurf.perspective_briefs.investigators.map((b) => b.perspective).join(',') === 'ATTACKER,CHAOS_CONCURRENCY,DOMAIN_AUDITOR' &&
+      perspSurf.perspective_briefs?.output_contract?.required_fields?.includes('failure_chain') &&
+      !perspSurf.perspective_briefs.investigators.some((b) => 'output_contract' in b) &&
+      chaosBrief?.active_axis_signals?.some((s) => s.axis === 'CONCURRENCY_LOCK') &&
+      atkBrief?.active_axis_signals?.some((s) => s.axis === 'DATA_BOUNDARY_PRECISION') &&
       perspSurf.perspective_briefs?.skeptic_protocol?.perspective === 'SKEPTIC',
-      'T25a-2 surface({ perspectives: true }) returns 3 investigator briefs and SKEPTIC protocol'
+      'T25a-2 surface({ perspectives: true }) emits shared output_contract and real axis signals per investigator'
     );
 
     // T25b: T0->T1->T2 warning vs clean acceptance + cross-lens convergence priority boost
@@ -1335,17 +1341,44 @@ try {
         }
       ]
     });
+    const initialN1Priority = brChain.accepted[0]?.priority_score ?? 0;
+    const boostedAfter2 = brChain.merged[0]?.boosted_canonical_priority ?? 0;
+
+    // Separate branch() call with a 3rd perspective must read persisted MERGES_WITH history and boost again
+    const brChain3 = t25Engine.branch({
+      session_id: perspSurf.session_id,
+      hypotheses: [
+        {
+          id: 't25-n3',
+          title: 'Replay token causes duplicate ledger debit entry',
+          mechanism: 'Concurrent replay requests reuse same idempotency token and invoke ChargeGateway twice',
+          axis_category: 'AUTH_SECURITY_INJECTION',
+          source_ref: `${payFile}:4`,
+          severity: 0.85,
+          perspective: 'DOMAIN_AUDITOR',
+          failure_chain: {
+            t0_trigger: 'Duplicate token arrives while settlement record is still uncommitted',
+            t1_fault_state: 'Dual-write posts two gateway settlements for one order row',
+            t2_cascading_impact: 'Ledger balance disagrees with captured gateway total'
+          }
+        }
+      ]
+    });
+    const boostedAfter3 = brChain3.merged[0]?.boosted_canonical_priority ?? 0;
+
     ok(
       !brChain.warnings.some((w) => w.warning === 'MISSING_FAILURE_CHAIN_T0_T1_T2') &&
       brChain.merged_count === 1 &&
       brChain.merged[0]?.cross_lens_convergence === true &&
-      brChain.merged[0]?.converging_perspectives?.includes('ATTACKER') &&
-      brChain.merged[0]?.converging_perspectives?.includes('CHAOS_CONCURRENCY') &&
+      boostedAfter2 > initialN1Priority &&
+      brChain3.merged_count === 1 &&
+      boostedAfter3 > boostedAfter2 &&
+      brChain3.merged[0]?.converging_perspectives?.length === 3 &&
       brChain.perspective_summary?.cross_lens_convergences === 1,
-      'T25b-2 distinct perspectives converging boost canonical priority and emit zero chain warnings'
+      'T25b-2 multi-call cross-lens convergence persists and monotonically boosts catastrophic priority (>1.0)'
     );
 
-    // T25c: challenge(prepare) strips _perspective from blind envelope and returns skeptic_dispatch_prompt
+    // T25c: challenge(prepare) strips _perspective metadata, stays compact by default, and verdict preserves convergence boost
     const prep = t25Engine.challenge({ session_id: perspSurf.session_id, action: 'prepare', node_ids: ['t25-n1'] });
     const env = prep.blind_envelopes?.[0];
     ok(
@@ -1354,8 +1387,9 @@ try {
       env.failure_chain?.t0_trigger?.includes('Replaying') &&
       typeof prep.skeptic_dispatch_prompt === 'string' &&
       prep.skeptic_dispatch_prompt.includes('SKEPTIC') &&
+      !prep.skeptic_dispatch_prompt.includes('Blind Envelopes:') &&
       !prep.skeptic_dispatch_prompt.includes('priority_score'),
-      'T25c-1 prepare strips _perspective metadata, surfaces failure_chain, and builds isolated skeptic_dispatch_prompt'
+      'T25c-1 prepare strips _perspective, surfaces failure_chain, and keeps skeptic_dispatch_prompt compact'
     );
 
     const verd = t25Engine.challenge({
@@ -1368,10 +1402,22 @@ try {
           broken_link: 't1_fault_state',
           counterexample: 'Gateway deduplicates idempotency key atomically inside DB constraint',
           evidence_ref: `${payFile}:4`
+        },
+        {
+          node_id: 't25-n1',
+          verdict: 'SUPPORTED',
+          hidden_assumption: 'Gateway lacks idempotency constraint on concurrent capture',
+          evidence_ref: `${payFile}:4`
         }
       ]
     });
-    ok(verd.updated[0]?.lifecycle === 'FALSIFIED', 'T25c-2 verdict records FALSIFIED with broken_link');
+    const n1Verdict = verd.updated.find((u) => u.node_id === 't25-n1');
+    ok(
+      verd.updated[0]?.lifecycle === 'FALSIFIED' &&
+      n1Verdict?.lifecycle === 'SUPPORTED' &&
+      n1Verdict.priority_score >= boostedAfter3,
+      'T25c-2 verdict records FALSIFIED with broken_link and preserves SUPPORTED convergence priority boost'
+    );
 
     // T25d: testplan weaves T0->T1->T2 into trigger, act, red signal, and skeleton header
     const plan = t25Engine.testplan({ session_id: perspSurf.session_id, framework: 'xunit', format: 'json' });
@@ -1384,6 +1430,69 @@ try {
       n1Plan.expected_red_signal.includes('Customer is billed twice') &&
       n1Plan.skeleton.includes('// Chain:'),
       'T25d compiled test plan preserves T0->T1->T2 causal chain in trigger, act, red signal, and skeleton'
+    );
+
+    // T26a: source_ref path containment & .env secret excerpt redaction
+    fs.writeFileSync(path.join(t25Dir, '.env'), 'API_SECRET=supersecret\n', 'utf8');
+    const brSec = t25Engine.branch({
+      session_id: perspSurf.session_id,
+      hypotheses: [
+        {
+          id: 't26-trav',
+          title: 'External traversal risk',
+          mechanism: 'Test outside workspace ref rejection',
+          axis_category: 'AUTH_SECURITY_INJECTION',
+          source_ref: '../../outside-secret.txt:1',
+          severity: 0.5
+        },
+        {
+          id: 't26-env',
+          title: 'Secret file leak check',
+          mechanism: 'Test .env excerpt blocking',
+          axis_category: 'AUTH_SECURITY_INJECTION',
+          source_ref: '.env:1',
+          severity: 0.5
+        }
+      ]
+    });
+    const prepSec = t25Engine.challenge({
+      session_id: perspSurf.session_id,
+      action: 'prepare',
+      node_ids: ['t26-trav', 't26-env'],
+      embed_envelopes: true
+    });
+    const travEnv = prepSec.blind_envelopes.find((e) => e.node_id === 't26-trav');
+    const envFileEnv = prepSec.blind_envelopes.find((e) => e.node_id === 't26-env');
+    ok(
+      brSec.warnings.some((w) => w.title === 'External traversal risk' && w.warning === 'UNVERIFIED_SOURCE_REF') &&
+      !travEnv?.code_excerpt &&
+      !envFileEnv?.code_excerpt,
+      'T26a verifySourceRef rejects workspace escape and extractCodeExcerpt refuses .env secret files'
+    );
+    ok(
+      prepSec.skeptic_dispatch_prompt.includes('Blind Envelopes:'),
+      'T26c challenge(prepare, { embed_envelopes: true }) inlines full blind envelopes when explicitly requested'
+    );
+
+    // T26b: SQLi regex ignores plain English "from" in JS template literals while catching real SELECT ... FROM
+    const tmplFile = 'src/formatter.mjs';
+    fs.writeFileSync(
+      path.join(t25Dir, tmplFile),
+      [
+        'export function formatNote(ref, from, idx, id) {',
+        '  const a = `Preconditions from ${ref}`;',
+        '  const b = `${from + idx}: ${ref}`;',
+        '  const q = `SELECT * FROM users WHERE id = ${id}`;',
+        '  return { a, b, q };',
+        '}'
+      ].join('\n'),
+      'utf8'
+    );
+    const tmplScan = await scanSurface({ cwd: t25Dir, files: [tmplFile] });
+    const sqlAnchors = tmplScan.anchors.filter((a) => a.axis_category === 'AUTH_SECURITY_INJECTION');
+    ok(
+      sqlAnchors.length === 1 && sqlAnchors[0].source_ref === `${tmplFile}:4`,
+      'T26b AUTH_SECURITY_INJECTION ignores plain English "from" templates and catches real SQLi template'
     );
   } finally {
     t25Engine.close();

@@ -35,11 +35,22 @@ function parseSourceRef(sourceRef) {
   return { file: raw, line: null, endLine: null };
 }
 
+const SENSITIVE_FILE_RE = /(?:^|[\\/])(\.env(?:\.[^\\/]+)?|id_rsa|id_ed25519)$|\.(pem|key|pfx|p12)$/i;
+
+function resolveWorkspaceFile(workspace, rawFile) {
+  if (!workspace || !rawFile) return null;
+  const root = path.resolve(workspace);
+  const absPath = path.isAbsolute(rawFile) ? path.resolve(rawFile) : path.resolve(root, rawFile);
+  const rel = path.relative(root, absPath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return absPath;
+}
+
 function verifySourceRef(workspace, sourceRef) {
   const parsed = parseSourceRef(sourceRef);
   if (!parsed) return null;
-  const absPath = path.isAbsolute(parsed.file) ? parsed.file : path.resolve(workspace, parsed.file);
-  if (!fs.existsSync(absPath)) return false;
+  const absPath = resolveWorkspaceFile(workspace, parsed.file);
+  if (!absPath || !fs.existsSync(absPath)) return false;
   if (parsed.line === null) return true;
   if (!Number.isFinite(parsed.line) || parsed.line < 1) return false;
   try {
@@ -53,8 +64,8 @@ function verifySourceRef(workspace, sourceRef) {
 function extractCodeExcerpt(workspace, sourceRef) {
   const parsed = parseSourceRef(sourceRef);
   if (!parsed || !workspace) return null;
-  const absPath = path.isAbsolute(parsed.file) ? parsed.file : path.resolve(workspace, parsed.file);
-  if (!fs.existsSync(absPath)) return null;
+  const absPath = resolveWorkspaceFile(workspace, parsed.file);
+  if (!absPath || SENSITIVE_FILE_RE.test(absPath) || !fs.existsSync(absPath)) return null;
   try {
     const lines = fs.readFileSync(absPath, 'utf8').split(/\r?\n/);
     const center = parsed.line ? Math.max(1, Math.min(lines.length, parsed.line)) : 1;
@@ -68,6 +79,20 @@ function extractCodeExcerpt(workspace, sourceRef) {
   } catch {
     return null;
   }
+}
+
+function getConvergingPerspectives(activeStore, sessionId, canonicalNode, edgesCache = null, nodeMap = null) {
+  const seen = new Set();
+  const basePersp = canonicalNode?.variables?._perspective;
+  if (basePersp) seen.add(basePersp);
+  const edges = edgesCache || activeStore.listEdges(sessionId);
+  for (const edge of edges) {
+    if (edge.relation !== 'MERGES_WITH' || edge.target_id !== canonicalNode?.id) continue;
+    const srcNode = nodeMap ? nodeMap.get(edge.source_id) : activeStore.getNode(edge.source_id);
+    const srcPersp = srcNode?.variables?._perspective;
+    if (srcPersp) seen.add(srcPersp);
+  }
+  return [...seen];
 }
 
 /**
@@ -144,161 +169,174 @@ export function createProbeEngine(options = {}) {
     }
 
     const hypotheses = Array.isArray(args.hypotheses) ? args.hypotheses : [];
-    const existingNodes = activeStore.listNodes(sessionId);
-    const calStats = activeStore.getCalibrationStats();
-
     const accepted = [];
     const merged = [];
     const warnings = [];
     const byPerspective = {};
     let crossLensConvergences = 0;
 
-    for (const raw of hypotheses) {
-      const contract = enforceEpistemicContract(raw);
-      for (const w of contract.warnings) {
-        warnings.push({ title: raw.title, warning: w });
-      }
-      if (contract.perspective) {
-        byPerspective[contract.perspective] = (byPerspective[contract.perspective] || 0) + 1;
-      }
+    activeStore.transact(() => {
+      const existingNodes = activeStore.listNodes(sessionId);
+      const existingEdges = activeStore.listEdges(sessionId);
+      const nodeMap = new Map(existingNodes.map((n) => [n.id, n]));
+      const calStats = activeStore.getCalibrationStats();
 
-      const sourceVerified = contract.source_ref
-        ? verifySourceRef(session.workspace || cwd, contract.source_ref)
-        : null;
-      if (sourceVerified === false) {
-        warnings.push({ title: raw.title, warning: 'UNVERIFIED_SOURCE_REF' });
-      }
-
-      const textForSim = `${raw.title || ''} ${raw.mechanism || ''} ${raw.axis_category || ''}`;
-      const trigrams = buildTrigrams(textForSim);
-      const signature = structuralSignature({
-        axis_category: raw.axis_category || 'DATA_BOUNDARY_PRECISION',
-        source_ref: contract.source_ref,
-        mechanism: raw.mechanism || ''
-      });
-
-      const dupCheck = findDuplicate({ signature, trigrams }, existingNodes);
-      const novelty = Number((1 - dupCheck.maxSimilarity).toFixed(4));
-      const axis = raw.axis_category || 'DATA_BOUNDARY_PRECISION';
-      const calWeight = calStats[axis]?.precision_weight ?? 1.0;
-
-      const vars = { ...(raw.variables && typeof raw.variables === 'object' ? raw.variables : {}) };
-      if (contract.perspective) {
-        vars._perspective = contract.perspective;
-      }
-      if (contract.failure_chain) {
-        vars._failure_chain = contract.failure_chain;
-      }
-
-      const candidateRecord = {
-        id: raw.id,
-        session_id: sessionId,
-        parent_ids: Array.isArray(raw.parent_ids) ? raw.parent_ids : [],
-        title: String(raw.title || 'Untitled Risk').trim(),
-        mechanism: String(raw.mechanism || '').trim(),
-        axis_category: axis,
-        epistemic_class: contract.epistemic_class,
-        producer_type: contract.producer_type,
-        source_ref: contract.source_ref,
-        assumptions: contract.assumptions,
-        variables: vars,
-        falsification_criterion: contract.falsification_criterion,
-        severity: contract.severity,
-        novelty,
-        uncertainty_band: contract.uncertainty_band,
-        lifecycle: dupCheck.isDuplicate ? 'DEDUP_MERGED' : 'PROPOSED',
-        signature,
-        trigrams
-      };
-      candidateRecord.priority_score = computePriorityScore(candidateRecord, calWeight);
-
-      const saved = activeStore.insertNode(candidateRecord);
-      existingNodes.push(saved);
-
-      if (dupCheck.isDuplicate && dupCheck.canonicalNodeId) {
-        const canonical = existingNodes.find((n) => n.id === dupCheck.canonicalNodeId)
-          || activeStore.getNode(dupCheck.canonicalNodeId);
-        const canonicalPerspective = canonical?.variables?._perspective || null;
-        const candidatePerspective = contract.perspective || null;
-        const isCrossLens = Boolean(
-          canonical &&
-          candidatePerspective &&
-          canonicalPerspective &&
-          candidatePerspective !== canonicalPerspective
-        );
-
-        let boostedPriorityScore = canonical?.priority_score ?? null;
-        let convergingPerspectives = null;
-        if (isCrossLens) {
-          crossLensConvergences += 1;
-          const seen = new Set(canonical._convergingPerspectives || [canonicalPerspective]);
-          seen.add(candidatePerspective);
-          canonical._convergingPerspectives = [...seen];
-          convergingPerspectives = canonical._convergingPerspectives;
-          boostedPriorityScore = Math.min(1, Number((Number(canonical.priority_score || 0) + 0.15).toFixed(4)));
-          activeStore.updateNodeLifecycle(canonical.id, canonical.lifecycle, boostedPriorityScore);
-          canonical.priority_score = boostedPriorityScore;
+      for (const raw of hypotheses) {
+        const contract = enforceEpistemicContract(raw);
+        for (const w of contract.warnings) {
+          warnings.push({ title: raw.title, warning: w });
+        }
+        if (contract.perspective) {
+          byPerspective[contract.perspective] = (byPerspective[contract.perspective] || 0) + 1;
         }
 
-        const rationaleBase = `Dedup similarity=${dupCheck.similarity}`;
-        const rationale = isCrossLens
-          ? `${rationaleBase} [cross_lens_convergence: ${convergingPerspectives.join('+')}]`
-          : rationaleBase;
+        const sourceVerified = contract.source_ref
+          ? verifySourceRef(session.workspace || cwd, contract.source_ref)
+          : null;
+        if (sourceVerified === false) {
+          warnings.push({ title: raw.title, warning: 'UNVERIFIED_SOURCE_REF' });
+        }
 
-        activeStore.insertEdge({
+        const textForSim = `${raw.title || ''} ${raw.mechanism || ''} ${raw.axis_category || ''}`;
+        const trigrams = buildTrigrams(textForSim);
+        const signature = structuralSignature({
+          axis_category: raw.axis_category || 'DATA_BOUNDARY_PRECISION',
+          source_ref: contract.source_ref,
+          mechanism: raw.mechanism || ''
+        });
+
+        const dupCheck = findDuplicate({ signature, trigrams }, existingNodes);
+        const novelty = Number((1 - dupCheck.maxSimilarity).toFixed(4));
+        const axis = raw.axis_category || 'DATA_BOUNDARY_PRECISION';
+        const calWeight = calStats[axis]?.precision_weight ?? 1.0;
+
+        const vars = { ...(raw.variables && typeof raw.variables === 'object' ? raw.variables : {}) };
+        if (contract.perspective) {
+          vars._perspective = contract.perspective;
+        }
+        if (contract.failure_chain) {
+          vars._failure_chain = contract.failure_chain;
+        }
+
+        const candidateRecord = {
+          id: raw.id,
           session_id: sessionId,
-          source_id: saved.id,
-          target_id: dupCheck.canonicalNodeId,
-          relation: 'MERGES_WITH',
-          rationale
-        });
-        merged.push({
-          node_id: saved.id,
-          merged_into: dupCheck.canonicalNodeId,
-          similarity: dupCheck.similarity,
-          ...(isCrossLens
-            ? {
-                cross_lens_convergence: true,
-                converging_perspectives: convergingPerspectives,
-                boosted_canonical_priority: boostedPriorityScore
-              }
-            : {})
-        });
-      } else {
-        if (saved.parent_ids.length >= 2) {
-          for (const pid of saved.parent_ids) {
-            activeStore.insertEdge({
-              session_id: sessionId,
-              source_id: pid,
-              target_id: saved.id,
-              relation: 'CONJUNCTION_OF',
-              rationale: 'Compound multi-factor failure branch'
-            });
+          parent_ids: Array.isArray(raw.parent_ids) ? raw.parent_ids : [],
+          title: String(raw.title || 'Untitled Risk').trim(),
+          mechanism: String(raw.mechanism || '').trim(),
+          axis_category: axis,
+          epistemic_class: contract.epistemic_class,
+          producer_type: contract.producer_type,
+          source_ref: contract.source_ref,
+          assumptions: contract.assumptions,
+          variables: vars,
+          falsification_criterion: contract.falsification_criterion,
+          severity: contract.severity,
+          novelty,
+          uncertainty_band: contract.uncertainty_band,
+          lifecycle: dupCheck.isDuplicate ? 'DEDUP_MERGED' : 'PROPOSED',
+          signature,
+          trigrams
+        };
+        candidateRecord.priority_score = computePriorityScore(candidateRecord, calWeight);
+
+        const saved = activeStore.insertNode(candidateRecord);
+        existingNodes.push(saved);
+        nodeMap.set(saved.id, saved);
+
+        if (dupCheck.isDuplicate && dupCheck.canonicalNodeId) {
+          const canonical = nodeMap.get(dupCheck.canonicalNodeId)
+            || activeStore.getNode(dupCheck.canonicalNodeId);
+          const candidatePerspective = contract.perspective || null;
+          const priorPerspectives = canonical
+            ? getConvergingPerspectives(activeStore, sessionId, canonical, existingEdges, nodeMap)
+            : [];
+          const isCrossLens = Boolean(
+            canonical &&
+            candidatePerspective &&
+            priorPerspectives.length > 0 &&
+            !priorPerspectives.includes(candidatePerspective)
+          );
+
+          let boostedPriorityScore = canonical?.priority_score ?? null;
+          let convergingPerspectives = null;
+          if (isCrossLens) {
+            crossLensConvergences += 1;
+            convergingPerspectives = [...priorPerspectives, candidatePerspective];
+            const canonicalCalWeight = calStats[canonical.axis_category]?.precision_weight ?? 1.0;
+            boostedPriorityScore = computePriorityScore(
+              canonical,
+              canonicalCalWeight,
+              convergingPerspectives.length - 1
+            );
+            activeStore.updateNodeLifecycle(canonical.id, canonical.lifecycle, boostedPriorityScore);
+            canonical.priority_score = boostedPriorityScore;
           }
-        } else if (saved.parent_ids.length === 1) {
-          activeStore.insertEdge({
+
+          const rationaleBase = `Dedup similarity=${dupCheck.similarity}`;
+          const rationale = isCrossLens
+            ? `${rationaleBase} [cross_lens_convergence: ${convergingPerspectives.join('+')}]`
+            : rationaleBase;
+
+          const edge = activeStore.insertEdge({
             session_id: sessionId,
-            source_id: saved.parent_ids[0],
-            target_id: saved.id,
-            relation: 'BRANCHES_INTO',
-            rationale: 'Refined failure branch'
+            source_id: saved.id,
+            target_id: dupCheck.canonicalNodeId,
+            relation: 'MERGES_WITH',
+            rationale
+          });
+          existingEdges.push(edge);
+
+          merged.push({
+            node_id: saved.id,
+            merged_into: dupCheck.canonicalNodeId,
+            similarity: dupCheck.similarity,
+            ...(isCrossLens
+              ? {
+                  cross_lens_convergence: true,
+                  converging_perspectives: convergingPerspectives,
+                  boosted_canonical_priority: boostedPriorityScore
+                }
+              : {})
+          });
+        } else {
+          if (saved.parent_ids.length >= 2) {
+            for (const pid of saved.parent_ids) {
+              const edge = activeStore.insertEdge({
+                session_id: sessionId,
+                source_id: pid,
+                target_id: saved.id,
+                relation: 'CONJUNCTION_OF',
+                rationale: 'Compound multi-factor failure branch'
+              });
+              existingEdges.push(edge);
+            }
+          } else if (saved.parent_ids.length === 1) {
+            const edge = activeStore.insertEdge({
+              session_id: sessionId,
+              source_id: saved.parent_ids[0],
+              target_id: saved.id,
+              relation: 'BRANCHES_INTO',
+              rationale: 'Refined failure branch'
+            });
+            existingEdges.push(edge);
+          }
+          accepted.push({
+            node_id: saved.id,
+            title: saved.title,
+            ...(contract.perspective ? { perspective: contract.perspective } : {}),
+            ...(contract.failure_chain ? { failure_chain_complete: contract.failure_chain_complete } : {}),
+            epistemic_class: saved.epistemic_class,
+            severity: saved.severity,
+            tail_risk_protected: saved.severity >= SEVERITY_FLOOR,
+            novelty: saved.novelty,
+            priority_score: saved.priority_score,
+            uncertainty_band: saved.uncertainty_band,
+            ...(sourceVerified !== null ? { source_verified: sourceVerified } : {})
           });
         }
-        accepted.push({
-          node_id: saved.id,
-          title: saved.title,
-          ...(contract.perspective ? { perspective: contract.perspective } : {}),
-          ...(contract.failure_chain ? { failure_chain_complete: contract.failure_chain_complete } : {}),
-          epistemic_class: saved.epistemic_class,
-          severity: saved.severity,
-          tail_risk_protected: saved.severity >= SEVERITY_FLOOR,
-          novelty: saved.novelty,
-          priority_score: saved.priority_score,
-          uncertainty_band: saved.uncertainty_band,
-          ...(sourceVerified !== null ? { source_verified: sourceVerified } : {})
-        });
       }
-    }
+    });
 
     const updatedSession = activeStore.getSession(sessionId);
     const result = {
@@ -328,94 +366,107 @@ export function createProbeEngine(options = {}) {
     }
 
     if (action === 'prepare') {
-      const nodes = activeStore.listNodes(sessionId);
-      const targets = args.node_ids?.length
-        ? nodes.filter((n) => args.node_ids.includes(n.id))
-        : nodes.filter((n) => n.lifecycle === 'PROPOSED' || n.lifecycle === 'CONTESTED');
-
       const envelopes = [];
-      for (const n of targets) {
-        if (n.lifecycle === 'DEDUP_MERGED') continue;
-        activeStore.updateNodeLifecycle(n.id, 'UNDER_BLIND_REVIEW');
-        const env = buildBlindEnvelope(n);
-        const excerpt = extractCodeExcerpt(session.workspace || cwd, n.source_ref);
-        if (excerpt) {
-          env.code_excerpt = excerpt;
+      activeStore.transact(() => {
+        const nodes = activeStore.listNodes(sessionId);
+        const targets = args.node_ids?.length
+          ? nodes.filter((n) => args.node_ids.includes(n.id))
+          : nodes.filter((n) => n.lifecycle === 'PROPOSED' || n.lifecycle === 'CONTESTED');
+
+        for (const n of targets) {
+          if (n.lifecycle === 'DEDUP_MERGED') continue;
+          activeStore.updateNodeLifecycle(n.id, 'UNDER_BLIND_REVIEW');
+          const env = buildBlindEnvelope(n);
+          const excerpt = extractCodeExcerpt(session.workspace || cwd, n.source_ref);
+          if (excerpt) {
+            env.code_excerpt = excerpt;
+          }
+          envelopes.push(env);
         }
-        envelopes.push(env);
-      }
+      });
       return {
         session_id: sessionId,
         action: 'prepare',
         skeptic_isolation_hint: 'Delegate blind_envelopes to an isolated subagent (reviewer/investigator) rather than self-grading in the proposer context.',
         envelope_count: envelopes.length,
         blind_envelopes: envelopes,
-        skeptic_dispatch_prompt: buildSkepticDispatchPrompt({ sessionId, blindEnvelopes: envelopes })
+        skeptic_dispatch_prompt: buildSkepticDispatchPrompt({
+          sessionId,
+          blindEnvelopes: envelopes,
+          embedEnvelopes: Boolean(args.embed_envelopes)
+        })
       };
     }
 
     if (action === 'verdict') {
       const verdicts = Array.isArray(args.verdicts) ? args.verdicts : [];
-      const calStats = activeStore.getCalibrationStats();
       const results = [];
       const warnings = [];
 
-      for (const v of verdicts) {
-        const node = activeStore.getNode(v.node_id);
-        if (!node) {
-          results.push({ node_id: v.node_id, error: 'NODE_NOT_FOUND' });
-          continue;
-        }
-        const status = ['SUPPORTED', 'CONTESTED', 'FALSIFIED'].includes(v.verdict)
-          ? v.verdict
-          : 'CONTESTED';
+      activeStore.transact(() => {
+        const calStats = activeStore.getCalibrationStats();
+        const edges = activeStore.listEdges(sessionId);
+        const nodeMap = new Map(activeStore.listNodes(sessionId).map((n) => [n.id, n]));
 
-        if (node.lifecycle === 'PROPOSED') {
-          warnings.push({ node_id: node.id, warning: 'SKIPPED_BLIND_PREPARE' });
-        }
-        if (status === 'FALSIFIED' && !String(v.counterexample || '').trim()) {
-          warnings.push({ node_id: node.id, warning: 'MISSING_FALSIFICATION_COUNTEREXAMPLE' });
-        }
+        for (const v of verdicts) {
+          const node = nodeMap.get(v.node_id) || activeStore.getNode(v.node_id);
+          if (!node) {
+            results.push({ node_id: v.node_id, error: 'NODE_NOT_FOUND' });
+            continue;
+          }
+          const status = ['SUPPORTED', 'CONTESTED', 'FALSIFIED'].includes(v.verdict)
+            ? v.verdict
+            : 'CONTESTED';
 
-        const baseNotes = String(v.skeptic_notes || '').trim();
-        const combinedNotes = [
-          baseNotes,
-          v.broken_link ? `[broken_link: ${String(v.broken_link).trim()}]` : '',
-          v.evidence_ref ? `[evidence: ${String(v.evidence_ref).trim()}]` : ''
-        ].filter(Boolean).join(' ');
+          if (node.lifecycle === 'PROPOSED') {
+            warnings.push({ node_id: node.id, warning: 'SKIPPED_BLIND_PREPARE' });
+          }
+          if (status === 'FALSIFIED' && !String(v.counterexample || '').trim()) {
+            warnings.push({ node_id: node.id, warning: 'MISSING_FALSIFICATION_COUNTEREXAMPLE' });
+          }
 
-        const envelope = buildBlindEnvelope(node);
-        activeStore.insertChallenge({
-          session_id: sessionId,
-          node_id: node.id,
-          blind_envelope: envelope,
-          hidden_assumption: v.hidden_assumption || '',
-          counterexample: v.counterexample || '',
-          skeptic_notes: combinedNotes,
-          verdict: status
-        });
+          const baseNotes = String(v.skeptic_notes || '').trim();
+          const combinedNotes = [
+            baseNotes,
+            v.broken_link ? `[broken_link: ${String(v.broken_link).trim()}]` : '',
+            v.evidence_ref ? `[evidence: ${String(v.evidence_ref).trim()}]` : ''
+          ].filter(Boolean).join(' ');
 
-        const calWeight = calStats[node.axis_category]?.precision_weight ?? 1.0;
-        const newScore = computePriorityScore({ ...node, lifecycle: status }, calWeight);
-        const updated = activeStore.updateNodeLifecycle(node.id, status, newScore);
-
-        if (v.contradicts_node_id && activeStore.getNode(v.contradicts_node_id)) {
-          activeStore.insertEdge({
+          const envelope = buildBlindEnvelope(node);
+          activeStore.insertChallenge({
             session_id: sessionId,
-            source_id: node.id,
-            target_id: v.contradicts_node_id,
-            relation: 'CONTRADICTS',
-            rationale: v.counterexample || combinedNotes || 'Contradiction surfaced during blind challenge'
+            node_id: node.id,
+            blind_envelope: envelope,
+            hidden_assumption: v.hidden_assumption || '',
+            counterexample: v.counterexample || '',
+            skeptic_notes: combinedNotes,
+            verdict: status
+          });
+
+          const calWeight = calStats[node.axis_category]?.precision_weight ?? 1.0;
+          const convPerspectives = getConvergingPerspectives(activeStore, sessionId, node, edges, nodeMap);
+          const extraConvCount = Math.max(0, convPerspectives.length - 1);
+          const newScore = computePriorityScore({ ...node, lifecycle: status }, calWeight, extraConvCount);
+          const updated = activeStore.updateNodeLifecycle(node.id, status, newScore);
+
+          if (v.contradicts_node_id && (nodeMap.get(v.contradicts_node_id) || activeStore.getNode(v.contradicts_node_id))) {
+            activeStore.insertEdge({
+              session_id: sessionId,
+              source_id: node.id,
+              target_id: v.contradicts_node_id,
+              relation: 'CONTRADICTS',
+              rationale: v.counterexample || combinedNotes || 'Contradiction surfaced during blind challenge'
+            });
+          }
+
+          results.push({
+            node_id: updated.id,
+            lifecycle: updated.lifecycle,
+            priority_score: updated.priority_score,
+            tail_risk_protected: updated.tail_risk_protected
           });
         }
-
-        results.push({
-          node_id: updated.id,
-          lifecycle: updated.lifecycle,
-          priority_score: updated.priority_score,
-          tail_risk_protected: updated.tail_risk_protected
-        });
-      }
+      });
 
       const payload = {
         session_id: sessionId,

@@ -15,7 +15,7 @@ export const PERSPECTIVE_LENSES = Object.freeze({
   ATTACKER: Object.freeze({
     id: 'ATTACKER',
     role: 'Adversarial Attacker & Boundary Breaker',
-    axes: ['BOUNDARY_INPUT', 'TRUST_BOUNDARY', 'EXTERNAL_FAULT'],
+    axes: ['AUTH_SECURITY_INJECTION', 'EXTERNAL_IO_RETRY', 'DATA_BOUNDARY_PRECISION'],
     mandate:
       'Assume hostile, malformed, reordered, or forged inputs across API/IPC/auth/path boundaries. Trace how validation gaps become privilege escalation, injection, or silent corruption.',
     dispatch_hint:
@@ -24,7 +24,7 @@ export const PERSPECTIVE_LENSES = Object.freeze({
   CHAOS_CONCURRENCY: Object.freeze({
     id: 'CHAOS_CONCURRENCY',
     role: 'Chaos & Concurrency Stress Engineer',
-    axes: ['CONCURRENCY', 'RESOURCE_STATE', 'ORDER_DEPENDENCE'],
+    axes: ['CONCURRENCY_LOCK', 'STATE_LIFECYCLE_RESOURCE', 'EXTERNAL_IO_RETRY'],
     mandate:
       'Assume competing threads/processes, partial crashes, stale caches, retry storms, lock inversion, and out-of-order async callbacks. Trace race windows to deadlocks or split-brain state.',
     dispatch_hint:
@@ -33,7 +33,7 @@ export const PERSPECTIVE_LENSES = Object.freeze({
   DOMAIN_AUDITOR: Object.freeze({
     id: 'DOMAIN_AUDITOR',
     role: 'Domain Invariant & Data Integrity Auditor',
-    axes: ['DATA_INTEGRITY', 'SPEC_GAP', 'COMPATIBILITY'],
+    axes: ['DB_TRANSACTION_CONSISTENCY', 'DATA_BOUNDARY_PRECISION', 'UI_INTERACTION_EDGE'],
     mandate:
       'Assume subtle business-rule drift, unit/timezone/rounding mismatch, dual-write drift, partial transaction commits, and cross-version schema regressions.',
     dispatch_hint:
@@ -171,23 +171,7 @@ export function buildPerspectiveBriefs({ scan, sessionId = '' }) {
       priority_refs: priorityRefs,
       active_axis_signals: matchingAxes,
       structural_seeds: matchingFindings,
-      compound_signals: matchingCompound,
-      output_contract: {
-        required_fields: [
-          'perspective',
-          'title',
-          'mechanism',
-          'axis_category',
-          'source_ref',
-          'severity',
-          'failure_chain'
-        ],
-        failure_chain_schema: {
-          t0_trigger: 'Concrete external input, timing window, or state precondition',
-          t1_fault_state: 'Intermediate corrupted invariant, lock contention, or unchecked state',
-          t2_cascading_impact: 'Observable failure mode, data loss, or security breach'
-        }
-      }
+      compound_signals: matchingCompound
     };
   });
 
@@ -195,6 +179,22 @@ export function buildPerspectiveBriefs({ scan, sessionId = '' }) {
   return {
     session_id: sessionId || null,
     recommended_fanout: briefs.length,
+    output_contract: {
+      required_fields: [
+        'perspective',
+        'title',
+        'mechanism',
+        'axis_category',
+        'source_ref',
+        'severity',
+        'failure_chain'
+      ],
+      failure_chain_schema: {
+        t0_trigger: 'Concrete external input, timing window, or state precondition',
+        t1_fault_state: 'Intermediate corrupted invariant, lock contention, or unchecked state',
+        t2_cascading_impact: 'Observable failure mode, data loss, or security breach'
+      }
+    },
     investigators: briefs,
     skeptic_protocol: {
       perspective: skeptic.id,
@@ -208,11 +208,17 @@ export function buildPerspectiveBriefs({ scan, sessionId = '' }) {
 
 /**
  * Build a clean, zero-leakage prompt for dispatching an independent Skeptic subagent.
- * Contains ONLY blind envelopes and explicit JSON verdict instructions.
- * @param {{ sessionId: string, blindEnvelopes: object[] }} params
+ * Defaults to compact node_id references to avoid duplicating blind_envelopes JSON;
+ * set embedEnvelopes=true to inline the full JSON envelopes.
+ * @param {{ sessionId: string, blindEnvelopes: object[], embedEnvelopes?: boolean }} params
  */
-export function buildSkepticDispatchPrompt({ sessionId, blindEnvelopes }) {
-  const envelopesJson = JSON.stringify(blindEnvelopes || [], null, 2);
+export function buildSkepticDispatchPrompt({ sessionId, blindEnvelopes, embedEnvelopes = false }) {
+  const envelopes = blindEnvelopes || [];
+  const targetIds = envelopes.map((e) => e.node_id).filter(Boolean);
+  const envelopeSection = embedEnvelopes
+    ? ['Blind Envelopes:', JSON.stringify(envelopes, null, 2)]
+    : [`Target node_ids: [${targetIds.join(', ')}] — inspect the accompanying blind_envelopes array.`];
+
   return [
     'You are the independent SKEPTIC reviewer in a blinded adversarial falsification protocol.',
     'You MUST NOT rely on prior severity rankings or scanner hints (none are provided).',
@@ -246,7 +252,6 @@ export function buildSkepticDispatchPrompt({ sessionId, blindEnvelopes }) {
     '  ]',
     '}',
     '',
-    'Blind Envelopes:',
-    envelopesJson
+    ...envelopeSection
   ].join('\n');
 }

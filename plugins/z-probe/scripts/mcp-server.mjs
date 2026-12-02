@@ -103,6 +103,7 @@ const TOOLS = [
         session_id: { type: 'string', description: 'Probe session ID' },
         action: { type: 'string', enum: ['prepare', 'verdict'], description: 'prepare emits blind envelopes; verdict records skeptic outcomes' },
         node_ids: { type: 'array', items: { type: 'string' }, description: 'Optional subset of node IDs to prepare' },
+        embed_envelopes: { type: 'boolean', description: 'Optional: inline full blind_envelopes JSON inside skeptic_dispatch_prompt (default false to avoid duplicate payload)' },
         verdicts: {
           type: 'array',
           items: {

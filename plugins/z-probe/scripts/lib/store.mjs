@@ -172,11 +172,50 @@ export function openStore(cwd = process.cwd()) {
     return crypto.createHash('sha256').update(canonical).digest('hex');
   }
 
+  let txDepth = 0;
+  const dirtySnapshots = new Set();
+
   function touchSessionSnapshot(sessionId) {
+    if (txDepth > 0) {
+      dirtySnapshots.add(sessionId);
+      return null;
+    }
     const hash = computeSnapshotHash(sessionId);
     db.prepare('UPDATE sessions SET snapshot_hash = ?, updated_at = ? WHERE id = ?')
       .run(hash, nowIso(), sessionId);
     return hash;
+  }
+
+  function transact(fn) {
+    const isOuter = txDepth === 0;
+    if (isOuter) {
+      db.exec('BEGIN IMMEDIATE;');
+    }
+    txDepth += 1;
+    try {
+      const result = fn();
+      txDepth -= 1;
+      if (isOuter) {
+        const ts = nowIso();
+        for (const sid of dirtySnapshots) {
+          const hash = computeSnapshotHash(sid);
+          db.prepare('UPDATE sessions SET snapshot_hash = ?, updated_at = ? WHERE id = ?')
+            .run(hash, ts, sid);
+        }
+        dirtySnapshots.clear();
+        db.exec('COMMIT;');
+      }
+      return result;
+    } catch (err) {
+      txDepth -= 1;
+      if (isOuter) {
+        dirtySnapshots.clear();
+        try {
+          db.exec('ROLLBACK;');
+        } catch {}
+      }
+      throw err;
+    }
   }
 
   function createSession({ id, workspace, title, target_files = [], framework = 'node-assert' }) {
@@ -395,6 +434,7 @@ export function openStore(cwd = process.cwd()) {
     recordCalibration,
     getCalibrationStats,
     computeSnapshotHash,
+    transact,
     close
   };
 }

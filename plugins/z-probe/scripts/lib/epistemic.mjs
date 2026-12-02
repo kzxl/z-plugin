@@ -224,12 +224,14 @@ export function findDuplicate(candidate, existingNodes) {
 }
 
 /**
- * Computes priority score with Catastrophic Severity Floor protection (>= 0.75).
+ * Computes priority score with Catastrophic Severity Floor protection (>= 0.75)
+ * and cross-lens convergence bonus (+0.15 per additional converging perspective, capped at +0.30).
  * @param {object} node
  * @param {number} calibrationWeight
+ * @param {number} [extraConvergenceCount]
  * @returns {number}
  */
-export function computePriorityScore(node, calibrationWeight = 1.0) {
+export function computePriorityScore(node, calibrationWeight = 1.0, extraConvergenceCount = 0) {
   const severity = Number(node.severity ?? 0.5);
   const novelty = Number(node.novelty ?? 1.0);
   const hasSource = node.source_ref ? 1 : 0;
@@ -245,6 +247,10 @@ export function computePriorityScore(node, calibrationWeight = 1.0) {
 
   if (severity >= SEVERITY_FLOOR && node.lifecycle !== 'FALSIFIED') {
     score += 0.50;
+  }
+  const convCount = Math.max(0, Number(extraConvergenceCount ?? node.convergence_count ?? 0));
+  if (convCount > 0 && node.lifecycle !== 'FALSIFIED' && node.lifecycle !== 'DEDUP_MERGED') {
+    score += Math.min(0.30, convCount * 0.15);
   }
   if (node.lifecycle === 'FALSIFIED' || node.lifecycle === 'DEDUP_MERGED') {
     score = 0;
