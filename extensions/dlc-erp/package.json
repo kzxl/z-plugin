@@ -1,6 +1,6 @@
 {
   "name": "@z-plugin/dlc-erp",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "description": "Enterprise Resource Planning & Financial Engineering DLC for AEOS",
   "type": "module",
   "main": "index.mjs",

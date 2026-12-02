@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.14.0 (2026-12-02)
+
+- **Deterministic Repo Wiki & Architecture Map (`z-token`, `z-brain`, `bin/z-plugin.mjs`, `agent-bridge`)**:
+  - Added deterministic `repo_map` topology generation in `z-token` and persistent SQLite FTS5 Repo Wiki store (`wiki_pages`, `wiki_fts`) + bidirectional `.z-wiki/` Markdown sync (`zbrain_wiki` MCP tool, `z-plugin wiki [init|map|page|search|stale|sync|view]`).
+  - Added universal `/wiki` slash command export across all supported IDEs (`Cursor`, `Claude Code`, `Windsurf`, `Copilot`, `Qoder`, `Antigravity`) via `tools/agent-bridge.mjs` and exposed Antigravity `aux_pane` + `global` side-pane entrypoints (`ui://z-brain/wiki.html`).
+- **Interactive Diagram Rearrangement & Edge Density Controls (`z-brain` viewer)**:
+  - Added 4 auto-layout modes (`grouped` architectural tier containers, cycle-safe `layered` with barycenter ordering, hub-centric `radial` with overlap-free dynamic radii, and compact `grid`), drag-and-drop node repositioning with live smart edge routing (`buildEdgePath`), `Arrange` reset button, `Edges: Top / All / Focus` density cycling, and workspace-scoped `localStorage` persistence.
+- **Git-Incremental Staleness, System Cards & Hierarchical Tree (`z-brain`)**:
+  - Added `wiki_meta` (`branch`, `baseline_commit`, `acquireWikiLease`/`releaseWikiLease`) and `wiki_audit` tracking, switching `checkWikiStale()` to fast `git diff --name-only` + `git status` (`mode: "git_incremental"`) with automatic fallback to SHA-1 content fingerprinting (`full_scan: true` or non-git workspaces).
+  - Added 4 zero-token deterministic System Cards (`card/tech-stack`, `card/build-setup`, `card/conventions`, `card/architecture-hubs` including hub/cycle analysis) exported to `.z-wiki/cards/`, hierarchical `parent_slug`/`ordinal` schema migration, collapsible sidebar module tree, and `branch @ commit` topbar pill.
+- **Workspace Resolution Guard (`z-brain`)**:
+  - Fixed `mcp-server.mjs` (`resolveWikiWorkspace`, `lastWikiWorkspace`, `listWikiWorkspaces`), `usableWorkspaceEnv`, and iframe Reload RPC forwarding so `ui://z-brain/wiki.html` and bare `zbrain_wiki` calls never fall back to or auto-initialize plugin/system directories (`isNonProjectSystemDir`).
+
 ## 1.13.0 (2026-12-02)
 
 - **Single-Process Consolidated Hooks (`z-token`, `z-gate`, `z-brain`)**:
