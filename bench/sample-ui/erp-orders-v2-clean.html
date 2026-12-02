@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ERP Order Management — v2 Clean Reference</title>
+  <style>
+    :root {
+      --bg-canvas: #f8fafc;
+      --bg-surface: #ffffff;
+      --bg-subtle: #f1f5f9;
+      --bg-skeleton: #e2e8f0;
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-inverse: #ffffff;
+      --border-default: #cbd5e1;
+      --accent-primary: #1d4ed8;
+      --accent-primary-hover: #1e40af;
+      --danger-fg: #b91c1c;
+      --danger-border: #fca5a5;
+      --danger-bg: #fef2f2;
+      --focus-ring: #2563eb;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 16px 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.4;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .topbar-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+    }
+
+    .summary-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(140px, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .metric-cell {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-default);
+      border-radius: 4px;
+      padding: 8px 12px;
+    }
+
+    .metric-label {
+      font-size: 11px;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .metric-val {
+      font-size: 18px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      margin-top: 2px;
+    }
+
+    .surface {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-default);
+      border-radius: 4px;
+    }
+
+    .filter-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border-default);
+      background: var(--bg-subtle);
+    }
+
+    .filter-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .input, .select {
+      height: 28px;
+      padding: 0 8px;
+      border: 1px solid var(--border-default);
+      border-radius: 4px;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 13px;
+    }
+
+    .btn {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 4px;
+      border: 1px solid var(--border-default);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-primary {
+      background: var(--accent-primary);
+      border-color: var(--accent-primary);
+      color: var(--text-inverse);
+    }
+
+    .btn-primary:hover { background: var(--accent-primary-hover); }
+
+    .btn-danger-outline {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger-fg);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    th, td {
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--border-default);
+      font-size: 13px;
+    }
+
+    th {
+      text-align: left;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+      background: var(--bg-subtle);
+    }
+
+    .num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .actions-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .action-divider {
+      width: 1px;
+      height: 16px;
+      background: var(--border-default);
+      margin: 0 2px;
+    }
+
+    .state-panel {
+      padding: 24px 16px;
+      text-align: center;
+      color: var(--text-secondary);
+    }
+
+    .skeleton-row {
+      height: 16px;
+      background: var(--bg-skeleton);
+      border-radius: 3px;
+      margin: 8px 12px;
+    }
+
+    .undo-toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      background: var(--text-primary);
+      color: var(--text-inverse);
+      border-radius: 4px;
+      font-size: 13px;
+    }
+
+    .undo-toast.visible { display: flex; }
+
+    .dialog-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.4);
+      align-items: center;
+      justify-content: center;
+    }
+
+    .dialog-backdrop.open { display: flex; }
+
+    .dialog-box {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-default);
+      border-radius: 4px;
+      padding: 16px;
+      width: 360px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition: none !important;
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <h1 class="topbar-title">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="2" y="2" width="12" height="12" rx="2" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M5 6h6M5 9h6M5 12h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      </svg>
+      ERP Order Management
+    </h1>
+    <div class="filter-controls" aria-label="View state preview">
+      <button class="btn" onclick="setViewState('populated')">Populated</button>
+      <button class="btn" onclick="setViewState('loading')">Loading</button>
+      <button class="btn" onclick="setViewState('empty-data')">Empty Data</button>
+      <button class="btn" onclick="setViewState('error')">Error</button>
+    </div>
+  </div>
+
+  <div class="summary-strip">
+    <div class="metric-cell">
+      <div class="metric-label">Total Revenue</div>
+      <div class="metric-val" id="kpiTotal">$0.00</div>
+    </div>
+    <div class="metric-cell">
+      <div class="metric-label">Visible Orders</div>
+      <div class="metric-val" id="kpiCount">0</div>
+    </div>
+    <div class="metric-cell">
+      <div class="metric-label">Pending Drafts</div>
+      <div class="metric-val" id="kpiPending">0</div>
+    </div>
+  </div>
+
+  <div class="surface">
+    <div class="filter-toolbar" data-inline-filter="true">
+      <div class="filter-controls">
+        <input id="inlineFilterInput" class="input" type="text" placeholder="Filter ID or customer (F2 or /)" aria-label="Inline filter orders" oninput="render()" />
+        <select id="inlineStatusSelect" class="select" aria-label="Filter status" onchange="render()">
+          <option value="ALL">All statuses</option>
+          <option value="Draft">Draft</option>
+          <option value="Posted">Posted</option>
+          <option value="Shipped">Shipped</option>
+        </select>
+        <button class="btn" onclick="clearFilters()">Reset</button>
+      </div>
+      <span id="rowSummary" style="color: var(--text-secondary); font-variant-numeric: tabular-nums;"></span>
+    </div>
+
+    <div id="loadingState" class="loading-state" aria-busy="true" style="display: none;">
+      <div class="skeleton-row"></div>
+      <div class="skeleton-row"></div>
+      <div class="skeleton-row"></div>
+    </div>
+
+    <div id="errorState" class="state-panel error-state" style="display: none;">
+      <p>Failed to load order records from server.</p>
+      <button class="btn btn-primary" onclick="onRetry()">Retry</button>
+    </div>
+
+    <div id="emptyState" class="state-panel empty-state" style="display: none;">
+      <p id="emptyMessage" class="no-results no-records"></p>
+      <button id="emptyAction" class="btn" onclick="clearFilters()">Clear active filter</button>
+    </div>
+
+    <table id="ordersTable">
+      <thead>
+        <tr>
+          <th>Order ID</th>
+          <th>Customer</th>
+          <th class="num">Qty</th>
+          <th class="num">Total Amount</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="ordersBody"></tbody>
+    </table>
+  </div>
+
+  <div id="undoToast" class="undo-toast" role="status" aria-live="polite">
+    <span id="undoText">Draft order removed.</span>
+    <button class="btn" onclick="undoDelete()">Undo</button>
+  </div>
+
+  <div id="voidDialog" class="dialog-backdrop" role="dialog" aria-modal="true" aria-labelledby="voidDialogTitle">
+    <div class="dialog-box">
+      <h3 id="voidDialogTitle" style="margin-top: 0;">Confirm Void Posted Order</h3>
+      <p id="voidTargetLabel" style="color: var(--text-secondary);"></p>
+      <div style="display: flex; justify-content: flex-end; gap: 8px;">
+        <button class="btn" onclick="closeVoidDialog()">Cancel</button>
+        <button class="btn btn-danger-outline" onclick="confirmVoidPosted()">Void Order</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let orders = [
+      { id: 'ORD-1041', customer: 'Acme Logistics', qty: 120, amount: 18450.50, status: 'Draft', deleted: false },
+      { id: 'ORD-1042', customer: 'Northwind Foods', qty: 45, amount: 3290.00, status: 'Posted', deleted: false },
+      { id: 'ORD-1043', customer: 'Pacific Retail', qty: 880, amount: 94120.75, status: 'Draft', deleted: false },
+      { id: 'ORD-1044', customer: 'Delta Hardware', qty: 12, amount: 980.25, status: 'Shipped', deleted: false }
+    ];
+
+    let viewState = 'populated';
+    let lastSoftDeletedId = null;
+    let undoTimer = null;
+    let pendingVoidId = null;
+
+    function setViewState(nextState) {
+      viewState = nextState;
+      render();
+    }
+
+    function onRetry() {
+      viewState = 'populated';
+      render();
+    }
+
+    function clearFilters() {
+      document.getElementById('inlineFilterInput').value = '';
+      document.getElementById('inlineStatusSelect').value = 'ALL';
+      if (viewState === 'empty-data') viewState = 'populated';
+      render();
+    }
+
+    function approveOrder(id) {
+      const item = orders.find((o) => o.id === id && !o.deleted);
+      if (item && item.status === 'Draft') {
+        item.status = 'Posted';
+      }
+      render();
+    }
+
+    function softDeleteDraft(id) {
+      const item = orders.find((o) => o.id === id && !o.deleted);
+      if (!item) return;
+      if (item.status !== 'Draft') {
+        pendingVoidId = id;
+        document.getElementById('voidTargetLabel').textContent = 'Void posted order ' + id + '? This creates an audit trail.';
+        document.getElementById('voidDialog').classList.add('open');
+        return;
+      }
+      item.deleted = true;
+      lastSoftDeletedId = id;
+      document.getElementById('undoText').textContent = 'Removed draft ' + id + '.';
+      document.getElementById('undoToast').classList.add('visible');
+      clearTimeout(undoTimer);
+      undoTimer = setTimeout(() => {
+        document.getElementById('undoToast').classList.remove('visible');
+        lastSoftDeletedId = null;
+      }, 8000);
+      render();
+    }
+
+    function undoDelete() {
+      if (!lastSoftDeletedId) return;
+      const item = orders.find((o) => o.id === lastSoftDeletedId);
+      if (item) item.deleted = false;
+      lastSoftDeletedId = null;
+      document.getElementById('undoToast').classList.remove('visible');
+      render();
+    }
+
+    function closeVoidDialog() {
+      pendingVoidId = null;
+      document.getElementById('voidDialog').classList.remove('open');
+    }
+
+    function confirmVoidPosted() {
+      const item = orders.find((o) => o.id === pendingVoidId);
+      if (item) item.deleted = true;
+      closeVoidDialog();
+      render();
+    }
+
+    document.addEventListener('keydown', (ev) => {
+      const tag = (ev.target && ev.target.tagName) || '';
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (ev.key === 'F2' || (ev.key === '/' && !inInput)) {
+        ev.preventDefault();
+        document.getElementById('inlineFilterInput').focus();
+      } else if (ev.key === 'Escape') {
+        closeVoidDialog();
+      }
+    });
+
+    function render() {
+      const loadingEl = document.getElementById('loadingState');
+      const errorEl = document.getElementById('errorState');
+      const emptyEl = document.getElementById('emptyState');
+      const tableEl = document.getElementById('ordersTable');
+
+      loadingEl.style.display = 'none';
+      errorEl.style.display = 'none';
+      emptyEl.style.display = 'none';
+      tableEl.style.display = 'table';
+
+      if (viewState === 'loading') {
+        tableEl.style.display = 'none';
+        loadingEl.style.display = 'block';
+        return;
+      }
+      if (viewState === 'error') {
+        tableEl.style.display = 'none';
+        errorEl.style.display = 'block';
+        return;
+      }
+
+      const activeOrders = viewState === 'empty-data' ? [] : orders.filter((o) => !o.deleted);
+      const q = document.getElementById('inlineFilterInput').value.trim().toLowerCase();
+      const statusFilter = document.getElementById('inlineStatusSelect').value;
+
+      const filtered = activeOrders.filter((o) => {
+        const matchText = !q || o.id.toLowerCase().includes(q) || o.customer.toLowerCase().includes(q);
+        const matchStatus = statusFilter === 'ALL' || o.status === statusFilter;
+        return matchText && matchStatus;
+      });
+
+      document.getElementById('kpiTotal').textContent = '$' + activeOrders.reduce((s, o) => s + o.amount, 0).toFixed(2);
+      document.getElementById('kpiCount').textContent = String(filtered.length);
+      document.getElementById('kpiPending').textContent = String(activeOrders.filter((o) => o.status === 'Draft').length);
+      document.getElementById('rowSummary').textContent = `${filtered.length} / ${activeOrders.length} rows`;
+
+      if (activeOrders.length === 0) {
+        tableEl.style.display = 'none';
+        emptyEl.style.display = 'block';
+        document.getElementById('emptyMessage').textContent = 'No orders recorded yet.';
+        document.getElementById('emptyAction').style.display = 'none';
+        return;
+      }
+
+      if (filtered.length === 0) {
+        tableEl.style.display = 'none';
+        emptyEl.style.display = 'block';
+        document.getElementById('emptyMessage').textContent = 'No orders match the current filter.';
+        document.getElementById('emptyAction').style.display = 'inline-block';
+        return;
+      }
+
+      const tbody = document.getElementById('ordersBody');
+      tbody.innerHTML = filtered.map((o) => `
+        <tr>
+          <td>${o.id}</td>
+          <td>${o.customer}</td>
+          <td class="num">${o.qty}</td>
+          <td class="num">$${o.amount.toFixed(2)}</td>
+          <td>${o.status}</td>
+          <td>
+            <div class="actions-group" data-action-separated="true">
+              <button class="btn btn-primary" onclick="approveOrder('${o.id}')">Approve</button>
+              <span class="action-divider" aria-hidden="true"></span>
+              <button class="btn btn-danger-outline" onclick="softDeleteDraft('${o.id}')">${o.status === 'Draft' ? 'Remove' : 'Void'}</button>
+            </div>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    render();
+  </script>
+</body>
+</html>

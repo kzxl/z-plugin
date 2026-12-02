@@ -20,6 +20,14 @@
 - **One-way optional integration**: Reads `z-token` symbol helpers and `z-brain` gotchas via guarded dynamic imports and degrades cleanly when absent.
 - **Multi-Perspective Adversarial Reasoning (`perspectives.mjs`)**: Supports 4 lenses (`ATTACKER`, `CHAOS_CONCURRENCY`, `DOMAIN_AUDITOR`, `SKEPTIC`) via `perspectives: true` (`--perspectives` on CLI), structured `T0 -> T1 -> T2` `failure_chain` validation, `+0.15` cross-lens convergence priority boost on canonical risks, and zero-leakage `skeptic_dispatch_prompt` generation for isolated subagent falsification.
 
+## Advisory User-Simulation & Cross-App Design DNA (`mode: "advisor"`)
+
+Opt-in `mode: "advisor"` runs across the same 5 MCP tools while keeping default `mode: "risk"` 100% isolated:
+
+- **Archetype & Context Inference (`advisor-engine.mjs`)**: Infers `context_profile` (`platform`, `audience`, `risk_profile`) and feature/UI archetypes (`HIGH_VOLUME_GRID`, `FILTER_TOOLBAR`, `MODAL_DIALOG_FLOW`, `DASHBOARD_METRICS`, `DESTRUCTIVE_ACTION`, `CLI_WORKFLOW`, etc.) across 8 advisory axes (including `UI_LAYOUT_DENSITY` and `UI_VISUAL_HIERARCHY`) and 5 personas (`OPERATOR_EFFICIENCY`, `FIRST_TIME_USER`, `RECOVERY_SAFETY`, `UI_VISUAL_CRAFT`, `ALT_PERSPECTIVE`).
+- **Comment-Aware Multi-File UI Inspection & `z-craft` Bridge**: `extractUiStructuralSignals` strips HTML/block/line comments while preserving line numbers, shares CSS/component signals across split files, checks primary-vs-destructive button adjacency within a ±5-line window, accepts runtime `ui_snapshot` payloads, and optionally invokes `z-craft`'s `lintUiFiles` (`craft_lint`) via guarded dynamic import.
+- **Cross-App Design DNA (`design-dna.mjs`)**: Persists learned preferences (`PREFER`), anti-preferences (`AVOID`), and context narrowings in `~/.z-plugin/z-probe-design-dna.sqlite` (overrideable via `ZPROBE_DNA_PATH`). Features context-gated transfer decay (`DIRECT_TRANSFER` / `PRINCIPLE_TRANSFER` / `BLOCKED_BY_SCOPE`), trigram + synonym token-overlap anti-drift matching, chronological `repeat_reject_count`, polarity conflict narrowing, bounded Proposal Matrix (`<= 5` proposals, max `1` `[Alt Perspective]`), and 5 decision outcomes (`ACCEPTED`, `ACCEPTED_MODIFIED`, `DEFERRED`, `REJECTED_CONTEXT`, `REJECTED_BLOAT`).
+
 ## MCP Tools
 
 1. `zprobe_surface` — Runs Layer 1 + Layer 2 (plus Layer 3 when `deep: true`, and role-based exploration briefs when `perspectives: true`), detects frameworks and coverage gaps, pairs co-located or call-path anchors, and opens a SQLite session.
@@ -32,7 +40,11 @@
 
 ```bash
 node plugins/z-probe/scripts/cli.mjs surface src/OrderService.cs --deep --perspectives
+node plugins/z-probe/scripts/cli.mjs surface src/OrdersTable.tsx --mode advisor --prompt "Optimize grid UX/UI"
 node plugins/z-probe/scripts/cli.mjs status
+node plugins/z-probe/scripts/cli.mjs dna list --polarity PREFER
+node plugins/z-probe/scripts/cli.mjs dna add inline_filter_toolbar --prefer --archetype FILTER_TOOLBAR --platform desktop_erp
+node plugins/z-probe/scripts/cli.mjs dna forget inline_filter_toolbar
 node plugins/z-probe/scripts/cli.mjs testplan <session_id> --format markdown
 ```
 

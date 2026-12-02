@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ERP Order Management — v1 Prototype</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f1f5f9;
+      color: #1e293b;
+    }
+    button:focus, input:focus, select:focus {
+      outline: none;
+    }
+    .page-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .kpi-card {
+      padding: 20px;
+      border-radius: 14px;
+      color: #ffffff;
+      background: linear-gradient(135deg, #6366f1, #ec4899);
+      box-shadow: 0 20px 40px rgba(99, 102, 241, 0.28);
+    }
+    .kpi-card.green {
+      background: linear-gradient(135deg, #10b981, #06b6d4);
+    }
+    .kpi-card.amber {
+      background: linear-gradient(135deg, #f59e0b, #ef4444);
+    }
+    .kpi-title { font-size: 13px; opacity: 0.9; }
+    .kpi-value { font-size: 28px; font-weight: 700; margin-top: 8px; }
+    .panel {
+      background: #ffffff;
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 18px 36px rgba(15, 23, 42, 0.08);
+    }
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .btn {
+      padding: 7px 14px;
+      border: none;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary { background: #2563eb; color: #ffffff; }
+    .btn-danger { background: #dc2626; color: #ffffff; }
+    .btn-secondary { background: #e2e8f0; color: #1e293b; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th, td {
+      text-align: left;
+      padding: 12px 10px;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 14px;
+    }
+    .actions-cell {
+      display: flex;
+      gap: 4px;
+    }
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      align-items: center;
+      justify-content: center;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      background: #ffffff;
+      padding: 20px;
+      border-radius: 10px;
+      width: 340px;
+    }
+    .modal-box label { display: block; margin-top: 10px; font-size: 13px; }
+    .modal-box input, .modal-box select { width: 100%; padding: 8px; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <div class="page-header">
+    <h1>📊 ERP Orders Dashboard</h1>
+    <button class="btn btn-primary" onclick="openFilterModal()">Filter Orders</button>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <div class="kpi-title">💰 Total Revenue</div>
+      <div class="kpi-value" id="kpiTotal">$0.00</div>
+    </div>
+    <div class="kpi-card green">
+      <div class="kpi-title">🚀 Active Orders</div>
+      <div class="kpi-value" id="kpiCount">0</div>
+    </div>
+    <div class="kpi-card amber">
+      <div class="kpi-title">✨ Pending Approval</div>
+      <div class="kpi-value" id="kpiPending">0</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="toolbar">
+      <strong>Order List</strong>
+      <button class="btn btn-secondary" onclick="openFilterModal()">Open Filter Popup</button>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Order ID</th>
+          <th>Customer</th>
+          <th>Qty</th>
+          <th>Total Amount</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="ordersBody"></tbody>
+    </table>
+  </div>
+
+  <div id="filterModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <h3>Filter Orders</h3>
+      <label>Customer / Order ID
+        <input id="modalQuery" type="text" placeholder="Search..." />
+      </label>
+      <label>Status
+        <select id="modalStatus">
+          <option value="ALL">All</option>
+          <option value="Draft">Draft</option>
+          <option value="Posted">Posted</option>
+          <option value="Shipped">Shipped</option>
+        </select>
+      </label>
+      <div style="margin-top: 16px; display: flex; gap: 8px; justify-content: flex-end;">
+        <button class="btn btn-secondary" onclick="closeFilterModal()">Cancel</button>
+        <button class="btn btn-primary" onclick="applyModalFilter()">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const orders = [
+      { id: 'ORD-1041', customer: 'Acme Logistics', qty: 120, amount: 18450.50, status: 'Draft' },
+      { id: 'ORD-1042', customer: 'Northwind Foods', qty: 45, amount: 3290.00, status: 'Posted' },
+      { id: 'ORD-1043', customer: 'Pacific Retail', qty: 880, amount: 94120.75, status: 'Draft' },
+      { id: 'ORD-1044', customer: 'Delta Hardware', qty: 12, amount: 980.25, status: 'Shipped' }
+    ];
+
+    let activeQuery = '';
+    let activeStatus = 'ALL';
+
+    function openFilterModal() {
+      document.getElementById('filterModal').classList.add('open');
+    }
+
+    function closeFilterModal() {
+      document.getElementById('filterModal').classList.remove('open');
+    }
+
+    function applyModalFilter() {
+      activeQuery = document.getElementById('modalQuery').value.trim().toLowerCase();
+      activeStatus = document.getElementById('modalStatus').value;
+      closeFilterModal();
+      render();
+    }
+
+    function approveOrder(id) {
+      const target = orders.find((o) => o.id === id);
+      if (target) target.status = 'Posted';
+      render();
+    }
+
+    function deleteOrder(id) {
+      if (!window.confirm('Delete order ' + id + '?')) return;
+      const idx = orders.findIndex((o) => o.id === id);
+      if (idx >= 0) orders.splice(idx, 1);
+      render();
+    }
+
+    function render() {
+      const filtered = orders.filter((o) => {
+        const matchText = !activeQuery || o.id.toLowerCase().includes(activeQuery) || o.customer.toLowerCase().includes(activeQuery);
+        const matchStatus = activeStatus === 'ALL' || o.status === activeStatus;
+        return matchText && matchStatus;
+      });
+
+      document.getElementById('kpiTotal').textContent = '$' + orders.reduce((s, o) => s + o.amount, 0).toFixed(2);
+      document.getElementById('kpiCount').textContent = String(orders.length);
+      document.getElementById('kpiPending').textContent = String(orders.filter((o) => o.status === 'Draft').length);
+
+      const tbody = document.getElementById('ordersBody');
+      tbody.innerHTML = filtered.map((o) => `
+        <tr>
+          <td>${o.id}</td>
+          <td>${o.customer}</td>
+          <td>${o.qty}</td>
+          <td>$${o.amount.toFixed(2)}</td>
+          <td>${o.status}</td>
+          <td class="actions-cell">
+            <button class="btn btn-primary" onclick="approveOrder('${o.id}')">Approve</button>
+            <button class="btn btn-danger" onclick="deleteOrder('${o.id}')">Delete</button>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    render();
+  </script>
+</body>
+</html>

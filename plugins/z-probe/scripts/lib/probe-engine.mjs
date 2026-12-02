@@ -15,11 +15,28 @@ import {
   enforceEpistemicContract,
   findDuplicate,
   computePriorityScore,
+  computeAdvisorPriorityScore,
   buildBlindEnvelope,
   SEVERITY_FLOOR
 } from './epistemic.mjs';
 import { compileTestPlan, formatTestPlanMarkdown } from './test-compiler.mjs';
-import { buildPerspectiveBriefs, buildSkepticDispatchPrompt } from './perspectives.mjs';
+import { PERSPECTIVES, buildPerspectiveBriefs, buildSkepticDispatchPrompt } from './perspectives.mjs';
+import {
+  openDesignDnaStore,
+  fetchOptionalBrainDesignDecisions
+} from './design-dna.mjs';
+import {
+  ADVISOR_PERSPECTIVES,
+  ADVISORY_OUTCOMES,
+  detectFeatureArchetypes,
+  inferContextProfile,
+  extractUiStructuralSignals,
+  fetchOptionalCraftLint,
+  buildAdvisorBriefs,
+  buildAdvisorSkepticPrompt,
+  compileAdvisorPlan,
+  formatAdvisorPlanMarkdown
+} from './advisor-engine.mjs';
 
 function parseSourceRef(sourceRef) {
   const raw = String(sourceRef || '').trim().replace(/\\/g, '/');
@@ -97,15 +114,36 @@ function getConvergingPerspectives(activeStore, sessionId, canonicalNode, edgesC
 
 /**
  * Creates a workspace-scoped Z-Probe engine instance.
- * @param {{ cwd?: string }} options
+ * @param {{ cwd?: string, dnaPath?: string }} options
  */
 export function createProbeEngine(options = {}) {
   const cwd = options.cwd || process.cwd();
+  const dnaPath = options.dnaPath || null;
   const stores = new Map();
   const sessionSecondaryCache = new Map();
+  let dnaStore = null;
 
   const defaultStore = openStore(cwd);
   stores.set(defaultStore.dbPath, defaultStore);
+
+  function getDnaStore() {
+    if (!dnaStore) {
+      dnaStore = openDesignDnaStore(dnaPath);
+    }
+    return dnaStore;
+  }
+
+  function readAdvisorFileContents(targetCwd, targetFiles = []) {
+    const out = {};
+    for (const relFile of targetFiles) {
+      const absPath = resolveWorkspaceFile(targetCwd, relFile);
+      if (!absPath || SENSITIVE_FILE_RE.test(absPath) || !fs.existsSync(absPath)) continue;
+      try {
+        out[relFile] = fs.readFileSync(absPath, 'utf8').slice(0, 24000);
+      } catch {}
+    }
+    return out;
+  }
 
   function getStoreForCwd(targetCwd) {
     const resolvedDir = targetCwd || cwd;
@@ -129,6 +167,7 @@ export function createProbeEngine(options = {}) {
 
   async function surface(args = {}) {
     const targetCwd = args.cwd || cwd;
+    const mode = args.mode === 'advisor' ? 'advisor' : 'risk';
     const activeStore = getStoreForCwd(targetCwd);
     const scan = await scanSurface({
       cwd: targetCwd,
@@ -138,6 +177,78 @@ export function createProbeEngine(options = {}) {
       prompt: args.prompt || '',
       deep: Boolean(args.deep)
     });
+
+    if (mode === 'advisor') {
+      const contentByFile = readAdvisorFileContents(targetCwd, scan.target_files);
+      const contextProfile = inferContextProfile({
+        cwd: targetCwd,
+        targetFiles: scan.target_files,
+        contentByFile,
+        prompt: args.prompt || '',
+        explicitContext: args.context || {}
+      });
+      const detectedArchetypes = detectFeatureArchetypes({
+        targetFiles: scan.target_files,
+        contentByFile,
+        prompt: args.prompt || ''
+      });
+      const uiSignals = extractUiStructuralSignals({
+        targetFiles: scan.target_files,
+        contentByFile
+      });
+      const uiSnapshot = typeof args.ui_snapshot === 'string'
+        ? { summary: args.ui_snapshot }
+        : (args.ui_snapshot || null);
+      const craftLint = args.skip_craft_lint
+        ? null
+        : await fetchOptionalCraftLint(targetCwd, scan.target_files);
+      const activeDna = getDnaStore();
+      const dnaPriors = activeDna.queryDesignPriors({
+        archetypes: detectedArchetypes.map((a) => a.archetype),
+        contextProfile
+      });
+      const brainDecisions = await fetchOptionalBrainDesignDecisions(targetCwd, args.prompt || '');
+
+      const session = activeStore.createSession({
+        id: args.session_id,
+        workspace: targetCwd,
+        title: args.title || args.prompt || `Advisor: ${scan.target_files.join(', ') || 'workspace'}`,
+        target_files: scan.target_files,
+        framework: args.framework || scan.framework,
+        mode: 'advisor',
+        context_profile: contextProfile
+      });
+
+      sessionSecondaryCache.set(session.id, scan.secondary_frameworks || []);
+
+      return {
+        session_id: session.id,
+        mode: 'advisor',
+        db_path: activeStore.dbPath,
+        dna_db_path: activeDna.dbPath,
+        snapshot_hash: session.snapshot_hash,
+        target_files: scan.target_files,
+        framework: session.framework,
+        context_profile: contextProfile,
+        detected_archetypes: detectedArchetypes,
+        grounded_anchors: scan.anchors,
+        ui_signals: uiSignals,
+        ...(uiSnapshot ? { ui_snapshot: uiSnapshot } : {}),
+        ...(craftLint ? { craft_lint: craftLint } : {}),
+        design_dna_priors: dnaPriors,
+        advisor_briefs: buildAdvisorBriefs({
+          scan,
+          contextProfile,
+          detectedArchetypes,
+          dnaPriors,
+          brainDecisions,
+          uiSignals,
+          uiSnapshot,
+          craftLint,
+          sessionId: session.id
+        })
+      };
+    }
 
     const session = activeStore.createSession({
       id: args.session_id,
@@ -175,6 +286,10 @@ export function createProbeEngine(options = {}) {
     const byPerspective = {};
     let crossLensConvergences = 0;
 
+    const isAdvisor = session.mode === 'advisor';
+    const activeDna = isAdvisor ? getDnaStore() : null;
+    const allowedPerspectives = isAdvisor ? [...PERSPECTIVES, ...ADVISOR_PERSPECTIVES] : PERSPECTIVES;
+
     activeStore.transact(() => {
       const existingNodes = activeStore.listNodes(sessionId);
       const existingEdges = activeStore.listEdges(sessionId);
@@ -182,7 +297,10 @@ export function createProbeEngine(options = {}) {
       const calStats = activeStore.getCalibrationStats();
 
       for (const raw of hypotheses) {
-        const contract = enforceEpistemicContract(raw);
+        const contract = enforceEpistemicContract(raw, {
+          mode: isAdvisor ? 'advisor' : 'risk',
+          allowedPerspectives
+        });
         for (const w of contract.warnings) {
           warnings.push({ title: raw.title, warning: w });
         }
@@ -200,14 +318,14 @@ export function createProbeEngine(options = {}) {
         const textForSim = `${raw.title || ''} ${raw.mechanism || ''} ${raw.axis_category || ''}`;
         const trigrams = buildTrigrams(textForSim);
         const signature = structuralSignature({
-          axis_category: raw.axis_category || 'DATA_BOUNDARY_PRECISION',
+          axis_category: raw.axis_category || (isAdvisor ? 'UX_EFFICIENCY' : 'DATA_BOUNDARY_PRECISION'),
           source_ref: contract.source_ref,
           mechanism: raw.mechanism || ''
         });
 
         const dupCheck = findDuplicate({ signature, trigrams }, existingNodes);
         const novelty = Number((1 - dupCheck.maxSimilarity).toFixed(4));
-        const axis = raw.axis_category || 'DATA_BOUNDARY_PRECISION';
+        const axis = raw.axis_category || (isAdvisor ? 'UX_EFFICIENCY' : 'DATA_BOUNDARY_PRECISION');
         const calWeight = calStats[axis]?.precision_weight ?? 1.0;
 
         const vars = { ...(raw.variables && typeof raw.variables === 'object' ? raw.variables : {}) };
@@ -218,11 +336,36 @@ export function createProbeEngine(options = {}) {
           vars._failure_chain = contract.failure_chain;
         }
 
+        let dnaScoreDelta = 0;
+        let dnaMatch = null;
+        if (isAdvisor) {
+          if (raw.archetype) vars.archetype = String(raw.archetype).trim().toUpperCase();
+          if (raw.pattern_key) vars.pattern_key = String(raw.pattern_key).trim().toLowerCase();
+          if (raw.trade_off) vars.trade_off = String(raw.trade_off).trim();
+          if (raw.is_wildcard !== undefined) vars.is_wildcard = Boolean(raw.is_wildcard);
+          if (raw.transferred_from_atom_id) vars.transferred_from_atom_id = String(raw.transferred_from_atom_id);
+
+          dnaMatch = activeDna.matchProposalAgainstDna({
+            pattern_key: vars.pattern_key || '',
+            archetype: vars.archetype || 'GENERAL',
+            title: raw.title || '',
+            mechanism: raw.mechanism || '',
+            contextProfile: session.context_profile || {}
+          });
+          dnaScoreDelta = dnaMatch.score_delta;
+          vars._dna_score_delta = dnaScoreDelta;
+          vars._dna_matched_prefer = dnaMatch.matched_prefer;
+          vars._dna_matched_avoid = dnaMatch.matched_avoid;
+          for (const dw of dnaMatch.warnings) {
+            warnings.push({ title: raw.title, warning: dw });
+          }
+        }
+
         const candidateRecord = {
           id: raw.id,
           session_id: sessionId,
           parent_ids: Array.isArray(raw.parent_ids) ? raw.parent_ids : [],
-          title: String(raw.title || 'Untitled Risk').trim(),
+          title: String(raw.title || (isAdvisor ? 'Untitled Proposal' : 'Untitled Risk')).trim(),
           mechanism: String(raw.mechanism || '').trim(),
           axis_category: axis,
           epistemic_class: contract.epistemic_class,
@@ -238,7 +381,9 @@ export function createProbeEngine(options = {}) {
           signature,
           trigrams
         };
-        candidateRecord.priority_score = computePriorityScore(candidateRecord, calWeight);
+        candidateRecord.priority_score = isAdvisor
+          ? computeAdvisorPriorityScore(candidateRecord, dnaScoreDelta)
+          : computePriorityScore(candidateRecord, calWeight);
 
         const saved = activeStore.insertNode(candidateRecord);
         existingNodes.push(saved);
@@ -264,11 +409,17 @@ export function createProbeEngine(options = {}) {
             crossLensConvergences += 1;
             convergingPerspectives = [...priorPerspectives, candidatePerspective];
             const canonicalCalWeight = calStats[canonical.axis_category]?.precision_weight ?? 1.0;
-            boostedPriorityScore = computePriorityScore(
-              canonical,
-              canonicalCalWeight,
-              convergingPerspectives.length - 1
-            );
+            boostedPriorityScore = isAdvisor
+              ? computeAdvisorPriorityScore(
+                  canonical,
+                  canonical.variables?._dna_score_delta || 0,
+                  convergingPerspectives.length - 1
+                )
+              : computePriorityScore(
+                  canonical,
+                  canonicalCalWeight,
+                  convergingPerspectives.length - 1
+                );
             activeStore.updateNodeLifecycle(canonical.id, canonical.lifecycle, boostedPriorityScore);
             canonical.priority_score = boostedPriorityScore;
           }
@@ -328,10 +479,11 @@ export function createProbeEngine(options = {}) {
             ...(contract.failure_chain ? { failure_chain_complete: contract.failure_chain_complete } : {}),
             epistemic_class: saved.epistemic_class,
             severity: saved.severity,
-            tail_risk_protected: saved.severity >= SEVERITY_FLOOR,
+            tail_risk_protected: isAdvisor ? false : saved.severity >= SEVERITY_FLOOR,
             novelty: saved.novelty,
             priority_score: saved.priority_score,
             uncertainty_band: saved.uncertainty_band,
+            ...(isAdvisor && dnaMatch ? { dna_score_delta: dnaScoreDelta } : {}),
             ...(sourceVerified !== null ? { source_verified: sourceVerified } : {})
           });
         }
@@ -384,17 +536,39 @@ export function createProbeEngine(options = {}) {
           envelopes.push(env);
         }
       });
+      const isAdvisor = session.mode === 'advisor';
+      let dispatchPrompt;
+      if (isAdvisor) {
+        const sessionArchetypes = [
+          ...new Set(envelopes.map((e) => e.variables?.archetype).filter(Boolean))
+        ];
+        const priors = getDnaStore().queryDesignPriors({
+          archetypes: sessionArchetypes,
+          contextProfile: session.context_profile || {},
+          limit: 10
+        });
+        dispatchPrompt = buildAdvisorSkepticPrompt({
+          sessionId,
+          blindEnvelopes: envelopes,
+          contextProfile: session.context_profile || {},
+          avoidAtoms: priors.avoid,
+          embedEnvelopes: Boolean(args.embed_envelopes)
+        });
+      } else {
+        dispatchPrompt = buildSkepticDispatchPrompt({
+          sessionId,
+          blindEnvelopes: envelopes,
+          embedEnvelopes: Boolean(args.embed_envelopes)
+        });
+      }
+
       return {
         session_id: sessionId,
         action: 'prepare',
         skeptic_isolation_hint: 'Delegate blind_envelopes to an isolated subagent (reviewer/investigator) rather than self-grading in the proposer context.',
         envelope_count: envelopes.length,
         blind_envelopes: envelopes,
-        skeptic_dispatch_prompt: buildSkepticDispatchPrompt({
-          sessionId,
-          blindEnvelopes: envelopes,
-          embedEnvelopes: Boolean(args.embed_envelopes)
-        })
+        skeptic_dispatch_prompt: dispatchPrompt
       };
     }
 
@@ -446,7 +620,13 @@ export function createProbeEngine(options = {}) {
           const calWeight = calStats[node.axis_category]?.precision_weight ?? 1.0;
           const convPerspectives = getConvergingPerspectives(activeStore, sessionId, node, edges, nodeMap);
           const extraConvCount = Math.max(0, convPerspectives.length - 1);
-          const newScore = computePriorityScore({ ...node, lifecycle: status }, calWeight, extraConvCount);
+          const newScore = session.mode === 'advisor'
+            ? computeAdvisorPriorityScore(
+                { ...node, lifecycle: status },
+                node.variables?._dna_score_delta || 0,
+                extraConvCount
+              )
+            : computePriorityScore({ ...node, lifecycle: status }, calWeight, extraConvCount);
           const updated = activeStore.updateNodeLifecycle(node.id, status, newScore);
 
           if (v.contradicts_node_id && (nodeMap.get(v.contradicts_node_id) || activeStore.getNode(v.contradicts_node_id))) {
@@ -492,6 +672,24 @@ export function createProbeEngine(options = {}) {
 
     const nodes = activeStore.listNodes(sessionId);
     const edges = activeStore.listEdges(sessionId);
+
+    if (session.mode === 'advisor') {
+      const plan = compileAdvisorPlan({
+        session,
+        nodes,
+        edges,
+        contextProfile: session.context_profile || {},
+        maxProposals: args.max_proposals || 5
+      });
+      if (args.format === 'markdown') {
+        return {
+          ...plan,
+          markdown: formatAdvisorPlanMarkdown(plan)
+        };
+      }
+      return plan;
+    }
+
     const workspace = session.workspace || cwd;
     const coverageMap = findRelatedTestFiles(workspace, session.target_files || []);
     const secondaryFrameworks = sessionSecondaryCache.get(sessionId)
@@ -536,6 +734,41 @@ export function createProbeEngine(options = {}) {
       throw new Error(`Unknown node_id: ${args.node_id}`);
     }
 
+    if (session.mode === 'advisor') {
+      const outcome = ADVISORY_OUTCOMES.includes(args.outcome)
+        ? args.outcome
+        : 'DEFERRED';
+      const entry = activeStore.recordCalibration({
+        session_id: sessionId,
+        node_id: node.id,
+        axis_category: node.axis_category,
+        outcome,
+        notes: args.notes || ''
+      });
+      const vars = node.variables && typeof node.variables === 'object' ? node.variables : {};
+      const activeDna = getDnaStore();
+      const dnaUpdate = activeDna.recordDecision({
+        workspace: session.workspace || cwd,
+        session_id: sessionId,
+        node_id: node.id,
+        archetype: args.archetype || vars.archetype || 'GENERAL',
+        pattern_key: args.pattern_key || vars.pattern_key || node.title,
+        title: node.title,
+        rationale: node.mechanism,
+        outcome,
+        contextProfile: session.context_profile || {},
+        user_delta: args.user_delta || '',
+        modified_pattern_key: args.modified_pattern_key || '',
+        explicit_rule: Boolean(args.explicit_rule),
+        notes: args.notes || ''
+      });
+      return {
+        recorded: entry,
+        dna_update: dnaUpdate,
+        dna_stats: activeDna.getStats()
+      };
+    }
+
     const outcome = ['CAUGHT_BUG', 'PASSED', 'FALSE_POSITIVE'].includes(args.outcome)
       ? args.outcome
       : 'PASSED';
@@ -556,12 +789,71 @@ export function createProbeEngine(options = {}) {
     };
   }
 
-  function status() {
-    return {
+  function dna(args = {}) {
+    const activeDna = getDnaStore();
+    const action = String(args.action || 'stats').toLowerCase();
+
+    if (action === 'list') {
+      return {
+        db_path: activeDna.dbPath,
+        atoms: activeDna.listAtoms({
+          polarity: args.polarity || null,
+          status: args.status || null,
+          archetype: args.archetype || null
+        })
+      };
+    }
+
+    if (action === 'forget') {
+      return {
+        db_path: activeDna.dbPath,
+        ...activeDna.forgetAtom(args.target)
+      };
+    }
+
+    if (action === 'add') {
+      if (!args.pattern_key) {
+        throw new Error('pattern_key is required for dna add');
+      }
+      const outcome = String(args.polarity || 'PREFER').toUpperCase() === 'AVOID'
+        ? 'REJECTED_BLOAT'
+        : 'ACCEPTED';
+      const res = activeDna.recordDecision({
+        workspace: args.cwd || cwd,
+        session_id: 'cli_manual',
+        node_id: 'manual',
+        archetype: args.archetype || 'GENERAL',
+        pattern_key: args.pattern_key,
+        title: args.title || args.pattern_key,
+        rationale: args.rationale || '',
+        outcome,
+        contextProfile: {
+          platform: args.platform || 'any',
+          audience: args.audience || 'any',
+          risk_profile: args.risk_profile || 'operational'
+        },
+        explicit_rule: true,
+        notes: args.rationale || 'Explicit CLI rule'
+      });
+      return {
+        db_path: activeDna.dbPath,
+        ...res
+      };
+    }
+
+    return activeDna.getStats();
+  }
+
+  function status(args = {}) {
+    const out = {
       db_path: defaultStore.dbPath,
       sessions: defaultStore.listSessions(10),
       calibration: defaultStore.getCalibrationStats()
     };
+    if (args.include_dna || dnaStore) {
+      out.design_dna = getDnaStore().getStats();
+    }
+    return out;
   }
 
   function close() {
@@ -569,6 +861,10 @@ export function createProbeEngine(options = {}) {
       st.close();
     }
     stores.clear();
+    if (dnaStore) {
+      dnaStore.close();
+      dnaStore = null;
+    }
   }
 
   return {
@@ -577,6 +873,7 @@ export function createProbeEngine(options = {}) {
     challenge,
     testplan,
     record,
+    dna,
     status,
     close
   };

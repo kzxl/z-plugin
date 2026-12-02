@@ -37,3 +37,13 @@ Use `zprobe_*` MCP tools to convert code or unified diffs into a structured, gro
 - `INFERENCE`: Deduced consequence from parent claims.
 - `SIMULATION`: Conditional trace from a test/fault-injection run.
 - `UNKNOWN`: Missing telemetry or requirement needed to resolve a branch.
+
+## Advisory & Design DNA Mode (Opt-In)
+
+Use `mode: "advisor"` when the user wants proactive UX/UI or feature-ergonomics proposals tailored to their personal design taste across apps, keeping `mode: "risk"` isolated for defect discovery.
+
+1. **Surface (`zprobe_surface`)**: Pass `mode: "advisor"`, `files`, optional `prompt`, `context` (`{ platform, audience, risk_profile }`), and optional `ui_snapshot` (runtime UI observation). Inspect `ui_signals`, optional `craft_lint`, `detected_archetypes`, `design_dna_priors` (`prefer`, `avoid`, `known_pattern_keys`), and the 5 persona briefs (`OPERATOR_EFFICIENCY`, `FIRST_TIME_USER`, `RECOVERY_SAFETY`, `UI_VISUAL_CRAFT`, `ALT_PERSPECTIVE`).
+2. **Branch (`zprobe_branch`)**: Anchor each proposal to a real `source_ref` (or `epistemic_class: "UNKNOWN"` with a clarification question). Reuse canonical `pattern_key` values from `known_pattern_keys` when matching learned atoms; include `archetype`, `trade_off`, and optional `is_wildcard: true`.
+3. **Anti-Bloat Challenge (`zprobe_challenge`)**: Run blind `prepare` and verify proposals against existing code, YAGNI bloat, analogous context fit, and learned `AVOID` anti-preferences before recording `verdict`.
+4. **Compile Proposal Matrix (`zprobe_testplan`)**: Emits at most `max_proposals` (default `5`, max `1` `[Alt Perspective]` slot) for user selection instead of test stubs.
+5. **Learn Passively (`zprobe_record`)**: Translate natural user chat responses into `ACCEPTED`, `ACCEPTED_MODIFIED` (pass `user_delta` and `modified_pattern_key`), `DEFERRED` (zero penalty), `REJECTED_CONTEXT` (narrows scope without global penalty), or `REJECTED_BLOAT` (adds `AVOID` anti-preference). Manage global atoms via `cli.mjs dna [stats|list|add|forget]`.

@@ -165,6 +165,15 @@ export function openStore(cwd = process.cwd()) {
   db.exec('PRAGMA busy_timeout = 3000;');
   db.exec(SCHEMA_SQL);
 
+  // Idempotent migration for advisor mode & context profile on existing probe.sqlite DBs
+  const sessionCols = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
+  if (!sessionCols.includes('mode')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'risk';");
+  }
+  if (!sessionCols.includes('context_json')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN context_json TEXT NOT NULL DEFAULT '{}';");
+  }
+
   function computeSnapshotHash(sessionId) {
     const nodes = listNodes(sessionId).map(({ trigrams, ...rest }) => rest);
     const edges = listEdges(sessionId);
@@ -225,29 +234,46 @@ export function openStore(cwd = process.cwd()) {
     }
   }
 
-  function createSession({ id, workspace, title, target_files = [], framework = 'node-assert' }) {
+  function createSession({
+    id,
+    workspace,
+    title,
+    target_files = [],
+    framework = 'node-assert',
+    mode = 'risk',
+    context_profile = {}
+  }) {
     const sessionId = id || makeId('sess');
     const ts = nowIso();
+    const sessionMode = mode === 'advisor' ? 'advisor' : 'risk';
+    const contextJson = JSON.stringify(context_profile && typeof context_profile === 'object' ? context_profile : {});
     const initialHash = crypto.createHash('sha256').update(`${sessionId}:${ts}`).digest('hex');
     db.prepare(
-      `INSERT INTO sessions (id, workspace, title, target_files, framework, status, snapshot_hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)`
-    ).run(sessionId, workspace, title, JSON.stringify(target_files), framework, initialHash, ts, ts);
+      `INSERT INTO sessions (id, workspace, title, target_files, framework, status, snapshot_hash, mode, context_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)`
+    ).run(sessionId, workspace, title, JSON.stringify(target_files), framework, initialHash, sessionMode, contextJson, ts, ts);
     return getSession(sessionId);
   }
 
-  function getSession(sessionId) {
-    const row = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId);
+  function deserializeSession(row) {
     if (!row) return null;
+    const { context_json, ...rest } = row;
     return {
-      ...row,
+      ...rest,
+      mode: row.mode || 'risk',
+      context_profile: safeParseJson(context_json, {}),
       target_files: safeParseJson(row.target_files, [])
     };
   }
 
+  function getSession(sessionId) {
+    const row = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId);
+    return deserializeSession(row);
+  }
+
   function listSessions(limit = 20) {
     const rows = db.prepare('SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?').all(limit);
-    return rows.map((row) => ({ ...row, target_files: safeParseJson(row.target_files, []) }));
+    return rows.map(deserializeSession);
   }
 
   function insertNode(node) {

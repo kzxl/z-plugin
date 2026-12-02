@@ -115,9 +115,15 @@ export function structuralSignature(node) {
 /**
  * Enforces 6-class epistemic typing and prevents LLMs from minting FACT claims.
  * @param {object} input
+ * @param {{ mode?: 'risk' | 'advisor', allowedPerspectives?: string[] }} [options]
  */
-export function enforceEpistemicContract(input) {
+export function enforceEpistemicContract(input, options = {}) {
   const warnings = [];
+  const isAdvisor = options.mode === 'advisor';
+  const allowedPerspectives = Array.isArray(options.allowedPerspectives) && options.allowedPerspectives.length > 0
+    ? options.allowedPerspectives
+    : PERSPECTIVES;
+
   const producerType = PRODUCER_TYPES.includes(input.producer_type)
     ? input.producer_type
     : 'LLM_OPERATOR';
@@ -152,7 +158,7 @@ export function enforceEpistemicContract(input) {
   const rawPerspective = String(input.perspective || '').trim();
   let perspective = null;
   if (rawPerspective) {
-    if (PERSPECTIVES.includes(rawPerspective)) {
+    if (allowedPerspectives.includes(rawPerspective)) {
       perspective = rawPerspective;
     } else {
       warnings.push('INVALID_PERSPECTIVE');
@@ -161,7 +167,7 @@ export function enforceEpistemicContract(input) {
 
   const chainCheck = validateFailureChain(input.failure_chain);
   const isCompound = Array.isArray(input.parent_ids) && input.parent_ids.length >= 2;
-  if ((severity >= SEVERITY_FLOOR || isCompound) && !chainCheck.complete) {
+  if (!isAdvisor && (severity >= SEVERITY_FLOOR || isCompound) && !chainCheck.complete) {
     warnings.push('MISSING_FAILURE_CHAIN_T0_T1_T2');
   } else if (chainCheck.partial) {
     warnings.push('PARTIAL_FAILURE_CHAIN');
@@ -259,15 +265,46 @@ export function computePriorityScore(node, calibrationWeight = 1.0, extraConverg
 }
 
 /**
+ * Computes priority score for advisor-mode proposals (no catastrophic floor; integrates Design DNA priors).
+ * @param {object} node
+ * @param {number} [dnaScoreDelta]
+ * @param {number} [extraConvergenceCount]
+ * @returns {number}
+ */
+export function computeAdvisorPriorityScore(node, dnaScoreDelta = 0, extraConvergenceCount = 0) {
+  if (node.lifecycle === 'FALSIFIED' || node.lifecycle === 'DEDUP_MERGED') {
+    return 0;
+  }
+  const impact = Number(node.severity ?? 0.5);
+  const novelty = Number(node.novelty ?? 1.0);
+  const hasSource = node.source_ref ? 1 : 0;
+  const hasVerifier = node.falsification_criterion ? 1 : 0;
+  const clampedDelta = Math.max(-0.45, Math.min(0.30, Number(dnaScoreDelta || 0)));
+
+  let score =
+    0.40 * impact +
+    0.20 * novelty +
+    0.15 * hasSource +
+    0.10 * hasVerifier +
+    clampedDelta;
+
+  const convCount = Math.max(0, Number(extraConvergenceCount ?? node.convergence_count ?? 0));
+  if (convCount > 0) {
+    score += Math.min(0.30, convCount * 0.15);
+  }
+  return Number(Math.max(0, score).toFixed(4));
+}
+
+/**
  * Builds a stripped Blind Review Envelope for Skeptic falsification (anti-sycophancy).
- * Intentionally omits producer_type, severity, priority_score, novelty, and lifecycle.
+ * Intentionally omits producer_type, severity, priority_score, novelty, lifecycle, and internal `_` variables.
  * @param {object} node
  */
 export function buildBlindEnvelope(node) {
   const rawVars = node.variables && typeof node.variables === 'object' ? node.variables : {};
   const cleanVars = {};
   for (const [k, v] of Object.entries(rawVars)) {
-    if (k === '_perspective' || k === '_failure_chain') continue;
+    if (k.startsWith('_')) continue;
     cleanVars[k] = v;
   }
   const failureChain = rawVars._failure_chain || null;

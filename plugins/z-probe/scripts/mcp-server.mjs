@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createProbeEngine } from './lib/probe-engine.mjs';
 import { SUPPORTED_FRAMEWORKS } from './lib/framework-detector.mjs';
+import { ADVISORY_AXES, ADVISOR_PERSPECTIVES, ADVISORY_OUTCOMES } from './lib/advisor-engine.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -37,6 +38,20 @@ const TOOLS = [
         framework: { type: 'string', enum: [...SUPPORTED_FRAMEWORKS], description: 'Override detected test framework' },
         deep: { type: 'boolean', description: 'Run opt-in native compiler/analyzer and native AST checks (Roslyn/SARIF, tsc, ruff, Python AST, go vet)' },
         perspectives: { type: 'boolean', description: 'Return structured multi-perspective investigator briefs (ATTACKER, CHAOS_CONCURRENCY, DOMAIN_AUDITOR) and SKEPTIC protocol' },
+        mode: { type: 'string', enum: ['risk', 'advisor'], description: 'Exploration mode: risk (default failure-surface probe) or advisor (opt-in user-simulation & cross-app Design DNA)' },
+        context: {
+          type: 'object',
+          description: 'Optional explicit context overrides for advisor mode',
+          properties: {
+            platform: { type: 'string' },
+            audience: { type: 'string' },
+            risk_profile: { type: 'string' }
+          }
+        },
+        ui_snapshot: {
+          type: 'object',
+          description: 'Optional runtime UI observation summary from z-vision or zcraft_lint_ui for advisor mode'
+        },
         cwd: { type: 'string', description: 'Workspace directory (defaults to Z_PLUGIN_WORKSPACE or process.cwd())' }
       }
     }
@@ -67,7 +82,8 @@ const TOOLS = [
                   'EXTERNAL_IO_RETRY',
                   'AUTH_SECURITY_INJECTION',
                   'STATE_LIFECYCLE_RESOURCE',
-                  'UI_INTERACTION_EDGE'
+                  'UI_INTERACTION_EDGE',
+                  ...ADVISORY_AXES
                 ]
               },
               epistemic_class: { type: 'string', enum: ['FACT', 'ASSUMPTION', 'HYPOTHESIS', 'INFERENCE', 'SIMULATION', 'UNKNOWN'] },
@@ -75,7 +91,12 @@ const TOOLS = [
               source_ref: { type: 'string' },
               assumptions: { type: 'array', items: { type: 'string' } },
               variables: { type: 'object' },
-              perspective: { type: 'string', enum: ['ATTACKER', 'CHAOS_CONCURRENCY', 'DOMAIN_AUDITOR', 'SKEPTIC'] },
+              perspective: { type: 'string', enum: ['ATTACKER', 'CHAOS_CONCURRENCY', 'DOMAIN_AUDITOR', 'SKEPTIC', ...ADVISOR_PERSPECTIVES] },
+              archetype: { type: 'string' },
+              pattern_key: { type: 'string' },
+              trade_off: { type: 'string' },
+              is_wildcard: { type: 'boolean' },
+              transferred_from_atom_id: { type: 'string' },
               failure_chain: {
                 type: 'object',
                 properties: {
@@ -127,26 +148,32 @@ const TOOLS = [
   },
   {
     name: 'zprobe_testplan',
-    description: 'Compile surviving non-falsified risks into a prioritized falsification-first test matrix (FailureTrigger + ExpectedRedSignal + framework skeleton).',
+    description: 'Compile surviving non-falsified risks into a prioritized falsification-first test matrix (FailureTrigger + ExpectedRedSignal + framework skeleton), or proposal matrix in advisor mode.',
     inputSchema: {
       type: 'object',
       properties: {
         session_id: { type: 'string', description: 'Probe session ID' },
         framework: { type: 'string', enum: [...SUPPORTED_FRAMEWORKS] },
-        format: { type: 'string', enum: ['json', 'markdown'], description: 'Output format (default: json)' }
+        format: { type: 'string', enum: ['json', 'markdown'], description: 'Output format (default: json)' },
+        max_proposals: { type: 'number', description: 'Optional max proposals cap for advisor mode (default: 5)' }
       },
       required: ['session_id']
     }
   },
   {
     name: 'zprobe_record',
-    description: 'Record real test execution outcome (CAUGHT_BUG, PASSED, FALSE_POSITIVE) to calibrate per-axis risk precision weights.',
+    description: 'Record real test execution outcome (CAUGHT_BUG, PASSED, FALSE_POSITIVE) or advisor decision outcome (ACCEPTED, ACCEPTED_MODIFIED, DEFERRED, REJECTED_CONTEXT, REJECTED_BLOAT) to calibrate weights and Design DNA.',
     inputSchema: {
       type: 'object',
       properties: {
         session_id: { type: 'string', description: 'Probe session ID' },
-        node_id: { type: 'string', description: 'Evaluated risk node ID' },
-        outcome: { type: 'string', enum: ['CAUGHT_BUG', 'PASSED', 'FALSE_POSITIVE'] },
+        node_id: { type: 'string', description: 'Evaluated risk or proposal node ID' },
+        outcome: { type: 'string', enum: ['CAUGHT_BUG', 'PASSED', 'FALSE_POSITIVE', ...ADVISORY_OUTCOMES] },
+        archetype: { type: 'string' },
+        pattern_key: { type: 'string' },
+        user_delta: { type: 'string' },
+        modified_pattern_key: { type: 'string' },
+        explicit_rule: { type: 'boolean' },
         notes: { type: 'string' }
       },
       required: ['session_id', 'node_id', 'outcome']
