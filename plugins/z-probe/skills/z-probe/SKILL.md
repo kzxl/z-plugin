@@ -10,9 +10,9 @@ Use `zprobe_*` MCP tools to convert code or unified diffs into a structured, gro
 ## 5-Step Workflow
 
 1. **Extract Grounded Failure Surface (`zprobe_surface`)**:
-   - Pass `files`, `diff`, or `use_git_diff: true`.
-   - Uses target-first polyglot framework detection (`xunit`, `nunit`, `mstest`, `vitest`, `jest`, `node-test`, `node-assert`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`, `z-vision`), multi-axis line matching, and diff-aware enclosing-function + deleted-guard recovery.
-   - Inspect returned 7-axis Zwicky risk anchors (`file:line` `FACT`s), `structural_findings`, `coverage_gaps`, co-located `compound_pairs` (`CONJUNCTION_OF`), `framework`, and optional `z-brain` historical gotchas.
+   - Pass `files`, `diff`, or `use_git_diff: true` (add `deep: true` on complex/risky changes to also ingest Roslyn/SARIF, `tsc`, `ruff`, `go vet`, or native Python/TS AST findings).
+   - Combines 3 layers: (1) 7-axis regex/structural heuristics + cross-file `z-token` call-graph taint (`TAINT_DATAFLOW_SINK`) & caller-guard suppression, (2) real LCOV/Cobertura/Istanbul coverage reports + git bugfix churn, and (3) opt-in compiler/AST diagnostics.
+   - Inspect returned `FACT` anchors, `structural_findings`, `graph_context`, `coverage_gaps`, `hotspots`, co-located/`call-path:` `compound_pairs`, `framework`, and optional `z-brain` historical gotchas.
 2. **Branch & Deduplicate Risks (`zprobe_branch`)**:
    - Propose concrete risk branches across uncovered axes, assumption inversions, and 2-factor compound failures (`parent_ids` with >= 2 parents create `CONJUNCTION_OF` edges).
    - Never mint `FACT` from speculation; LLM inputs attempting `epistemic_class: "FACT"` are downgraded to `HYPOTHESIS`. Provided `source_ref` locations are verified against workspace files.

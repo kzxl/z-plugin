@@ -109,7 +109,8 @@ export function createProbeEngine(options = {}) {
       files: args.files || [],
       diff: args.diff || '',
       use_git_diff: Boolean(args.use_git_diff),
-      prompt: args.prompt || ''
+      prompt: args.prompt || '',
+      deep: Boolean(args.deep)
     });
 
     const session = activeStore.createSession({

@@ -40,6 +40,7 @@ async function main() {
         cwd,
         files,
         use_git_diff: Boolean(flags.diff),
+        deep: Boolean(flags.deep),
         framework: typeof flags.framework === 'string' ? flags.framework : undefined
       });
       console.log(JSON.stringify(result, null, 2));

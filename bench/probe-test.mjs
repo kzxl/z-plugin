@@ -17,6 +17,14 @@ import { createProbeEngine } from '../plugins/z-probe/scripts/lib/probe-engine.m
 import { openStore } from '../plugins/z-probe/scripts/lib/store.mjs';
 import { SEVERITY_FLOOR } from '../plugins/z-probe/scripts/lib/epistemic.mjs';
 import { scanSurface } from '../plugins/z-probe/scripts/lib/surface-scanner.mjs';
+import {
+  parseSarifDiagnostics,
+  parseDotnetBuildOutput,
+  parseTscOutput,
+  parseRuffOutput,
+  parseGoVetOutput,
+  runPythonNativeAst
+} from '../plugins/z-probe/scripts/lib/deep-analyzer.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -984,6 +992,264 @@ try {
     }
   } finally {
     fs.rmSync(t20Dir, { recursive: true, force: true });
+  }
+
+  // T22: Layer 1 — Cross-file call-graph taint, caller-guard suppression, and call-path compound pairs
+  const t22Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t22-'));
+  try {
+    fs.mkdirSync(path.join(t22Dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(t22Dir, 'src', 'Controller.cs'),
+      [
+        'public class ExportController {',
+        '  private readonly AuditRepo _repo;',
+        '  public ExportController(AuditRepo repo) { _repo = repo; }',
+        '  public void HandleExport(string filter) {',
+        '    _repo.ExportRows(filter);',
+        '  }',
+        '}'
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(t22Dir, 'src', 'AuditRepo.cs'),
+      [
+        'public class AuditRepo {',
+        '  public void ExportRows(string filter) {',
+        '    db.ExecuteSqlRaw(filter);',
+        '  }',
+        '}'
+      ].join('\n'),
+      'utf8'
+    );
+    const taintScan = await scanSurface({ cwd: t22Dir, files: ['src/Controller.cs'] });
+    ok(
+      taintScan.structural_findings.some((f) => f.pattern_id === 'TAINT_DATAFLOW_SINK' && f.detail.includes('HandleExport')),
+      'T22a cross-file taint flow HandleExport -> ExportRows -> ExecuteSqlRaw emits TAINT_DATAFLOW_SINK FACT'
+    );
+    ok(!fs.existsSync(path.join(t22Dir, '.z-plugin')), 'T22a-2 Layer 1 in-memory graph does not write .z-plugin cache to disk');
+
+    // T22b: Caller-guard suppression when all callers wrap helper in BeginTransaction()
+    const cgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t22b-'));
+    try {
+      fs.mkdirSync(path.join(cgDir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(cgDir, 'src', 'Helper.cs'),
+        [
+          'public class SlotHelper {',
+          '  public bool ClaimInternal(string k) {',
+          '    var cur = getMeta(k);',
+          '    if (cur != null) return false;',
+          '    setMeta(k, 1);',
+          '    return true;',
+          '  }',
+          '}'
+        ].join('\n'),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(cgDir, 'src', 'Caller.cs'),
+        [
+          'public class SafeService {',
+          '  private readonly SlotHelper _helper;',
+          '  public void SafeCaller(string k) {',
+          '    using var tx = conn.BeginTransaction();',
+          '    _helper.ClaimInternal(k);',
+          '  }',
+          '}'
+        ].join('\n'),
+        'utf8'
+      );
+      const cgScan = await scanSurface({ cwd: cgDir, files: ['src/Helper.cs'] });
+      ok(
+        cgScan.suppressed_by_caller_guard >= 1 &&
+        !cgScan.structural_findings.some((f) => f.pattern_id === 'TOCTOU_CHECK_THEN_ACT'),
+        `T22b caller-side BeginTransaction() suppresses false-positive TOCTOU_CHECK_THEN_ACT (suppressed=${cgScan.suppressed_by_caller_guard})`
+      );
+    } finally {
+      fs.rmSync(cgDir, { recursive: true, force: true });
+    }
+
+    // T22c: Cross-file compound_pairs linked by a call edge emit call-path:
+    const cpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t22c-'));
+    try {
+      fs.mkdirSync(path.join(cpDir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(cpDir, 'src', 'Api.mjs'),
+        [
+          "import { persistRow } from './Repo.mjs';",
+          'export async function submitBatch(items) {',
+          '  await persistRow(items);',
+          '}'
+        ].join('\n'),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(cpDir, 'src', 'Repo.mjs'),
+        [
+          'export function persistRow(items) {',
+          '  return db.prepare("INSERT INTO Orders (id) VALUES (?)").run(items);',
+          '}'
+        ].join('\n'),
+        'utf8'
+      );
+      const cpScan = await scanSurface({ cwd: cpDir, files: ['src/Api.mjs', 'src/Repo.mjs'] });
+      ok(
+        cpScan.compound_pairs.some((p) => String(p.shared_scope || '').startsWith('call-path:')),
+        `T22c cross-file anchors connected by call edge emit call-path scope (got ${cpScan.compound_pairs.map((p) => p.shared_scope).join(', ')})`
+      );
+    } finally {
+      fs.rmSync(cpDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(t22Dir, { recursive: true, force: true });
+  }
+
+  // T23: Layer 2 — Real coverage parsers (LCOV, Cobertura XML, Istanbul JSON)
+  const t23Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t23-'));
+  try {
+    fs.mkdirSync(path.join(t23Dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(t23Dir, 'coverage'), { recursive: true });
+    fs.writeFileSync(
+      path.join(t23Dir, 'src', 'billing.mjs'),
+      'export function calc(a, b) {\n  if (b === 0) return 0;\n  return a / b;\n}\n',
+      'utf8'
+    );
+
+    // T23a: LCOV
+    fs.writeFileSync(
+      path.join(t23Dir, 'coverage', 'lcov.info'),
+      'SF:src/billing.mjs\nDA:1,1\nDA:2,1\nDA:3,0\nBRDA:2,0,0,1\nBRDA:2,0,1,0\nend_of_record\n',
+      'utf8'
+    );
+    const lcovScan = await scanSurface({ cwd: t23Dir, files: ['src/billing.mjs'] });
+    const lcovCov = lcovScan.coverage['src/billing.mjs'];
+    ok(
+      lcovCov.coverage_source === 'lcov' &&
+      lcovCov.line_coverage_pct === 66.7 &&
+      lcovCov.uncovered_lines.includes(3),
+      `T23a LCOV attaches line_coverage_pct and uncovered_lines (pct=${lcovCov.line_coverage_pct})`
+    );
+
+    // T23b: Cobertura XML
+    fs.rmSync(path.join(t23Dir, 'coverage', 'lcov.info'));
+    fs.writeFileSync(
+      path.join(t23Dir, 'coverage.cobertura.xml'),
+      '<coverage><packages><package><classes><class filename="src/billing.mjs"><lines><line number="1" hits="1"/><line number="2" hits="1" branch="true" condition-coverage="50% (1/2)"/><line number="3" hits="0"/></lines></class></classes></package></packages></coverage>',
+      'utf8'
+    );
+    const cobScan = await scanSurface({ cwd: t23Dir, files: ['src/billing.mjs'] });
+    const cobCov = cobScan.coverage['src/billing.mjs'];
+    ok(
+      cobCov.coverage_source === 'cobertura' &&
+      cobCov.line_coverage_pct === 66.7 &&
+      cobCov.branch_coverage_pct === 50,
+      `T23b Cobertura attaches line_coverage_pct and branch_coverage_pct (branch=${cobCov.branch_coverage_pct})`
+    );
+
+    // T23c: Istanbul JSON
+    fs.rmSync(path.join(t23Dir, 'coverage.cobertura.xml'));
+    fs.writeFileSync(
+      path.join(t23Dir, 'coverage', 'coverage-final.json'),
+      JSON.stringify({
+        'src/billing.mjs': {
+          path: 'src/billing.mjs',
+          statementMap: { '0': { start: { line: 2 } }, '1': { start: { line: 3 } } },
+          s: { '0': 2, '1': 0 },
+          b: { '0': [2, 0] }
+        }
+      }),
+      'utf8'
+    );
+    const istScan = await scanSurface({ cwd: t23Dir, files: ['src/billing.mjs'] });
+    const istCov = istScan.coverage['src/billing.mjs'];
+    ok(
+      istCov.coverage_source === 'istanbul' &&
+      istCov.line_coverage_pct === 50 &&
+      istCov.uncovered_lines.includes(3),
+      `T23c Istanbul JSON attaches line_coverage_pct=50 and uncovered_lines (pct=${istCov.line_coverage_pct})`
+    );
+  } finally {
+    fs.rmSync(t23Dir, { recursive: true, force: true });
+  }
+
+  // T24: Layer 3 — Compiler/SARIF parsers, deep:true SARIF ingestion, and Python native AST
+  const t24Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t24-'));
+  try {
+    const sarifPayload = {
+      version: '2.1.0',
+      runs: [{
+        results: [
+          {
+            ruleId: 'CA2100',
+            message: { text: 'Review SQL query string for injection vulnerabilities' },
+            locations: [{ physicalLocation: { artifactLocation: { uri: 'src/Repo.cs' }, region: { startLine: 14 } } }]
+          },
+          {
+            ruleId: 'CA2000',
+            message: { text: 'Call Dispose on SqlCommand before out of scope' },
+            locations: [{ physicalLocation: { artifactLocation: { uri: 'src/Repo.cs' }, region: { startLine: 18 } } }]
+          }
+        ]
+      }]
+    };
+    const sarifFindings = parseSarifDiagnostics(sarifPayload, t24Dir, new Set(['src/Repo.cs']));
+    ok(
+      sarifFindings.length === 2 &&
+      sarifFindings[0].axis_category === 'AUTH_SECURITY_INJECTION' &&
+      sarifFindings[1].axis_category === 'STATE_LIFECYCLE_RESOURCE',
+      'T24a parseSarifDiagnostics maps CA2100 & CA2000 to accurate axes'
+    );
+
+    const dnFindings = parseDotnetBuildOutput('src\\Repo.cs(12,5): warning CS4014: Because this call is not awaited [App.csproj]', t24Dir, new Set(['src/Repo.cs']));
+    const tscFindings = parseTscOutput('src/App.ts(9,3): error TS2532: Object is possibly undefined.', t24Dir, new Set(['src/App.ts']));
+    const ruffFindings = parseRuffOutput(JSON.stringify([{ filename: 'src/job.py', location: { row: 4 }, code: 'B110', message: 'try-except-pass detected' }]), t24Dir, new Set(['src/job.py']));
+    const goFindings = parseGoVetOutput('src/main.go:7:2: unreachable code', t24Dir, new Set(['src/main.go']));
+    ok(
+      dnFindings[0]?.axis_category === 'CONCURRENCY_LOCK' &&
+      tscFindings[0]?.axis_category === 'DATA_BOUNDARY_PRECISION' &&
+      ruffFindings[0]?.axis_category === 'STATE_LIFECYCLE_RESOURCE' &&
+      goFindings.length === 1,
+      'T24b dotnet build, tsc, ruff, and go vet parsers map diagnostics cleanly'
+    );
+
+    fs.mkdirSync(path.join(t24Dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(t24Dir, 'src', 'Repo.cs'), 'public class Repo { public void Run() {} }\n', 'utf8');
+    fs.writeFileSync(path.join(t24Dir, 'analysis.sarif'), JSON.stringify(sarifPayload), 'utf8');
+    const deepScan = await scanSurface({ cwd: t24Dir, files: ['src/Repo.cs'], deep: true });
+    ok(
+      deepScan.deep_analysis?.tools_used?.includes('roslyn-sarif') &&
+      deepScan.structural_findings.some((f) => f.pattern_id === 'COMPILER_CA2100'),
+      'T24c scanSurface({ deep: true }) ingests workspace analysis.sarif into structural_findings'
+    );
+
+    const pyRel = 'src/job.py';
+    fs.writeFileSync(
+      path.join(t24Dir, pyRel),
+      [
+        'DOC = "eval(untrusted) inside string literal"',
+        'def handle(data, cache=[]):',
+        '    try:',
+        '        return eval(data)',
+        '    except Exception:',
+        '        pass'
+      ].join('\n'),
+      'utf8'
+    );
+    const pyAst = runPythonNativeAst(t24Dir, [pyRel]);
+    if (pyAst.used) {
+      ok(
+        pyAst.findings.some((f) => f.pattern_id === 'AST_UNSAFE_EVAL' && f.source_ref === `${pyRel}:4`) &&
+        !pyAst.findings.some((f) => f.source_ref === `${pyRel}:1`) &&
+        pyAst.findings.some((f) => f.pattern_id === 'EMPTY_CATCH_SWALLOW') &&
+        pyAst.findings.some((f) => f.pattern_id === 'AST_MUTABLE_DEFAULT'),
+        'T24d Python native AST catches eval(), except:pass, and mutable default without string-literal false positives'
+      );
+    } else {
+      console.log('  skip T24d python runtime not installed on PATH');
+    }
+  } finally {
+    fs.rmSync(t24Dir, { recursive: true, force: true });
   }
 
   console.log('\nall z-probe tests passed!');

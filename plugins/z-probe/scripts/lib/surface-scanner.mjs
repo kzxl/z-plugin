@@ -16,12 +16,15 @@ import {
   detectLanguageFromPath,
   detectTestFramework
 } from './framework-detector.mjs';
+import { analyzeCallGraph } from './graph-analyzer.mjs';
+import { collectRealCoverage, collectGitChurn } from './evidence-collector.mjs';
+import { runDeepAnalysis } from './deep-analyzer.mjs';
 
 export { detectTestFramework };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MAX_LINES_PER_FILE = 2000;
-const MAX_COMPACT_ANCHORS = 6;
+const MAX_COMPACT_ANCHORS = 5;
 
 /**
  * Returns true for blank lines, comments, and import/using boilerplate that should not trigger line rules.
@@ -772,7 +775,7 @@ function getFileFromRef(sourceRef) {
  * (same enclosing symbol -> same file -> structural findings).
  * @param {Record<string, Array<object>>} anchorsByAxis
  */
-export function synthesizeCompoundPairs(anchorsByAxis) {
+export function synthesizeCompoundPairs(anchorsByAxis, findCallEdge = null) {
   const presentAxes = Object.keys(anchorsByAxis).filter((k) => anchorsByAxis[k].length > 0);
   const pairs = [];
   const HIGH_VALUE_PAIRS = new Set([
@@ -801,12 +804,21 @@ export function synthesizeCompoundPairs(anchorsByAxis) {
           const f2 = getFileFromRef(x2.source_ref);
           const sameSym = x1.symbol && x2.symbol && x1.symbol === x2.symbol && f1 === f2;
           const sameFile = f1 && f1 === f2;
+          const callEdge = (!sameSym && !sameFile && findCallEdge && x1.symbol && x2.symbol)
+            ? findCallEdge(x1.symbol, x2.symbol)
+            : null;
           const structBonus = (x1.pattern_id ? 0.5 : 0) + (x2.pattern_id ? 0.5 : 0);
-          const scopeScore = (sameSym ? 6 : sameFile ? 3 : 0) + structBonus;
+          const scopeScore = (sameSym ? 6 : callEdge ? 4 : sameFile ? 3 : 0) + structBonus;
           if (scopeScore > bestScopeScore) {
             bestScopeScore = scopeScore;
             bestPair = [x1, x2];
-            sharedScope = sameSym ? `symbol:${x1.symbol}` : sameFile ? `file:${f1}` : 'cross-file';
+            sharedScope = sameSym
+              ? `symbol:${x1.symbol}`
+              : callEdge
+                ? `call-path:${callEdge}`
+                : sameFile
+                  ? `file:${f1}`
+                  : 'cross-file';
           }
         }
       }
@@ -867,16 +879,19 @@ function readCappedFileLines(absPath, relPath, truncatedFiles) {
   }));
 }
 
-function selectRankedAnchors(structuralFindings, lineAnchors, activeAxes, coverage) {
+function selectRankedAnchors(structuralFindings, lineAnchors, activeAxes, coverage, realCoverage = {}, gitChurn = {}) {
   const axisWeight = new Map(RISK_AXES.map((a) => [a.id, a.defaultSeverity]));
   const pool = lineAnchors.length >= 4 ? lineAnchors : [...structuralFindings, ...lineAnchors];
   const combined = pool.map((item) => {
     const file = getFileFromRef(item.source_ref);
+    const lineNo = Number((item.source_ref.split(':')[1] || '').split('-')[0]);
     const covStatus = coverage[file]?.status;
     const covBonus = covStatus === 'UNCOVERED' ? 0.15 : covStatus === 'HAPPY_PATH_ONLY' ? 0.08 : 0;
+    const realCovBonus = Number.isFinite(lineNo) && realCoverage[file]?.uncovered_lines?.includes(lineNo) ? 0.12 : 0;
+    const churnBonus = (gitChurn[file]?.bugfix_commits || 0) >= 2 ? 0.10 : 0;
     const baseSev = item.severity_hint ?? axisWeight.get(item.axis_category) ?? 0.5;
     const structBonus = item.pattern_id ? 0.5 : 0;
-    return { item, rank: baseSev + structBonus + covBonus };
+    return { item, rank: baseSev + structBonus + covBonus + realCovBonus + churnBonus };
   });
 
   combined.sort((a, b) => b.rank - a.rank);
@@ -914,7 +929,7 @@ function selectRankedAnchors(structuralFindings, lineAnchors, activeAxes, covera
 /**
  * Scans files or git diff across 7 Zwicky axes + structural detectors, returning compact FACT anchors and behavioral coverage gaps.
  */
-export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', use_git_diff = false, prompt = '' }) {
+export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', use_git_diff = false, prompt = '', deep = false }) {
   let effectiveDiff = diff;
   if (!effectiveDiff && use_git_diff) {
     try {
@@ -1042,10 +1057,74 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
     }
   }
 
+  // Layer 1: Cross-file Call-Graph, Taint & Caller-Guard Analysis (z-token symbol-cache reuse)
+  const graph = await analyzeCallGraph({ cwd, targetFiles, fullContextMap });
+  let suppressedByCallerGuard = 0;
+
+  if (graph.enabled) {
+    for (let i = structuralFindings.length - 1; i >= 0; i -= 1) {
+      const sf = structuralFindings[i];
+      if (sf.pattern_id === 'TOCTOU_CHECK_THEN_ACT' && sf.symbol) {
+        const file = getFileFromRef(sf.source_ref);
+        const check = graph.isProtectedByAllCallers(sf.symbol, file);
+        if (check.protected) {
+          structuralFindings.splice(i, 1);
+          const axisList = anchorsByAxis[sf.axis_category];
+          const axIdx = axisList ? axisList.indexOf(sf) : -1;
+          if (axIdx >= 0) axisList.splice(axIdx, 1);
+          suppressedByCallerGuard += 1;
+        }
+      }
+    }
+
+    const seenFindingKeys = new Set(structuralFindings.map((f) => `${f.pattern_id}:${f.source_ref}`));
+    for (const tf of graph.taintFindings) {
+      const key = `${tf.pattern_id}:${tf.source_ref}`;
+      if (seenFindingKeys.has(key)) continue;
+      seenFindingKeys.add(key);
+      structuralFindings.unshift(tf);
+      if (anchorsByAxis[tf.axis_category]) {
+        anchorsByAxis[tf.axis_category].unshift(tf);
+      }
+    }
+  }
+
+  // Layer 3 (Opt-in `deep: true`): Native compiler / SARIF / AST checks
+  let deepInfo = null;
+  if (deep) {
+    const deepRes = await runDeepAnalysis({ cwd, targetFiles });
+    deepInfo = { tools_used: deepRes.tools_used, finding_count: deepRes.findings.length };
+    const seenKeys = new Set(structuralFindings.map((f) => `${f.pattern_id}:${f.source_ref}`));
+    for (const df of deepRes.findings) {
+      const key = `${df.pattern_id}:${df.source_ref}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      structuralFindings.unshift(df);
+      if (anchorsByAxis[df.axis_category]) {
+        anchorsByAxis[df.axis_category].unshift(df);
+      }
+    }
+  }
+
+  // Layer 2: Real Coverage Reports (LCOV / Cobertura / Istanbul) + Git Churn
   const detected = detectTestFramework(cwd, targetFiles);
   const coverage = findRelatedTestFiles(cwd, targetFiles, fullContextMap.size > 0 ? fullContextMap : fileLineMap);
+  const realCoverage = collectRealCoverage(cwd, targetFiles);
+  const gitChurn = collectGitChurn(cwd, targetFiles);
+
+  for (const [file, rc] of Object.entries(realCoverage)) {
+    if (coverage[file]) {
+      coverage[file] = { ...coverage[file], ...rc };
+    }
+  }
+
   const coverageGaps = Object.entries(coverage)
-    .filter(([, info]) => info.status === 'UNCOVERED' || info.status === 'HAPPY_PATH_ONLY')
+    .filter(([, info]) =>
+      info.status === 'UNCOVERED' ||
+      info.status === 'HAPPY_PATH_ONLY' ||
+      info.line_coverage_pct === 0 ||
+      (info.branch_coverage_pct !== null && info.branch_coverage_pct !== undefined && info.branch_coverage_pct < 50)
+    )
     .map(([file]) => file);
 
   const activeAxes = RISK_AXES
@@ -1058,12 +1137,17 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
       exploration_prompt: a.prompt
     }));
 
-  const compactAnchors = selectRankedAnchors(structuralFindings, lineAnchors, activeAxes, coverage);
-  const compoundPairs = synthesizeCompoundPairs(anchorsByAxis);
+  const compactAnchors = selectRankedAnchors(structuralFindings, lineAnchors, activeAxes, coverage, realCoverage, gitChurn);
+  const compoundPairs = synthesizeCompoundPairs(anchorsByAxis, graph.enabled ? graph.findCallEdge : null);
   const baseKeywords = targetFiles.map((f) => path.basename(f).replace(/\.[a-z0-9]+$/i, ''));
   const patternKeywords = [...new Set(structuralFindings.map((s) => s.pattern_id.toLowerCase()))];
   const queryText = [prompt, ...baseKeywords, ...patternKeywords].filter(Boolean).join(' ').slice(0, 180);
   const relatedGotchas = await fetchOptionalBrainGotchas(cwd, queryText);
+
+  const hotspots = Object.entries(gitChurn)
+    .filter(([, ch]) => ch.bugfix_commits >= 2)
+    .map(([file, ch]) => ({ file, ...ch }))
+    .slice(0, 5);
 
   const result = {
     target_files: targetFiles,
@@ -1078,6 +1162,18 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
     related_gotchas: relatedGotchas
   };
 
+  if (graph.graphContext.length > 0) {
+    result.graph_context = graph.graphContext;
+  }
+  if (suppressedByCallerGuard > 0) {
+    result.suppressed_by_caller_guard = suppressedByCallerGuard;
+  }
+  if (hotspots.length > 0) {
+    result.hotspots = hotspots;
+  }
+  if (deepInfo) {
+    result.deep_analysis = deepInfo;
+  }
   if (truncatedFiles.length > 0) {
     result.truncated_files = truncatedFiles;
   }

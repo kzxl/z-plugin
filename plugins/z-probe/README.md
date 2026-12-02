@@ -1,23 +1,27 @@
-# Z-Probe — Heuristic Risk-Surface Scanner & Test-Matrix Planner
+# Z-Probe — 3-Layer Hybrid Risk-Surface Scanner & Test-Matrix Planner
 
-`z-probe` is a zero-dependency Node.js 22+ plugin for `z-plugin` that scans source files or unified diffs using **regex and structural heuristics**, stores candidate risk hypotheses in a local SQLite graph, and generates template test stubs prioritized by severity.
+`z-probe` is a zero-dependency Node.js 22+ plugin for `z-plugin` combining fast heuristic scanning, cross-file call-graph taint/guard checks, real coverage & git churn evidence, and opt-in native compiler/AST diagnostics.
 
-## What It Actually Does (and Does Not Do)
+## 3-Layer Hybrid Architecture
 
-- **Static scanner (`surface-scanner.mjs`)**: Runs line-by-line regex matching across 7 risk categories plus 4 structural heuristic detectors (`MISSING_FINALLY_GUARD`, `TOCTOU_CHECK_THEN_ACT`, `EMPTY_CATCH_SWALLOW`, `DELETED_GUARD_REGRESSION`) and filename/regex test-coverage checks. It is **not** a full AST compiler, symbolic execution engine, or formal verifier.
-- **Framework detection (`framework-detector.mjs`)**: Inspects target file extensions, walks ancestor directories for project/test configs, and recognizes standard runners (`xunit`, `nunit`, `mstest`, `vitest`, `jest`, `node-test`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`), custom C# test-runner consoles (`dotnet-custom`), and WinForms/WPF UI (`z-vision`).
-- **Risk graph (`store.mjs` & `epistemic.mjs`)**: Persists hypotheses in `<workspace>/.z-probe/probe.sqlite` (overridable via `ZPROBE_DB_PATH` / `ZPROBE_DATA_DIR`), blocks LLM inputs from claiming `epistemic_class: "FACT"`, deduplicates overlapping entries via character 3-gram cosine similarity, and keeps high-severity entries (`severity >= 0.75`) unless marked `FALSIFIED`.
-- **Self-review helpers (`probe-engine.mjs` & `test-compiler.mjs`)**: Strips priority/producer metadata when emitting review envelopes (including a local code excerpt), attaches target method signatures when found on disk, and emits skeleton test stubs.
+1. **Layer 1 — Structural Heuristics & Cross-File Call Graph (`surface-scanner.mjs` + `graph-analyzer.mjs`)**:
+   - Line-level 7-axis risk matching + 4 structural detectors (`MISSING_FINALLY_GUARD`, `TOCTOU_CHECK_THEN_ACT`, `EMPTY_CATCH_SWALLOW`, `DELETED_GUARD_REGRESSION`) + diff-aware enclosing-function recovery.
+   - Reuses `z-token`'s `symbol-cache.mjs` (in memory when uncached, zero disk pollution) for inter-procedural taint tracing (`TAINT_DATAFLOW_SINK`), caller-side atomic guard suppression (`suppressed_by_caller_guard`), compact blast radius (`graph_context`), and `call-path:` compound pairs.
+2. **Layer 2 — Real Coverage & Churn Evidence (`evidence-collector.mjs`)**:
+   - Reads existing **LCOV** (`lcov.info`), **Cobertura XML** (`*.cobertura.xml`), and **Istanbul/V8 JSON** (`coverage-final.json` / `coverage-summary.json`) reports without executing builds/tests, plus recent `git log` bugfix churn (`hotspots`).
+3. **Layer 3 — Opt-In Compiler, SARIF & Native AST (`deep: true`, `deep-analyzer.mjs`)**:
+   - When `deep: true` is passed to `zprobe_surface` (or `--deep` on CLI), ingests Roslyn/ESLint `*.sarif` files and runs available local toolchain checks (`dotnet build`, `tsc --noEmit`, `ruff`, `go vet`, Python `ast.parse`, local TypeScript AST).
 
-## Isolation Guarantees
+## Isolation & Capabilities
 
-- **Zero external dependencies**: Uses built-in `node:sqlite` (WAL mode), `node:crypto`, and `node:readline`.
+- **Zero external npm dependencies**: Uses built-in `node:sqlite` (WAL mode), `node:crypto`, and `node:readline`.
 - **No global hooks**: Contains no `hooks.json`; never blocks or intercepts `PreToolUse` / `PostToolUse`.
-- **One-way optional integration**: Reads `z-brain` gotchas when available via guarded dynamic import and degrades cleanly when absent.
+- **Framework detection (`framework-detector.mjs`)**: Target-first ancestor walk supporting `xunit`, `nunit`, `mstest`, `dotnet-custom`, `vitest`, `jest`, `node-test`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`, `node-assert`, and `z-vision`.
+- **One-way optional integration**: Reads `z-token` symbol helpers and `z-brain` gotchas via guarded dynamic imports and degrades cleanly when absent.
 
 ## MCP Tools
 
-1. `zprobe_surface` — Scans target files or git diffs with regex/heuristic rules across 7 risk categories, detects test frameworks and coverage gaps, pairs co-located anchors, and opens a session.
+1. `zprobe_surface` — Runs Layer 1 + Layer 2 (plus Layer 3 when `deep: true`), detects frameworks and coverage gaps, pairs co-located or call-path anchors, and opens a SQLite session.
 2. `zprobe_branch` — Saves risk hypotheses to SQLite with trigram dedup, `source_ref` path/line checks, and severity floor protection (`severity >= 0.75`).
 3. `zprobe_challenge` — Emits metadata-stripped review envelopes with code excerpts (`prepare`) and records Skeptic verdicts (`SUPPORTED`, `CONTESTED`, `FALSIFIED`) (`verdict`).
 4. `zprobe_testplan` — Compiles surviving risks into prioritized test stub templates (`xunit`, `nunit`, `mstest`, `dotnet-custom`, `vitest`, `jest`, `node-test`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`, `node-assert`, `z-vision`).
@@ -26,13 +30,13 @@
 ## Standalone CLI
 
 ```bash
-node plugins/z-probe/scripts/cli.mjs surface src/OrderService.cs
+node plugins/z-probe/scripts/cli.mjs surface src/OrderService.cs --deep
 node plugins/z-probe/scripts/cli.mjs status
 node plugins/z-probe/scripts/cli.mjs testplan <session_id> --format markdown
 ```
 
 ## Limitations
 
-- Regex/line heuristics can miss multi-statement dataflows and still produce false positives on unusual control flow.
-- Blind envelopes only strip metadata fields; if the same LLM grades its own proposals in the same context, self-grading bias remains unless delegated to a separate subagent.
-- Test skeletons are TODO templates that require the author/agent to fill in concrete assertions and fixtures.
+- Default mode (`deep: false`) relies on regex/structural heuristics plus `z-token`'s symbol extractor; complex dynamic dispatch or reflection can be missed.
+- Layer 3 (`deep: true`) only runs tools already installed in the target workspace/PATH (e.g., `dotnet`, `tsc`, `ruff`, `python`, `go`).
+- Blind envelopes strip metadata fields; if the same LLM grades its own proposals in the same context, self-grading bias remains unless delegated to an isolated subagent.

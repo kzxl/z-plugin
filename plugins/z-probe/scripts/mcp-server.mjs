@@ -35,6 +35,7 @@ const TOOLS = [
         prompt: { type: 'string', description: 'Optional task/change description for gotcha lookup' },
         title: { type: 'string', description: 'Optional session title' },
         framework: { type: 'string', enum: [...SUPPORTED_FRAMEWORKS], description: 'Override detected test framework' },
+        deep: { type: 'boolean', description: 'Run opt-in native compiler/analyzer and native AST checks (Roslyn/SARIF, tsc, ruff, Python AST, go vet)' },
         cwd: { type: 'string', description: 'Workspace directory (defaults to Z_PLUGIN_WORKSPACE or process.cwd())' }
       }
     }
