@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.13.0 (2026-12-02)
+
+- **Single-Process Consolidated Hooks (`z-token`, `z-gate`, `z-brain`)**:
+  - Added `plugins/z-token/scripts/unified-hook.mjs` (`pre` / `post`) and shared `plugins/z-token/scripts/lib/guard-core.mjs` to consolidate `PreToolUse` (`z-gate` + `z-token`) and `PostToolUse` (`z-token` + `z-brain`) into a single Node process (~67ms on `run_command` vs ~400ms across 4 processes).
+  - Lazy-loaded `nev-auditor.mjs` and `code-reviewer.mjs` inside `plugins/z-gate/scripts/git-guard.mjs` only on `git commit`, disabled duplicate `z-gate` `PreToolUse` hooks (`hooks.json`), and trimmed ZCode duplicate `PostToolUse` hooks from `z-brain/hooks/hooks.json`.
+- **Non-Blocking `z-token` Guard by Default**:
+  - Changed default `guard.mode` to `"warn"` in `plugins/z-token/scripts/config.json` and `lib/config.mjs` (allow with warning; opt-in `"deny"` via config or `ZERO_TOKEN_GUARD_MODE=deny`), and updated `ledger.mjs` to report both `Blocked calls` and `Warned calls`.
+  - Preserved hard `deny` for `z-gate` `R_SEC` (`.env` / credential leaks), `R_GIT` (`git add -A`), and P0 commit blockers.
+- **Installer Reliability, Opt-In Targets & No-BOM JSON (`install.ps1`, `install.sh`)**:
+  - Checked `$LASTEXITCODE` explicitly for `robocopy` (running fixed `Copy-FilteredTree` fallback on exit code `>= 8`) and `npm link` instead of silently reporting success on failure.
+  - Defaulted installation to Antigravity core plugins only; made ZCode (`-Target zcode|all` / `--target`) and `extensions/dlc-erp` (`-IncludeExtensions` / `--with-extensions`) opt-in.
+  - Replaced `Set-Content -Encoding utf8` with `Write-Utf8NoBom` across `config.json` and `mcp_config.json`.
+- **Heuristic Risk-Surface Scanner & Test-Matrix Planner (`z-probe`)**:
+  - Added `z-probe` as the 7th core plugin (`zprobe_*` 5 MCP tools, `z-plugin probe` CLI, Qoder ZIP packaging) with target-first polyglot framework detection (`dotnet-custom`, `mstest`, `nunit`, `xunit`, `vitest`, `jest`, `node-test`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`, `z-vision`), multi-axis line matching, diff-aware enclosing-function + deleted-guard scanning, co-located compound pairs, and signature-anchored skeletons (`T1`–`T21`).
+  - Rewrote `plugins/z-probe/README.md` to accurately document regex/heuristic pattern scanning, SQLite risk-graph storage, and limitations.
+- **Hardened `z-brain` & Runtime Cleanup**:
+  - Guarded `harvest-queue.mjs` cleanup and atomic `leader.mjs` lease transactions.
+  - Pruned unused `packages/z-runtime/src/{cross-process-ipc,hot-reload,lifecycle-machine}.mjs`, their standalone tests, and `.agent/research/z-plugin-evolution/`.
+
 ## 1.12.0 (2026-11-27)
 
 - **Zero-Leak Safe Credentials Guard, File-First Reports & Progressive Disclosure (`z-gate`, `z-brain`, `z-vision`, `AGENTS.md`)**:
