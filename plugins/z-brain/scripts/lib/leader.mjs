@@ -19,7 +19,11 @@ export function defaultOwner() {
 // A crashed host on the same machine is detected immediately instead of waiting
 // for the TTL; remote hosts cannot be probed, so they expire normally.
 function ownerIsLive(owner) {
-  const [host, pidRaw] = String(owner || '').split(':');
+  const raw = String(owner || '');
+  const sep = raw.lastIndexOf(':');
+  if (sep <= 0) return true;
+  const host = raw.slice(0, sep);
+  const pidRaw = raw.slice(sep + 1);
   if (!host || host !== os.hostname()) return true;
   const pid = Number(pidRaw);
   if (!Number.isInteger(pid) || pid <= 0) return true;
@@ -33,6 +37,28 @@ function ownerIsLive(owner) {
 
 export function leaseKeyFor(key) {
   return `lease:${key}`;
+}
+
+function withImmediateTransaction(db, fn) {
+  let started = false;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    started = true;
+  } catch (err) {
+    if (!/within a transaction/i.test(String(err?.message || ''))) {
+      throw err;
+    }
+  }
+  try {
+    const result = fn();
+    if (started) db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    if (started) {
+      try { db.exec('ROLLBACK'); } catch {}
+    }
+    throw err;
+  }
 }
 
 export function leaseStatus(db, key, { now = Date.now() } = {}) {
@@ -50,20 +76,24 @@ export function leaseStatus(db, key, { now = Date.now() } = {}) {
 }
 
 export function acquireLease(db, key, { owner = defaultOwner(), ttlMs = DEFAULT_LEASE_TTL_MS, now = Date.now() } = {}) {
-  const current = leaseStatus(db, key, { now });
-  if (current.active && current.owner !== owner) {
-    return { leader: false, owner: current.owner, expiresAt: current.expiresAt };
-  }
-  const renewed = current.owner === owner;
-  const acquiredAt = renewed && current.acquiredAt ? current.acquiredAt : new Date(now).toISOString();
-  const expiresAt = now + ttlMs;
-  setMeta(db, leaseKeyFor(key), JSON.stringify({ owner, acquiredAt, expiresAt }));
-  return { leader: true, owner, expiresAt, acquiredAt, renewed };
+  return withImmediateTransaction(db, () => {
+    const current = leaseStatus(db, key, { now });
+    if (current.active && current.owner !== owner) {
+      return { leader: false, owner: current.owner, expiresAt: current.expiresAt };
+    }
+    const renewed = current.owner === owner;
+    const acquiredAt = renewed && current.acquiredAt ? current.acquiredAt : new Date(now).toISOString();
+    const expiresAt = now + ttlMs;
+    setMeta(db, leaseKeyFor(key), JSON.stringify({ owner, acquiredAt, expiresAt }));
+    return { leader: true, owner, expiresAt, acquiredAt, renewed };
+  });
 }
 
 export function releaseLease(db, key, { owner = defaultOwner() } = {}) {
-  const current = leaseStatus(db, key);
-  if (current.owner && current.owner !== owner) return false;
-  setMeta(db, leaseKeyFor(key), JSON.stringify({ owner: null, expiresAt: 0, releasedAt: new Date().toISOString() }));
-  return true;
+  return withImmediateTransaction(db, () => {
+    const current = leaseStatus(db, key);
+    if (current.owner && current.owner !== owner) return false;
+    setMeta(db, leaseKeyFor(key), JSON.stringify({ owner: null, expiresAt: 0, releasedAt: new Date().toISOString() }));
+    return true;
+  });
 }
