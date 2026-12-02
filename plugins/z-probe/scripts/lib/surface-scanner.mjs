@@ -176,7 +176,7 @@ export function detectMissingFinallyGuard(filePath, lines) {
     const entry = lines[i];
     if (isNoiseLine(entry.text) || !guardRe.test(entry.text)) continue;
 
-    const windowEnd = Math.min(lines.length, i + 65);
+    const windowEnd = Math.min(lines.length, i + 120);
     let hasFinally = false;
     let braceDepth = 0;
     for (let j = i; j < windowEnd; j += 1) {
@@ -209,7 +209,7 @@ export function detectMissingFinallyGuard(filePath, lines) {
 const FN_START_RE = /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s+\w+\s*\(|(?:public|private|protected|internal)\s+(?:async\s+)?[\w<>?[\]]+\s+\w+\s*\(|(?!(?:if|for|while|switch|catch|with)\b)[a-zA-Z_]\w*\s*\([^;{]*\)\s*\{)/;
 const READ_CALL_RE = /\b(getMeta|leaseStatus|get[A-Z]\w*|read[A-Z]\w*|find[A-Z]\w*|exists\w*|Select\w*|FirstOrDefault)\s*\(/;
 const WRITE_CALL_RE = /\b(setMeta|set[A-Z]\w*|writeFile\w*|appendFile\w*|save[A-Z]\w*|SaveChanges\w*|ExecuteNonQuery\w*|update[A-Z]\w*|insert[A-Z]\w*|delete[A-Z]\w*)\s*\(/;
-const ATOMIC_GUARD_RE = /\b(BEGIN\s+IMMEDIATE|BEGIN\s+TRAN|BeginTransaction|TransactionScope|UPDLOCK|HOLDLOCK|lock\s*\(|SemaphoreSlim|Mutex|Atomics\.)\b/i;
+const ATOMIC_GUARD_RE = /\b(BEGIN\s+IMMEDIATE|BEGIN\s+TRAN|BeginTransaction|TransactionScope|with\w*Transaction|UPDLOCK|HOLDLOCK|lock\s*\(|SemaphoreSlim|Mutex|Atomics\.)\b/i;
 
 /**
  * Structural Detector 2: Finds non-atomic Check-Then-Act (read -> if -> write) blocks without locks/transactions.

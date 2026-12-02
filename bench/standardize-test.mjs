@@ -47,14 +47,14 @@ const scoutRaw = fs.readFileSync(path.join(root, "plugins", "z-token", "agents",
 assert.ok(scoutRaw.includes("read_file") && !scoutRaw.includes("using `Read` with `offset`"), "scout.md body uses Antigravity read_file instructions");
 
 // 2. Always-on rules/AGENTS.md SSOT & token budget checks
-const markerPlugins = ["z-mind", "z-gate", "z-token", "z-craft", "z-vision"];
+const markerPlugins = ["z-mind", "z-gate", "z-token", "z-craft", "z-vision", "z-probe"];
 for (const pName of markerPlugins) {
   const rulePath = path.join(root, "plugins", pName, "rules", "AGENTS.md");
   const txt = fs.readFileSync(rulePath, "utf8");
   assert.ok(txt.includes(`<!-- ${pName}:begin -->`) && txt.includes(`<!-- ${pName}:end -->`), `${pName}/rules/AGENTS.md preserves begin/end sync markers`);
 }
 
-const allPluginNames = ["z-brain", "z-craft", "z-gate", "z-mind", "z-token", "z-vision"];
+const allPluginNames = ["z-brain", "z-craft", "z-gate", "z-mind", "z-token", "z-vision", "z-probe"];
 const rulesByPlugin = Object.fromEntries(
   allPluginNames.map((p) => [p, fs.readFileSync(path.join(root, "plugins", p, "rules", "AGENTS.md"), "utf8")])
 );

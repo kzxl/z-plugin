@@ -169,6 +169,10 @@ export function generateMcpServerConfigs(rootDir = ROOT_DIR) {
     "z-vision": {
       "command": nodeBin,
       "args": [resolvePluginScript("z-vision", rootDir)]
+    },
+    "z-probe": {
+      "command": nodeBin,
+      "args": [resolvePluginScript("z-probe", rootDir)]
     }
   };
 }

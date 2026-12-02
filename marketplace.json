@@ -117,6 +117,25 @@
         "antigravity",
         "zcode"
       ]
+    },
+    {
+      "name": "z-probe",
+      "source": "./plugins/z-probe",
+      "version": "1.12.0",
+      "displayName": "Z-Probe",
+      "description": "Adversarial failure-surface explorer and falsification-first test matrix generator with 6-class epistemic typing, compound risk synthesis, and bug-yield calibration.",
+      "category": "developer-tools",
+      "keywords": [
+        "z-probe",
+        "testing",
+        "falsification",
+        "risk-analysis",
+        "toctou",
+        "coverage-gap",
+        "mcp",
+        "antigravity",
+        "zcode"
+      ]
     }
   ]
 }

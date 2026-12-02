@@ -70,7 +70,8 @@ export async function orchestrateTask(prompt, options = {}) {
     preflight: null,
     blastRadius: null,
     uiSpec: null,
-    helpers: []
+    helpers: [],
+    probeHints: null
   };
 
   // 1. z-mind: resolve relevant engineering invariants for intent + domain tags
@@ -161,6 +162,28 @@ export async function orchestrateTask(prompt, options = {}) {
     } catch {}
   }
 
+  // 5. z-probe: lightweight risk & behavioral coverage pre-check for code-changing tasks
+  if (
+    targetFile &&
+    (intent.category === INTENT_CATEGORIES.BUGFIX ||
+      intent.category === INTENT_CATEGORIES.REFACTOR ||
+      intent.category === INTENT_CATEGORIES.FEATURE)
+  ) {
+    try {
+      const probeMod = await loadPluginModule('z-probe', path.join('scripts', 'lib', 'surface-scanner.mjs'));
+      if (probeMod && typeof probeMod.scanSurface === 'function') {
+        const scan = await probeMod.scanSurface({ cwd, files: [targetFile], prompt });
+        const cov = scan.coverage?.[targetFile.replace(/\\/g, '/')] || Object.values(scan.coverage || {})[0] || null;
+        execution.probeHints = {
+          structuralFindingsCount: (scan.structural_findings || []).length,
+          topFindings: (scan.structural_findings || []).slice(0, 2).map((f) => `${f.pattern_id} (${f.source_ref})`),
+          coverageStatus: cov?.status || 'UNCOVERED',
+          deadMocks: cov?.suspicious_dead_mocks || []
+        };
+      }
+    } catch {}
+  }
+
   const briefLines = [
     `# AEOS Cognitive Route Brief`,
     `- **Intent**: \`${intent.category}\` (confidence: ${Math.round(intent.confidence * 100)}%, destructive: ${intent.destructive})`,
@@ -203,6 +226,20 @@ export async function orchestrateTask(prompt, options = {}) {
     for (const h of execution.helpers) {
       briefLines.push(`- \`${h.class}.${h.method}()\` in \`${h.file}\``);
     }
+  }
+
+  if (
+    execution.probeHints &&
+    (execution.probeHints.structuralFindingsCount > 0 ||
+      execution.probeHints.coverageStatus === 'UNCOVERED' ||
+      execution.probeHints.coverageStatus === 'HAPPY_PATH_ONLY' ||
+      execution.probeHints.deadMocks.length > 0)
+  ) {
+    const ph = execution.probeHints;
+    briefLines.push('', '## Risk & Test Gaps (z-probe)');
+    briefLines.push(`- Coverage: \`${ph.coverageStatus}\` | Structural findings: ${ph.structuralFindingsCount} | Dead mocks: ${ph.deadMocks.length}`);
+    for (const item of ph.topFindings) briefLines.push(`- ${item}`);
+    briefLines.push('- Run `zprobe_surface` -> `zprobe_testplan` before implementing tests.');
   }
 
   const rawBrief = briefLines.join('\n');

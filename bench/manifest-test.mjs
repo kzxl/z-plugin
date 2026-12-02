@@ -28,6 +28,7 @@ async function fetchLiveMcpTools(serverPath, tmpDir) {
       ZBRAIN_DATA_DIR: path.join(tmpDir, "z-brain"),
       ZBRAIN_DB_PATH: path.join(tmpDir, "z-brain", "brain.sqlite"),
       ZVISION_DATA_DIR: path.join(tmpDir, "z-vision"),
+      ZPROBE_DB_PATH: path.join(tmpDir, "z-probe", "probe.sqlite"),
     },
   });
 
@@ -76,7 +77,17 @@ async function fetchLiveMcpTools(serverPath, tmpDir) {
     const listRes = await rpc("tools/list", {});
     return (listRes.result?.tools || []).map((t) => t.name);
   } finally {
-    child.kill();
+    child.stdin.end();
+    await new Promise((resolve) => {
+      const t = setTimeout(() => {
+        try { child.kill(); } catch {}
+        resolve();
+      }, 1500);
+      child.once('close', () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
   }
 }
 
@@ -90,7 +101,7 @@ ok(fs.existsSync(schemaPath), "manifest-v2.schema.json exists");
 const schema = JSON.parse(fs.readFileSync(schemaPath, "utf8"));
 ok(schema.title === "ZPluginManifestV2", "schema title matches");
 
-const expectedPlugins = ["z-token", "z-brain", "z-mind", "z-gate", "z-craft", "z-vision"];
+const expectedPlugins = ["z-token", "z-brain", "z-mind", "z-gate", "z-craft", "z-vision", "z-probe"];
 const tmpMcpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zplugin-manifest-mcp-"));
 
 try {
@@ -118,7 +129,7 @@ try {
     );
   }
 } finally {
-  fs.rmSync(tmpMcpDir, { recursive: true, force: true });
+  fs.rmSync(tmpMcpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }
 
 // Validate extension DLCs

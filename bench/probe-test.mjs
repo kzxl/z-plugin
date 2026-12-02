@@ -461,7 +461,7 @@ try {
   ok(workerCov.suspicious_dead_mocks.includes('MockFailWorker'), 'T13c detects unused MockFailWorker declaration');
   ok(covScan.coverage_gaps.includes(workerRelPath), 'T13d includes HAPPY_PATH_ONLY file in coverage_gaps');
 
-  // T14: Real dogfood regression on harvest-queue.mjs + leader.mjs
+  // T14: Real dogfood regression on post-fix harvest-queue.mjs + leader.mjs
   const dogfoodScan = await scanSurface({
     cwd: root,
     files: [
@@ -476,17 +476,22 @@ try {
     'T14a zero false AUTH_SECURITY_INJECTION on Error template strings'
   );
   ok(
-    dogfoodScan.structural_findings.some((f) => f.pattern_id === 'MISSING_FINALLY_GUARD' && f.source_ref.includes('harvest-queue.mjs')),
-    'T14b detects real MISSING_FINALLY_GUARD in harvest-queue.mjs'
+    !dogfoodScan.structural_findings.some((f) => f.pattern_id === 'MISSING_FINALLY_GUARD' && f.source_ref.includes('harvest-queue.mjs')),
+    'T14b harvest-queue.mjs is clean of MISSING_FINALLY_GUARD after fix'
   );
   ok(
-    dogfoodScan.structural_findings.some((f) => f.pattern_id === 'TOCTOU_CHECK_THEN_ACT' && f.source_ref.includes('leader.mjs')),
-    'T14c detects real TOCTOU_CHECK_THEN_ACT in leader.mjs'
+    !dogfoodScan.structural_findings.some((f) => f.pattern_id === 'TOCTOU_CHECK_THEN_ACT' && f.source_ref.includes('leader.mjs')),
+    'T14c leader.mjs is clean of TOCTOU_CHECK_THEN_ACT after BEGIN IMMEDIATE fix'
   );
+  const hqCov = dogfoodScan.coverage['plugins/z-brain/scripts/lib/harvest-queue.mjs'];
+  const ldCov = dogfoodScan.coverage['plugins/z-brain/scripts/lib/leader.mjs'];
   ok(
-    dogfoodScan.coverage['plugins/z-brain/scripts/lib/harvest-queue.mjs']?.status === 'HAPPY_PATH_ONLY' &&
-    dogfoodScan.coverage['plugins/z-brain/scripts/lib/harvest-queue.mjs']?.suspicious_dead_mocks?.includes('MockLockQueue'),
-    'T14d detects HAPPY_PATH_ONLY + unused MockLockQueue in bench/harvest-queue-test.mjs'
+    hqCov?.status === 'COVERED_WITH_FAULTS' &&
+    hqCov?.tests_fault_paths === true &&
+    hqCov?.suspicious_dead_mocks?.length === 0 &&
+    ldCov?.status === 'COVERED_WITH_FAULTS' &&
+    ldCov?.tests_fault_paths === true,
+    'T14d harvest-queue.mjs and leader.mjs reach COVERED_WITH_FAULTS with 0 dead mocks'
   );
   ok(dogfoodBytes < 6500, `T14e compact surface payload < 6500 B (got ${dogfoodBytes} B)`);
 
