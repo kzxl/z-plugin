@@ -67,6 +67,35 @@ function writeJson(filePath, value) {
   fs.writeFileSync(filePath, JSON.stringify(value, null, 2) + "\n", "utf8");
 }
 
+function loadWikiCommandMarkdown(rootDir = ROOT_DIR) {
+  const candidates = [
+    path.join(rootDir, "plugins", "z-brain", "commands", "wiki.md"),
+    path.join(os.homedir(), ".gemini", "config", "plugins", "z-brain", "commands", "wiki.md"),
+    path.join(os.homedir(), ".zcode", "plugins", "z-brain", "commands", "wiki.md"),
+  ];
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) {
+      try {
+        return fs.readFileSync(cand, "utf8");
+      } catch {}
+    }
+  }
+  return [
+    "---",
+    "description: Open, initialize, check, or sync the Repo Wiki and interactive architecture diagram.",
+    'argument-hint: "[view|init|map|page <slug>|stale|sync|update]"',
+    "---",
+    "Execute the requested Repo Wiki action using `zbrain_wiki` (`view` with `open: true` by default, or `init|map|page|stale|sync|update`).",
+    "",
+  ].join("\n");
+}
+
+function writeSlashCommand(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content, "utf8");
+  return filePath;
+}
+
 function mergeMcpServers(filePath, servers) {
   const config = readJson(filePath) || {};
   config.mcpServers = { ...(config.mcpServers || {}), ...servers };
@@ -213,6 +242,7 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
   const norm = String(agentName || '').trim().toLowerCase();
   const mcpServers = generateMcpServerConfigs();
   const rulesContent = generateUniversalRules(mode);
+  const wikiCommand = loadWikiCommandMarkdown();
 
   if (norm === 'cursor') {
     const cursorRulesPath = path.join(targetDir, '.cursorrules');
@@ -223,7 +253,8 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     const cursorMcpPath = path.join(cursorMcpDir, 'mcp.json');
     fs.writeFileSync(cursorMcpPath, JSON.stringify({ mcpServers }, null, 2), 'utf8');
 
-    return { agent: 'cursor', files: [cursorRulesPath, cursorMcpPath] };
+    const wikiCmdPath = writeSlashCommand(path.join(cursorMcpDir, 'commands', 'wiki.md'), wikiCommand);
+    return { agent: 'cursor', files: [cursorRulesPath, cursorMcpPath, wikiCmdPath] };
   }
 
   if (norm === 'claude') {
@@ -233,7 +264,8 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     const claudeMcpPath = path.join(targetDir, '.claude_mcp.json');
     fs.writeFileSync(claudeMcpPath, JSON.stringify({ mcpServers }, null, 2), 'utf8');
 
-    return { agent: 'claude', files: [claudeMdPath, claudeMcpPath] };
+    const wikiCmdPath = writeSlashCommand(path.join(targetDir, '.claude', 'commands', 'wiki.md'), wikiCommand);
+    return { agent: 'claude', files: [claudeMdPath, claudeMcpPath, wikiCmdPath] };
   }
 
   if (norm === 'windsurf') {
@@ -243,7 +275,8 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     const windsurfMcpPath = path.join(targetDir, '.codeium_mcp.json');
     fs.writeFileSync(windsurfMcpPath, JSON.stringify({ mcpServers }, null, 2), 'utf8');
 
-    return { agent: 'windsurf', files: [windsurfRulesPath, windsurfMcpPath] };
+    const wikiCmdPath = writeSlashCommand(path.join(targetDir, '.windsurf', 'workflows', 'wiki.md'), wikiCommand);
+    return { agent: 'windsurf', files: [windsurfRulesPath, windsurfMcpPath, wikiCmdPath] };
   }
 
   if (norm === 'cline') {
@@ -257,7 +290,8 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     if (!fs.existsSync(githubDir)) fs.mkdirSync(githubDir, { recursive: true });
     const copilotPath = path.join(githubDir, 'copilot-instructions.md');
     fs.writeFileSync(copilotPath, rulesContent, 'utf8');
-    return { agent: 'copilot', files: [copilotPath] };
+    const wikiCmdPath = writeSlashCommand(path.join(githubDir, 'prompts', 'wiki.prompt.md'), wikiCommand);
+    return { agent: 'copilot', files: [copilotPath, wikiCmdPath] };
   }
 
   if (norm === 'codex') {
@@ -289,7 +323,8 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     settings.mcpServers = { ...(settings.mcpServers || {}), ...mcpServers };
     writeJson(settingsPath, settings);
 
-    return { agent: 'qoder', files: [agentsPath, settingsPath] };
+    const wikiCmdPath = writeSlashCommand(path.join(targetDir, '.qoder', 'commands', 'wiki.md'), wikiCommand);
+    return { agent: 'qoder', files: [agentsPath, settingsPath, wikiCmdPath] };
   }
 
   if (norm === 'antigravity') {
@@ -305,7 +340,8 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     const mcpPath = path.join(agentsDir, 'mcp_config.json');
     mergeMcpServers(mcpPath, mcpServers);
 
-    return { agent: 'antigravity', files: [agentsPath, hooksPath, mcpPath] };
+    const wikiCmdPath = writeSlashCommand(path.join(agentsDir, 'workflows', 'wiki.md'), wikiCommand);
+    return { agent: 'antigravity', files: [agentsPath, hooksPath, mcpPath, wikiCmdPath] };
   }
 
   throw new Error(`Unsupported agent '${agentName}'. Supported: ${SUPPORTED_AGENTS.join(', ')}`);

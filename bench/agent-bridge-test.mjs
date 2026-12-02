@@ -100,6 +100,20 @@ async function runTests() {
   const agyMcp = JSON.parse(fs.readFileSync(path.join(tempDir, '.agents', 'mcp_config.json'), 'utf8'));
   testAssert(agyMcp.mcpServers['z-brain'], 'antigravity registers z-brain MCP server');
 
+  // 3e. Universal /wiki slash command exported across IDEs
+  const wikiCommandTargets = [
+    path.join(tempDir, '.cursor', 'commands', 'wiki.md'),
+    path.join(tempDir, '.claude', 'commands', 'wiki.md'),
+    path.join(tempDir, '.windsurf', 'workflows', 'wiki.md'),
+    path.join(tempDir, '.github', 'prompts', 'wiki.prompt.md'),
+    path.join(tempDir, '.qoder', 'commands', 'wiki.md'),
+    path.join(tempDir, '.agents', 'workflows', 'wiki.md'),
+  ];
+  for (const cmdFile of wikiCommandTargets) {
+    testAssert(fs.existsSync(cmdFile), `wiki slash command exported: ${path.relative(tempDir, cmdFile)}`);
+    testAssert(fs.readFileSync(cmdFile, 'utf8').includes('zbrain_wiki'), `wiki command invokes zbrain_wiki: ${path.relative(tempDir, cmdFile)}`);
+  }
+
   // 4. Semantic Trigram Similarity
   const sim1 = calculateSemanticSimilarity('ton kho', 'kiem tra ton kho');
   testAssert(sim1 > 0.4, `Semantic similarity is high for related Vietnamese phrases (got: ${sim1})`);

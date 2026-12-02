@@ -5,6 +5,7 @@
   "version": "1.13.0",
   "author": "kzxl",
   "suggestedPrompts": [
+    "/wiki view",
     "/z-brain status",
     "/z-brain fetch",
     "/z-brain harvest"
