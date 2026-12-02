@@ -17,7 +17,17 @@ import {
   auditTokens,
   parseUnifiedDiff
 } from '../plugins/z-craft/scripts/lib/anti-slop-linter.mjs';
-import { generateMicroSpec } from '../plugins/z-craft/scripts/lib/spec-generator.mjs';
+import {
+  generateMicroSpec,
+  persistDesignSystem,
+  safeSlug
+} from '../plugins/z-craft/scripts/lib/spec-generator.mjs';
+import {
+  buildDesignTokens,
+  formatTokensCss,
+  formatTokensDtcg,
+  resolveDials
+} from '../plugins/z-craft/scripts/lib/design-tokens.mjs';
 import { generateCanvasWidget, generateGraphCanvasWidget } from '../plugins/z-craft/scripts/lib/generative-canvas.mjs';
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from '../plugins/z-craft/scripts/lib/time-machine.mjs';
 import { scaffoldComponent } from '../plugins/z-craft/scripts/lib/scaffolder.mjs';
@@ -334,5 +344,85 @@ try {
 ok(traversalBlocked && !fs.existsSync(path.resolve(tmpDir, '../outside-escape.txt')), 'restoreCheckpoint blocks path traversal outside workspace');
 
 fs.rmSync(tmpDir, { recursive: true, force: true });
+
+console.log('8. z-craft: consolidated references, design tokens, dials & persistence');
+
+// Bundled SSoT references inside z-craft
+const refsDir = path.resolve('plugins/z-craft/skills/z-craft/references');
+for (const refFile of ['anti-slop-standard.md', 'tokens.md', 'components.md', 'platform-mapping.md']) {
+  ok(fs.existsSync(path.join(refsDir, refFile)), `bundled reference exists: ${refFile}`);
+}
+const isolatedTokens = loadWorkspaceTokens(os.tmpdir());
+ok(isolatedTokens.includes('--brand-primary-hover') && isolatedTokens.includes('--elevation-overlay'), 'loadWorkspaceTokens resolves bundled references/tokens.md without external skill');
+
+// Token generation & WCAG 2.1 AA derivation
+for (const brandHex of ['#005496', '#7c3aed', '#0f766e']) {
+  const bundle = buildDesignTokens({ brandHex });
+  const css = formatTokensCss(bundle);
+  const tokenAudit = auditTokens(css);
+  ok(tokenAudit.passed && tokenAudit.failures.length === 0, `generated CSS passes auditTokens for brand ${brandHex} (${tokenAudit.checked.length} pairs)`);
+}
+
+const dtcgJson = JSON.parse(formatTokensDtcg(buildDesignTokens({ density: 9 })));
+ok(dtcgJson.color?.light?.['bg-surface']?.$type === 'color' && dtcgJson.color?.light?.['bg-surface']?.$value === '#ffffff', 'formatTokensDtcg emits valid W3C DTCG JSON');
+ok(dtcgJson.dimension?.rowHeight?.['row-web']?.$value === '32px', 'dense dial (9) sets compact web row height 32px');
+
+// Dial clamping & tier resolution
+const clampedLow = resolveDials({ profile: 'enterprise', density: 0, motion: -5, variance: 99 });
+ok(clampedLow.density === 1 && clampedLow.motion === 1 && clampedLow.variance === 10, 'resolveDials clamps values to 1..10');
+const expressiveDials = resolveDials({ profile: 'expressive', variance: 9 });
+ok(expressiveDials.archetype?.id === 'swiss-editorial', 'expressive variance 9 selects Swiss Editorial archetype');
+
+// Declarative decision rules + Vietnamese IME + Ledger Immutability
+const immspec = generateMicroSpec('Màn hình kiểm kê kho vật tư tìm kiếm theo lô', { format: 'json', density: 9 });
+ok(immspec.activatedRules.some((r) => r.condition === 'if_ledger_immutable'), 'activates ledger immutability rule for inventory');
+ok(immspec.activatedRules.some((r) => r.condition === 'if_vietnamese_input'), 'activates Vietnamese IME & layout resilience rules');
+ok(immspec.edgeCases.some((e) => e.scenario.includes('IME') && e.mitigation.includes('isComposing')), 'adds Vietnamese IME isComposing edge-case defense');
+ok(immspec.edgeCases.some((e) => e.scenario.includes('Ledger Immutability')), 'adds Ledger Immutability edge-case defense');
+
+// Master + Page Override persistence
+const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcraft-persist-'));
+ok(safeSlug('Kiểm kê kho 2026') === 'kiem-ke-kho-2026', 'safeSlug normalizes Vietnamese diacritics cleanly');
+ok(safeSlug('..') === 'default', 'safeSlug rejects dot-dot traversal with fallback');
+
+const firstPersist = persistDesignSystem(immspec, {
+  outputDir: persistDir,
+  projectName: 'ERP Kho',
+  page: 'Kiểm kê',
+  tokenFormat: 'both'
+});
+ok(firstPersist.masterStatus === 'created', 'creates design-system/erp-kho/MASTER.md on first run');
+ok(firstPersist.pageStatus === 'written' && fs.existsSync(path.join(persistDir, firstPersist.pagePath)), 'writes pages/kiem-ke.md override');
+ok(firstPersist.tokenFiles.length === 2 && fs.existsSync(path.join(persistDir, 'design-system', 'erp-kho', 'tokens.dtcg.json')), 'writes tokens.css and tokens.dtcg.json');
+
+const secondPersist = persistDesignSystem(immspec, {
+  outputDir: persistDir,
+  projectName: 'ERP Kho',
+  page: 'Tồn kho'
+});
+ok(secondPersist.masterStatus === 'skipped_exists', 'preserves existing MASTER.md when force is false');
+
+const forcedPersist = persistDesignSystem(immspec, {
+  outputDir: persistDir,
+  projectName: 'ERP Kho',
+  force: true
+});
+ok(forcedPersist.masterStatus === 'overwritten', 'overwrites MASTER.md when force is true');
+
+const safeTraversalPersist = persistDesignSystem(immspec, {
+  outputDir: persistDir,
+  projectName: '../outside-escape',
+  page: '../../bad-page'
+});
+ok(!fs.existsSync(path.resolve(persistDir, '../outside-escape')), 'persistDesignSystem never writes outside base outputDir');
+ok(safeTraversalPersist.masterPath.startsWith('design-system/outside-escape/'), 'sanitizes traversal projectName inside design-system/');
+
+fs.rmSync(persistDir, { recursive: true, force: true });
+
+// Preview with WCAG swatch tab scores 100/100
+const swatchPreview = generateCanvasWidget({ title: 'Token Audit Preview', includeTokens: true, brandHex: '#005496' });
+ok(swatchPreview.html.includes('view-tokens') && swatchPreview.html.includes('AAA'), 'swatch preview renders WCAG contrast badges');
+const swatchLint = lintUiContent(swatchPreview.html, 'preview.html');
+ok(swatchLint.passed && swatchLint.score === 100, `swatch preview HTML passes canonical linter 100/100 (got: ${JSON.stringify(swatchLint.violations)})`);
 
 console.log('\nall z-craft canonical tests passed!');

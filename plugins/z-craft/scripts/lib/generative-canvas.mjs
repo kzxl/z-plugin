@@ -7,6 +7,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { buildDesignTokens } from "./design-tokens.mjs";
 
 const TAILWIND_GSTATIC_URL = "https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js";
 
@@ -15,16 +16,77 @@ function toFileUri(filePath) {
   return norm.startsWith("/") ? `file://${norm}` : `file:///${norm}`;
 }
 
+function buildTokenSwatchModel(bundle) {
+  const cssVars = [];
+  const rows = [];
+  bundle.swatches.forEach((swatch, idx) => {
+    const fgVar = `--sw-fg-${idx}`;
+    const bgVar = `--sw-bg-${idx}`;
+    cssVars.push(`    ${fgVar}: ${swatch.fgHex};`);
+    cssVars.push(`    ${bgVar}: ${swatch.bgHex};`);
+    rows.push({ ...swatch, fgVar, bgVar });
+  });
+  return { cssVars: cssVars.join("\n"), rows };
+}
+
+function renderTokenSwatchPanel(bundle, swatchModel) {
+  const renderModeTable = (modeLabel, modeRows) => `
+      <div class="rounded-md border border-[var(--card-border)] bg-[var(--card)] overflow-hidden">
+        <div class="px-3 py-2 border-b border-[var(--card-border)] flex items-center justify-between">
+          <span class="text-xs font-semibold text-[var(--foreground)]">${modeLabel}</span>
+          <span class="text-[11px] font-mono text-[var(--muted-foreground)]">${escapeHtml(bundle.profile)} • density ${bundle.dials.density}/10</span>
+        </div>
+        <div class="divide-y divide-[var(--card-border)]">
+          ${modeRows.map((r) => `
+            <div class="px-3 py-2 flex items-center justify-between gap-3 text-xs">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-6 h-6 rounded-sm border border-[var(--card-border)] flex items-center justify-center text-[11px] font-semibold shrink-0" style="background-color: var(${r.bgVar}); color: var(${r.fgVar});">Aa</span>
+                <div class="min-w-0">
+                  <div class="font-mono text-[11px] text-[var(--foreground)] truncate">${escapeHtml(r.fgToken)} / ${escapeHtml(r.bgToken)}</div>
+                  <div class="font-mono text-[11px] text-[var(--muted-foreground)]"><span data-var="${r.fgVar}">var(${r.fgVar})</span> on <span data-var="${r.bgVar}">var(${r.bgVar})</span></div>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="font-mono tabular-nums text-[11px] text-[var(--foreground)]">${r.ratio.toFixed(2)}:1</span>
+                <span class="px-1.5 py-0.5 rounded-sm text-[11px] font-semibold border border-[var(--card-border)] ${r.passed ? "text-[var(--success)]" : "text-[var(--error)]"}">${escapeHtml(r.badge)}</span>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </div>`;
+
+  const lightRows = swatchModel.rows.filter((r) => r.mode === "light");
+  const darkRows = swatchModel.rows.filter((r) => r.mode === "dark");
+
+  return `
+    <div id="view-tokens" class="hidden grid grid-cols-1 md:grid-cols-2 gap-3">
+      ${renderModeTable("Light Mode Tokens (WCAG 2.1)", lightRows)}
+      ${renderModeTable("Dark Mode Tokens (WCAG 2.1)", darkRows)}
+    </div>`;
+}
+
 export function generateCanvasWidget({
   title = "Z-Craft Live Preview",
   componentName = "FeatureComponent",
   htmlContent = "",
   savePath = "",
-  states = {}
+  states = {},
+  includeTokens = false,
+  brandHex,
+  density,
+  motion,
+  variance,
+  profile
 }) {
   const safeTitle = escapeHtml(title);
+  const hasTokens = Boolean(includeTokens || brandHex);
+  const tokenBundle = hasTokens
+    ? buildDesignTokens({ profile, brandHex, density, motion, variance })
+    : null;
+  const swatchModel = tokenBundle ? buildTokenSwatchModel(tokenBundle) : null;
+  const tokenPanelHtml = tokenBundle ? renderTokenSwatchPanel(tokenBundle, swatchModel) : "";
 
-  const bodyContent = htmlContent || `
+  const defaultBody = `
   <div class="py-2 space-y-3 text-[var(--foreground)] font-sans antialiased">
     <div class="flex items-center justify-between pb-3 border-b border-[var(--card-border)]">
       <div>
@@ -36,6 +98,7 @@ export function generateCanvasWidget({
         <button type="button" onclick="switchState('loading')" class="px-2.5 py-1 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors" id="btn-loading">Đang tải</button>
         <button type="button" onclick="switchState('empty')" class="px-2.5 py-1 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors" id="btn-empty">Trống</button>
         <button type="button" onclick="switchState('error')" class="px-2.5 py-1 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors" id="btn-error">Lỗi</button>
+        ${hasTokens ? `<button type="button" onclick="switchState('tokens')" class="px-2.5 py-1 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors" id="btn-tokens">Tokens &amp; WCAG</button>` : ""}
       </div>
     </div>
 
@@ -93,9 +156,17 @@ export function generateCanvasWidget({
         <p class="text-[var(--muted-foreground)] mt-1">Kiểm tra kết nối dịch vụ dữ liệu và thực hiện tải lại.</p>
         <button type="button" onclick="switchState('default')" class="mt-3 px-3 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold">Thử lại</button>
       </div>
+      ${tokenPanelHtml}
     </div>
   </div>
   `;
+
+  const bodyContent = htmlContent
+    ? `${htmlContent}${tokenPanelHtml ? `\n<div class="mt-4">${tokenPanelHtml.replace('class="hidden ', 'class="')}</div>` : ""}`
+    : defaultBody;
+
+  const lightPrimary = tokenBundle ? tokenBundle.light["--brand-primary"] : "#005496";
+  const darkPrimary = tokenBundle ? tokenBundle.dark["--brand-primary"] : "#537bb4";
 
   const fullHtml = `<!DOCTYPE html>
 <html lang="vi">
@@ -105,6 +176,35 @@ export function generateCanvasWidget({
   <title>${safeTitle}</title>
   <script src="${TAILWIND_GSTATIC_URL}"></script>
   <style>
+    :where(:root) {
+      --background: #f4f6f9;
+      --foreground: #0f172a;
+      --card: #ffffff;
+      --card-border: #e2e8f0;
+      --muted-foreground: #607085;
+      --primary: ${lightPrimary};
+      --primary-foreground: #ffffff;
+      --success: #1f7a40;
+      --warning: #936025;
+      --error: #c63131;
+      --link: ${lightPrimary};
+${swatchModel ? swatchModel.cssVars : ""}
+    }
+    @media (prefers-color-scheme: dark) {
+      :where(:root) {
+        --background: #0d0f13;
+        --foreground: #e6e8ee;
+        --card: #151822;
+        --card-border: #242934;
+        --muted-foreground: #868ea0;
+        --primary: ${darkPrimary};
+        --primary-foreground: #ffffff;
+        --success: #5ba171;
+        --warning: #c29f55;
+        --error: #cc7d7d;
+        --link: #7595c3;
+      }
+    }
     :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
@@ -115,7 +215,7 @@ export function generateCanvasWidget({
   ${bodyContent}
   <script>
     function switchState(state) {
-      ['default', 'loading', 'empty', 'error'].forEach(s => {
+      ['default', 'loading', 'empty', 'error', 'tokens'].forEach(s => {
         const view = document.getElementById('view-' + s);
         const btn = document.getElementById('btn-' + s);
         if (view) view.classList.toggle('hidden', s !== state);
@@ -142,6 +242,14 @@ export function generateCanvasWidget({
       switchState('default');
       showDetail('INV-003', 'Đã khởi tạo bản ghi mẫu mới');
     }
+    (function hydrateTokenLabels() {
+      if (typeof getComputedStyle !== 'function') return;
+      const rootStyle = getComputedStyle(document.documentElement);
+      document.querySelectorAll('[data-var]').forEach(el => {
+        const val = rootStyle.getPropertyValue(el.getAttribute('data-var')).trim();
+        if (val) el.textContent = val;
+      });
+    })();
   </script>
 </body>
 </html>`;
@@ -153,7 +261,8 @@ export function generateCanvasWidget({
   return {
     title,
     html: fullHtml,
-    previewBlock
+    previewBlock,
+    tokenBundle
   };
 }
 

@@ -9,7 +9,7 @@ rules: [R_CORE, R_UI, R_ANTI_SLOP]
 
 Target: **quiet**, **dense**, **flat** interfaces that move **once**, and **self-documenting** code.
 
-- Concrete token values (hex, px, ms) live only in `ui-design-system/references/tokens.md`. This standard references token names.
+- Concrete token values (hex, px, ms) live only in [tokens.md](tokens.md). This standard references token names.
 - Severity: `MUST` = blocking error (linter exit code 1). `SHOULD` = warning (reviewer decides).
 
 ---

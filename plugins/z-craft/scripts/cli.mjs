@@ -17,25 +17,27 @@ import { generateMicroSpec } from './lib/spec-generator.mjs';
 import { generateCanvasWidget } from './lib/generative-canvas.mjs';
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from './lib/time-machine.mjs';
 import { scaffoldComponent } from './lib/scaffolder.mjs';
+import { buildDesignTokens, formatTokensCss, formatTokensDtcg } from './lib/design-tokens.mjs';
 
 const [, , cmd, ...args] = process.argv;
 const cwd = process.cwd();
 
 function printHelp() {
   console.log(`
-z-craft: Autonomous Software Craftsmanship & Canonical Anti-Slop Engine
+z-craft: Autonomous Software Craftsmanship & Canonical Design System Engine
 
 Usage:
-  node scripts/cli.mjs spec "<prompt>"                      Generate 4-state UX micro-contract
-  node scripts/cli.mjs scaffold <Title> [react|wpf|winforms] Generate 4-state component boilerplate
+  node scripts/cli.mjs spec "<prompt>" [--persist] [--project <name>] [--page <name>] [--output-dir <dir>] [--force] [--tokens css|dtcg|both] [--profile enterprise|expressive] [--density 1-10] [--motion 1-10] [--variance 1-10] [--brand #hex] [--json]
+  node scripts/cli.mjs tokens [--format css|dtcg|summary] [--brand #hex] [--profile enterprise|expressive] [--density 1-10] [--motion 1-10] [--variance 1-10] [--out <file>]
+  node scripts/cli.mjs scaffold <Title> [react|wpf|winforms]
   node scripts/cli.mjs lint --diff [--profile enterprise|expressive] [--json]
-  node scripts/cli.mjs lint --tokens <css-file> [--json]    Audit WCAG 2.1 AA token contrast
+  node scripts/cli.mjs lint --tokens <css-file> [--json]
   node scripts/cli.mjs lint [file/dir] [--profile ...] [--json]
-  node scripts/cli.mjs preview "<title>" [out]              Generate interactive HTML widget
-  node scripts/cli.mjs checkpoint create <name> [files...]  Create shadow micro-checkpoint
-  node scripts/cli.mjs checkpoint list                      List existing checkpoints
-  node scripts/cli.mjs checkpoint restore <id|name>         Restore working state from checkpoint
-  node scripts/cli.mjs status                               Show canonical rules & checkpoint count
+  node scripts/cli.mjs preview "<title>" [out] [--tokens] [--brand #hex] [--density 1-10] [--profile enterprise|expressive]
+  node scripts/cli.mjs checkpoint create <name> [files...]
+  node scripts/cli.mjs checkpoint list
+  node scripts/cli.mjs checkpoint restore <id|name>
+  node scripts/cli.mjs status
 `);
 }
 
@@ -67,14 +69,85 @@ function parseLintFlags(rawArgs) {
   return { diff, tokensFile, profile, asJson, positional };
 }
 
+function parseCommonFlags(rawArgs) {
+  const opts = { positional: [] };
+  for (let i = 0; i < rawArgs.length; i++) {
+    const a = rawArgs[i];
+    if (a === '--persist') opts.persist = true;
+    else if (a === '--force') opts.force = true;
+    else if (a === '--json') opts.asJson = true;
+    else if (a === '--tokens') {
+      const next = rawArgs[i + 1];
+      if (next && !next.startsWith('--')) {
+        opts.tokensArg = rawArgs[++i];
+      } else {
+        opts.tokensFlag = true;
+      }
+    } else if (a === '--project') opts.projectName = rawArgs[++i] || '';
+    else if (a === '--page') opts.page = rawArgs[++i] || '';
+    else if (a === '--output-dir') opts.outputDir = rawArgs[++i] || '';
+    else if (a === '--profile') opts.profile = rawArgs[++i];
+    else if (a === '--density') opts.density = Number(rawArgs[++i]);
+    else if (a === '--motion') opts.motion = Number(rawArgs[++i]);
+    else if (a === '--variance') opts.variance = Number(rawArgs[++i]);
+    else if (a === '--brand') opts.brandHex = rawArgs[++i] || '';
+    else if (a === '--format') opts.format = rawArgs[++i] || '';
+    else if (a === '--out') opts.out = rawArgs[++i] || '';
+    else opts.positional.push(a);
+  }
+  return opts;
+}
+
 switch (cmd) {
   case 'spec': {
-    const prompt = args.join(' ');
+    const opts = parseCommonFlags(args);
+    const prompt = opts.positional.join(' ');
     if (!prompt) {
       console.error('Error: Please provide a prompt or feature description.');
       process.exit(1);
     }
-    console.log(generateMicroSpec(prompt, { format: 'markdown' }));
+    const spec = generateMicroSpec(prompt, {
+      cwd,
+      format: opts.asJson ? 'json' : 'markdown',
+      profile: opts.profile,
+      density: opts.density,
+      motion: opts.motion,
+      variance: opts.variance,
+      brandHex: opts.brandHex,
+      persist: Boolean(opts.persist),
+      projectName: opts.projectName,
+      page: opts.page,
+      outputDir: opts.outputDir,
+      force: Boolean(opts.force),
+      tokenFormat: opts.tokensArg
+    });
+    console.log(typeof spec === 'string' ? spec : JSON.stringify(spec, null, 2));
+    break;
+  }
+
+  case 'tokens': {
+    const opts = parseCommonFlags(args);
+    const format = opts.format || 'css';
+    const bundle = buildDesignTokens({
+      profile: opts.profile,
+      brandHex: opts.brandHex,
+      density: opts.density,
+      motion: opts.motion,
+      variance: opts.variance
+    });
+    const output = format === 'dtcg'
+      ? formatTokensDtcg(bundle)
+      : format === 'summary'
+      ? JSON.stringify({ profile: bundle.profile, dials: bundle.dials, brandDerivation: bundle.brandDerivation, swatches: bundle.swatches }, null, 2)
+      : formatTokensCss(bundle);
+    if (opts.out) {
+      const outPath = path.isAbsolute(opts.out) ? opts.out : path.join(cwd, opts.out);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, output, 'utf8');
+      console.log(`Generated ${format} tokens: ${outPath}`);
+    } else {
+      console.log(output);
+    }
     break;
   }
 
@@ -161,9 +234,17 @@ switch (cmd) {
   }
 
   case 'preview': {
-    const title = args[0] || 'Feature Preview';
-    const outPath = args[1] || path.join(cwd, '.zero-craft', 'preview.html');
-    const widget = generateCanvasWidget({ title, savePath: outPath });
+    const opts = parseCommonFlags(args);
+    const title = opts.positional[0] || 'Feature Preview';
+    const outPath = opts.positional[1] || opts.out || path.join(cwd, '.zero-craft', 'preview.html');
+    const widget = generateCanvasWidget({
+      title,
+      savePath: outPath,
+      includeTokens: Boolean(opts.tokensFlag || opts.tokensArg || opts.brandHex),
+      brandHex: opts.brandHex,
+      density: opts.density,
+      profile: opts.profile
+    });
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, widget.html, 'utf8');
     console.log(`Generated interactive preview: ${outPath}`);

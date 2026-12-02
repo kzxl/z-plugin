@@ -22,6 +22,7 @@ import { generateMicroSpec } from './lib/spec-generator.mjs';
 import { generateCanvasWidget } from './lib/generative-canvas.mjs';
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from './lib/time-machine.mjs';
 import { scaffoldComponent } from './lib/scaffolder.mjs';
+import { buildDesignTokens, formatTokensCss, formatTokensDtcg } from './lib/design-tokens.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -37,14 +38,42 @@ const TOOLS = [
   {
     name: 'zcraft_spec',
     description:
-      'Generate a disciplined UX Micro-Contract & 4-State Matrix (Populated, Loading, Empty, Error) from a natural language prompt, cross-referenced with z-gate helpers and z-brain gotchas.',
+      'Generate a disciplined UX Micro-Contract & 4-State Matrix with declarative decision rules, quantitative dials (density/motion/variance), z-gate/z-brain mesh insights, and optional Master + Page Override persistence.',
     inputSchema: {
       type: 'object',
       properties: {
         prompt: { type: 'string', description: 'Feature description or UI prompt' },
-        format: { type: 'string', enum: ['markdown', 'json'], description: 'Output format (default: markdown)' }
+        format: { type: 'string', enum: ['markdown', 'json'], description: 'Output format (default: markdown)' },
+        profile: { type: 'string', enum: ['enterprise', 'expressive'], description: 'UI profile override' },
+        density: { type: 'number', description: 'Visual density dial 1-10 (1=spacious, 10=dense ERP)' },
+        motion: { type: 'number', description: 'Motion intensity dial 1-10 (1=subtle CSS, 10=expressive GSAP)' },
+        variance: { type: 'number', description: 'Layout variance dial 1-10 (1=structured grid, 10=editorial)' },
+        brandHex: { type: 'string', description: 'Optional primary brand hex color (#RRGGBB)' },
+        persist: { type: 'boolean', description: 'Persist design-system/<project>/MASTER.md and optional pages/<page>.md' },
+        projectName: { type: 'string', description: 'Project name for persisted design-system folder' },
+        page: { type: 'string', description: 'Page slug/name to write pages/<page>.md override' },
+        outputDir: { type: 'string', description: 'Base directory for persisted files (defaults to cwd)' },
+        force: { type: 'boolean', description: 'Overwrite existing MASTER.md when persisting' },
+        tokenFormat: { type: 'string', enum: ['css', 'dtcg', 'both'], description: 'Optional token export format alongside MASTER.md' }
       },
       required: ['prompt']
+    }
+  },
+  {
+    name: 'zcraft_tokens',
+    description:
+      'Generate Living Slate canonical design tokens in CSS custom properties, W3C DTCG JSON, or WCAG contrast summary with optional custom brandHex derivation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['css', 'dtcg', 'summary'], description: 'Output format (default: css)' },
+        profile: { type: 'string', enum: ['enterprise', 'expressive'], description: 'UI profile (default: enterprise)' },
+        brandHex: { type: 'string', description: 'Optional brand hex (#RGB or #RRGGBB) to derive WCAG-compliant light/dark brand tokens' },
+        density: { type: 'number', description: 'Visual density dial 1-10' },
+        motion: { type: 'number', description: 'Motion intensity dial 1-10' },
+        variance: { type: 'number', description: 'Layout variance dial 1-10' },
+        savePath: { type: 'string', description: 'Optional file path to write the generated output' }
+      }
     }
   },
   {
@@ -66,13 +95,17 @@ const TOOLS = [
   {
     name: 'zcraft_preview',
     description:
-      'Generate a self-contained, interactive HTML/Tailwind canvas widget compatible with Antigravity host theme tokens and <agent-embed>.',
+      'Generate a self-contained, interactive HTML/Tailwind canvas widget compatible with Antigravity host theme tokens, offline fallbacks, and optional WCAG token swatches.',
     inputSchema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Component or feature title' },
         htmlContent: { type: 'string', description: 'Custom HTML/Tailwind markup (leave empty for enterprise 4-state prototype)' },
-        savePath: { type: 'string', description: 'Optional file path to persist the preview HTML (emits <agent-embed> tag)' }
+        savePath: { type: 'string', description: 'Optional file path to persist the preview HTML (emits <agent-embed> tag)' },
+        includeTokens: { type: 'boolean', description: 'Include Tokens & WCAG contrast swatch tab in preview' },
+        brandHex: { type: 'string', description: 'Optional brand hex (#RRGGBB) for preview & token derivation' },
+        density: { type: 'number', description: 'Visual density dial 1-10' },
+        profile: { type: 'string', enum: ['enterprise', 'expressive'], description: 'UI profile' }
       },
       required: ['title']
     }
@@ -153,12 +186,65 @@ function handleRpc(req) {
 
     try {
       if (name === 'zcraft_spec') {
-        const spec = generateMicroSpec(args.prompt, { format: args.format || 'markdown' });
+        const spec = generateMicroSpec(args.prompt, {
+          cwd,
+          format: args.format || 'markdown',
+          profile: args.profile,
+          density: args.density,
+          motion: args.motion,
+          variance: args.variance,
+          brandHex: args.brandHex,
+          persist: Boolean(args.persist),
+          projectName: args.projectName,
+          page: args.page,
+          outputDir: args.outputDir,
+          force: Boolean(args.force),
+          tokenFormat: args.tokenFormat
+        });
         const content = typeof spec === 'string' ? spec : JSON.stringify(spec, null, 2);
         return {
           jsonrpc: '2.0',
           id,
           result: { content: [{ type: 'text', text: content }] }
+        };
+      }
+
+      if (name === 'zcraft_tokens') {
+        const format = args.format || 'css';
+        const bundle = buildDesignTokens({
+          profile: args.profile,
+          brandHex: args.brandHex,
+          density: args.density,
+          motion: args.motion,
+          variance: args.variance
+        });
+        let output = '';
+        if (format === 'dtcg') {
+          output = formatTokensDtcg(bundle);
+        } else if (format === 'summary') {
+          output = JSON.stringify({
+            profile: bundle.profile,
+            dials: {
+              density: bundle.dials.density,
+              motion: bundle.dials.motion,
+              variance: bundle.dials.variance,
+              archetype: bundle.dials.archetype?.name || null
+            },
+            brandDerivation: bundle.brandDerivation,
+            swatches: bundle.swatches
+          }, null, 2);
+        } else {
+          output = formatTokensCss(bundle);
+        }
+        if (args.savePath) {
+          const outPath = path.isAbsolute(args.savePath) ? args.savePath : path.join(cwd, args.savePath);
+          fs.mkdirSync(path.dirname(outPath), { recursive: true });
+          fs.writeFileSync(outPath, output, 'utf8');
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: output }] }
         };
       }
 
@@ -199,7 +285,11 @@ function handleRpc(req) {
         const widget = generateCanvasWidget({
           title: args.title,
           htmlContent: args.htmlContent,
-          savePath: outPath || ''
+          savePath: outPath || '',
+          includeTokens: Boolean(args.includeTokens),
+          brandHex: args.brandHex,
+          density: args.density,
+          profile: args.profile
         });
         if (outPath) {
           fs.mkdirSync(path.dirname(outPath), { recursive: true });
@@ -238,10 +328,15 @@ function handleRpc(req) {
 
       if (name === 'zcraft_status') {
         const checkpoints = listCheckpoints(cwd);
+        const refsDir = path.resolve(__dirname, '..', 'skills', 'z-craft', 'references');
+        const bundledReferences = fs.existsSync(refsDir)
+          ? fs.readdirSync(refsDir).filter((f) => f.endsWith('.md')).sort()
+          : [];
         const status = {
           plugin: pluginMeta.name,
           version: pluginMeta.version,
           standard: 'AS-01..AS-12, AS-C1..AS-C5, AS-I1, AS-D1..AS-D4, AS-S1',
+          bundledReferences,
           activeRules: SLOP_RULES.map((r) => ({ id: r.id, name: r.name, severity: r.severity })),
           checkpointsCount: checkpoints.length,
           recentCheckpoints: checkpoints.slice(0, 5)

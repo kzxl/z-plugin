@@ -7,8 +7,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const ERROR = "error";
 const WARN = "warning";
@@ -163,16 +163,24 @@ export const SLOP_RULES = [
 // Design Token Bridge
 // ---------------------------------------------------------------------------
 
+const BUNDLED_TOKENS_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+  "skills",
+  "z-craft",
+  "references",
+  "tokens.md"
+);
+
 export function loadWorkspaceTokens(cwd = process.cwd()) {
-  const homeDir = os.homedir();
   const tokenCandidates = [
     path.join(cwd, "tokens.json"),
     path.join(cwd, "tokens.md"),
     path.join(cwd, "globals.css"),
     path.join(cwd, "src", "styles", "globals.css"),
-    path.join(cwd, "skills", "ui-design-system", "references", "tokens.md"),
     path.join(cwd, "theme.json"),
-    path.join(homeDir, ".gemini", "config", "skills", "ui-design-system", "references", "tokens.md")
+    BUNDLED_TOKENS_PATH
   ];
 
   const availableTokens = new Set([
