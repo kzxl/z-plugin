@@ -23,8 +23,20 @@ import {
   getFileIndexEntry,
   getFileHistory,
   getRecentFileEvents,
-  getFileObserverStats
+  getFileObserverStats,
+  getWikiStats
 } from './lib/db.mjs';
+import {
+  initWiki,
+  checkWikiStale,
+  upsertWikiSemantic,
+  syncWikiMarkdown,
+  getWikiL0Map,
+  getWikiPageView,
+  collectWikiViewerData,
+  searchWikiPages
+} from './lib/wiki.mjs';
+import { renderWikiViewerHtml, writeWikiViewer } from './lib/wiki-viewer.mjs';
 import { searchKnowledge } from './lib/search.mjs';
 import {
   formatL0Progressive,
@@ -49,6 +61,7 @@ import { buildPreflight } from './lib/preflight.mjs';
 import { compactKnowledge, supersedeAtom } from './lib/compaction.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WIKI_PANEL_URI = 'ui://z-brain/wiki.html';
 
 // Read plugin metadata
 let pluginMeta = { name: 'z-brain', version: '1.0.0' };
@@ -245,6 +258,37 @@ const TOOLS = [
           },
           required: ['oldId', 'newId']
         }
+      }
+    }
+  },
+  {
+    name: 'zbrain_wiki',
+    description:
+      'Repo Wiki knowledge base: deterministic topology init, L0 architecture map, L1 module card, FTS5 search, semantic enrichment, stale check, bidirectional .z-wiki/ sync, and interactive SVG/Mermaid viewer.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['init', 'map', 'page', 'search', 'update', 'stale', 'sync', 'view'],
+          description: 'Wiki action to perform (default: map)'
+        },
+        slug: { type: 'string', description: 'Module or page slug (for page/update, e.g. "overview" or "plugins/z-token")' },
+        query: { type: 'string', description: 'Search keywords (for action="search")' },
+        title: { type: 'string', description: 'Page title (for action="update")' },
+        kind: { type: 'string', enum: ['overview', 'module', 'workflow'], description: 'Page kind (for action="update")' },
+        summary_l0: { type: 'string', description: 'Concise 1-line L0 summary (for action="update")' },
+        content_l1: { type: 'string', description: 'Detailed Markdown documentation (for action="update")' },
+        mermaid: { type: 'string', description: 'Optional Mermaid diagram (for action="update")' },
+        source_files: { type: 'array', items: { type: 'string' }, description: 'Associated workspace-relative source files' },
+        citations: { type: 'array', items: { type: 'object' }, description: 'Code citations [{file, line, symbol, kind}]' },
+        dependencies: { type: 'array', items: { type: 'object' }, description: 'Module dependencies' },
+        direction: { type: 'string', enum: ['both', 'export', 'import'], description: 'Sync direction (for action="sync", default: both)' },
+        open: { type: 'boolean', description: 'Open viewer HTML in default browser (for action="view", default: false)' },
+        out: { type: 'string', description: 'Output directory (for init/sync) or HTML path (for view)' },
+        workspace: { type: 'string', description: 'Optional workspace directory override' },
+        budget: { type: 'number', description: 'L0 character budget (for action="map", default: 2400)' },
+        limit: { type: 'number', description: 'Max search results (default: 5)' }
       }
     }
   }
@@ -453,6 +497,80 @@ async function handleToolCall(name, args) {
       };
     }
 
+    case 'zbrain_wiki': {
+      const workspace = resolveWorkspace(args.workspace || process.env.Z_PLUGIN_WORKSPACE || process.cwd());
+      const action = args.action || 'map';
+      if (action === 'init') {
+        const res = await initWiki(db, workspace, {
+          outDir: args.out || '.z-wiki',
+          writeMarkdown: args.writeMarkdown !== false,
+        });
+        return {
+          content: [{ type: 'text', text: `Initialized Repo Wiki for [${res.project}]: ${res.totalPages} pages (${res.created} created, ${res.updated} updated, ${res.preserved} preserved, ${res.staleCount} stale) in ${res.durationMs}ms.` }],
+          structuredContent: res,
+        };
+      }
+      if (action === 'map') {
+        const text = getWikiL0Map(db, workspace, { budgetChars: args.budget || 2400 });
+        return {
+          content: [{ type: 'text', text }],
+          structuredContent: getWikiStats(db, workspace),
+        };
+      }
+      if (action === 'page') {
+        if (!args.slug) throw new Error('slug is required for zbrain_wiki(action:"page")');
+        return { content: [{ type: 'text', text: getWikiPageView(db, workspace, args.slug) }] };
+      }
+      if (action === 'search') {
+        const hits = searchWikiPages(db, { query: args.query || '', workspace, limit: args.limit || 5 });
+        const text = hits.length === 0
+          ? `[Z-BRAIN WIKI] No pages matching "${args.query || ''}".`
+          : hits.map((h) => `- ${h.slug} [${h.stale ? 'STALE' : 'FRESH'}] — ${h.summary_l0}`).join('\n');
+        return { content: [{ type: 'text', text }], structuredContent: { hits } };
+      }
+      if (action === 'update') {
+        const saved = upsertWikiSemantic(db, workspace, args);
+        return {
+          content: [{ type: 'text', text: `Updated wiki page "${saved.slug}" (author=${saved.updated_by}, stale=${saved.stale}).` }],
+          structuredContent: saved,
+        };
+      }
+      if (action === 'stale') {
+        const res = await checkWikiStale(db, workspace);
+        const text = res.staleCount === 0 && res.newModules.length === 0
+          ? `[Z-BRAIN WIKI] All ${res.totalPages} pages are fresh.`
+          : `[Z-BRAIN WIKI] ${res.staleCount} stale page(s), ${res.newModules.length} new module(s):\n`
+            + res.stalePages.map((p) => `- ${p.slug}: ${p.stale_reason}`).join('\n');
+        return { content: [{ type: 'text', text }], structuredContent: res };
+      }
+      if (action === 'sync') {
+        const res = syncWikiMarkdown(db, workspace, {
+          direction: args.direction || 'both',
+          outDir: args.out || '.z-wiki',
+        });
+        return {
+          content: [{ type: 'text', text: `Synced wiki (${res.direction}): imported ${res.imported}, exported ${res.exported} to ${res.outDir}` }],
+          structuredContent: res,
+        };
+      }
+      if (action === 'view') {
+        const res = await writeWikiViewer(db, workspace, {
+          outPath: args.out || null,
+          open: args.open === true,
+          autoInit: true,
+        });
+        return {
+          content: [{ type: 'text', text: `Generated interactive Repo Wiki viewer (${res.moduleCount} modules, ${res.edgeCount} edges, ${res.staleCount} stale): ${res.outPath}` }],
+          structuredContent: res.data,
+          _meta: {
+            'ui/resourceUri': WIKI_PANEL_URI,
+            ui: { resourceUri: WIKI_PANEL_URI, showInline: true, preferredDisplayMode: 'inline', prefersBorder: true },
+          },
+        };
+      }
+      throw new Error(`Unknown zbrain_wiki action: ${action}`);
+    }
+
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
@@ -484,9 +602,9 @@ rl.on('line', (line) => {
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: '2024-11-05',
+        protocolVersion: params?.protocolVersion || '2024-11-05',
         serverInfo: { name: 'z-brain', version: pluginMeta.version },
-        capabilities: { tools: {} }
+        capabilities: { tools: {}, resources: {} }
       }
     });
     return;
@@ -494,6 +612,58 @@ rl.on('line', (line) => {
 
   if (method === 'notifications/initialized') {
     return; // Ack
+  }
+
+  if (method === 'resources/list') {
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        resources: [
+          {
+            uri: WIKI_PANEL_URI,
+            name: 'Z-Brain Repo Wiki',
+            description: 'Interactive repository architecture diagram and module wiki inspector',
+            mimeType: 'text/html;profile=mcp-app'
+          }
+        ]
+      }
+    });
+    return;
+  }
+
+  if (method === 'resources/templates/list') {
+    send({ jsonrpc: '2.0', id, result: { resourceTemplates: [] } });
+    return;
+  }
+
+  if (method === 'resources/read') {
+    if (params?.uri !== WIKI_PANEL_URI) {
+      send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown resource: ${params?.uri}` } });
+      return;
+    }
+    const workspace = resolveWorkspace(process.env.Z_PLUGIN_WORKSPACE || process.cwd());
+    Promise.resolve()
+      .then(() => collectWikiViewerData(db, workspace, { autoInit: true }))
+      .then((data) => send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          contents: [
+            {
+              uri: WIKI_PANEL_URI,
+              mimeType: 'text/html;profile=mcp-app',
+              text: renderWikiViewerHtml(data),
+              _meta: {
+                'ui/resourceUri': WIKI_PANEL_URI,
+                ui: { resourceUri: WIKI_PANEL_URI, showInline: true, preferredDisplayMode: 'inline', prefersBorder: true }
+              }
+            }
+          ]
+        }
+      }))
+      .catch((err) => send({ jsonrpc: '2.0', id, error: { code: -32603, message: err.message } }));
+    return;
   }
 
   if (method === 'tools/list') {

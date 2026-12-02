@@ -29,6 +29,11 @@ import {
   getBlastRadius,
   traceDataFlow,
 } from "./symbol-cache.mjs";
+import {
+  buildRepoMap,
+  generateMermaidGraph,
+  formatRepoMapL0,
+} from "./repo-map.mjs";
 
 export {
   lookupSymbol,
@@ -44,6 +49,9 @@ export {
   getCallers,
   getBlastRadius,
   traceDataFlow,
+  buildRepoMap,
+  generateMermaidGraph,
+  formatRepoMapL0,
 };
 
 const CODE_EXT = new Set([

@@ -75,6 +75,7 @@ Universal Infrastructure for AI Coding Agents (Cursor, Claude Code, Antigravity,
   \x1b[32mblast <symbol>\x1b[0m         Inspect blast radius, upstream dependents, and God Node risk
   \x1b[32mtaint <entry>\x1b[0m          Trace untrusted parameter data-flow to sensitive sinks
   \x1b[32mcanvas [output.html]\x1b[0m   Generate interactive SVG topology canvas from real indexed workspace symbols
+  \x1b[32mwiki [subcommand]\x1b[0m      Repo Wiki & Architecture Diagram (\x1b[33minit|map|page|search|stale|sync|view\x1b[0m)
   \x1b[32mdashboard [out.html]\x1b[0m   Generate visual token telemetry & cost dashboard (\x1b[33m--serve --open\x1b[0m)
   \x1b[32mdemo\x1b[0m                   Run full visual benchmark and capability showcase
   \x1b[32mhelp\x1b[0m                   Display this help message
@@ -425,6 +426,109 @@ async function runProbe(cliArgs = []) {
   }
 }
 
+async function runWiki(cliArgs = []) {
+  const cwd = process.cwd();
+  const asJson = cliArgs.includes('--json');
+  const openBrowser = cliArgs.includes('--open') && !cliArgs.includes('--no-open');
+  const serve = cliArgs.includes('--serve');
+  const portArg = cliArgs.find((a) => a.startsWith('--port='));
+  const port = portArg ? parseInt(portArg.slice('--port='.length), 10) : 0;
+  const outEq = cliArgs.find((a) => a.startsWith('--out='));
+  const outIdx = cliArgs.indexOf('--out');
+  const outPath = outEq ? outEq.slice('--out='.length) : (outIdx >= 0 ? cliArgs[outIdx + 1] : null);
+  const direction = cliArgs.includes('--import') ? 'import' : (cliArgs.includes('--export') ? 'export' : 'both');
+
+  const positionals = [];
+  for (let i = 0; i < cliArgs.length; i++) {
+    const a = cliArgs[i];
+    if (a === '--out' && i + 1 < cliArgs.length) { i++; continue; }
+    if (a.startsWith('--')) continue;
+    positionals.push(a);
+  }
+  const sub = (positionals[0] || 'map').toLowerCase();
+  const target = positionals.slice(1).join(' ').trim();
+
+  const { getDb } = await import(pathToFileURL(path.join(ROOT_DIR, 'plugins', 'z-brain', 'scripts', 'lib', 'db.mjs')).href);
+  const { resolveWorkspace } = await import(pathToFileURL(path.join(ROOT_DIR, 'plugins', 'z-brain', 'scripts', 'lib', 'workspace.mjs')).href);
+  const wikiMod = await import(pathToFileURL(path.join(ROOT_DIR, 'plugins', 'z-brain', 'scripts', 'lib', 'wiki.mjs')).href);
+  const viewerMod = await import(pathToFileURL(path.join(ROOT_DIR, 'plugins', 'z-brain', 'scripts', 'lib', 'wiki-viewer.mjs')).href);
+
+  const db = getDb();
+  const workspace = resolveWorkspace(cwd);
+
+  if (sub === 'init') {
+    const res = await wikiMod.initWiki(db, workspace, { outDir: outPath || '.z-wiki' });
+    if (asJson) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(`\x1b[36m[WIKI INIT]\x1b[0m ${res.project}: ${res.totalPages} pages (${res.created} created, ${res.updated} updated, ${res.preserved} preserved, ${res.staleCount} stale) in ${res.durationMs}ms`);
+      if (res.markdownDir) console.log(`  Markdown synced: ${res.markdownDir}`);
+    }
+    return;
+  }
+
+  if (sub === 'page') {
+    if (!target) {
+      console.error('\x1b[31mError:\x1b[0m Module slug is required. Example: z-plugin wiki page plugins/z-token');
+      process.exit(1);
+    }
+    console.log(wikiMod.getWikiPageView(db, workspace, target));
+    return;
+  }
+
+  if (sub === 'search') {
+    const hits = wikiMod.searchWikiPages(db, { query: target, workspace, limit: 8 });
+    if (asJson) console.log(JSON.stringify(hits, null, 2));
+    else if (hits.length === 0) console.log(`[WIKI] No pages matching "${target}".`);
+    else for (const h of hits) console.log(`- ${h.slug} [${h.stale ? 'STALE' : 'FRESH'}] — ${h.summary_l0}`);
+    return;
+  }
+
+  if (sub === 'stale') {
+    const res = await wikiMod.checkWikiStale(db, workspace);
+    if (asJson) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(`\x1b[36m[WIKI STALE]\x1b[0m ${res.staleCount} stale / ${res.totalPages} pages (${res.newModules.length} new modules)`);
+      for (const p of res.stalePages) console.log(`  - ${p.slug}: ${p.stale_reason}`);
+    }
+    return;
+  }
+
+  if (sub === 'sync') {
+    const res = wikiMod.syncWikiMarkdown(db, workspace, { direction, outDir: outPath || '.z-wiki' });
+    if (asJson) console.log(JSON.stringify(res, null, 2));
+    else console.log(`\x1b[36m[WIKI SYNC]\x1b[0m ${res.direction}: imported ${res.imported}, exported ${res.exported} -> ${res.outDir}`);
+    return;
+  }
+
+  if (sub === 'view') {
+    if (serve) {
+      const srv = await viewerMod.startWikiViewerServer(db, workspace, { port });
+      console.log(`\x1b[36m[WIKI VIEWER]\x1b[0m Live Repo Wiki running at: \x1b[1m\x1b[32m${srv.url}\x1b[0m`);
+      console.log(`  Zero permanent daemon — press Ctrl+C to stop.`);
+      if (openBrowser) await openTargetInBrowser(srv.url);
+      await new Promise((resolve) => {
+        process.on('SIGINT', async () => {
+          await srv.close();
+          resolve();
+        });
+      });
+      return;
+    }
+    const res = await viewerMod.writeWikiViewer(db, workspace, { outPath, open: openBrowser, autoInit: true });
+    if (asJson) console.log(JSON.stringify({ outPath: res.outPath, project: res.project, modules: res.moduleCount, edges: res.edgeCount }, null, 2));
+    else {
+      console.log(`\x1b[36m[WIKI VIEWER]\x1b[0m Generated interactive diagram (${res.moduleCount} modules, ${res.edgeCount} edges): ${res.outPath}`);
+      console.log(`  Tip: Run \x1b[33mz-plugin wiki view --serve --open\x1b[0m for live browser refresh.`);
+    }
+    return;
+  }
+
+  // Default: map
+  const text = wikiMod.getWikiL0Map(db, workspace);
+  if (asJson) console.log(JSON.stringify({ map: text, stats: wikiMod.getWikiStats(db, workspace) }, null, 2));
+  else console.log(text);
+}
+
 async function main() {
   switch (command) {
     case 'init':
@@ -459,6 +563,9 @@ async function main() {
       break;
     case 'canvas':
       await runCanvas(args[1]);
+      break;
+    case 'wiki':
+      await runWiki(args.slice(1));
       break;
     case 'dashboard':
       await runDashboard(args.slice(1));

@@ -17,6 +17,7 @@ import {
   getBlastRadius,
   traceDataFlow,
 } from "./lib/scan.mjs";
+import { buildRepoMap, formatRepoMapL0 } from "./lib/repo-map.mjs";
 import { runBuild } from "./lib/build.mjs";
 import { dietReport, smartDiff } from "./lib/diet.mjs";
 import { generateDashboardSnapshot } from "./lib/dashboard.mjs";
@@ -390,6 +391,21 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: "repo_map",
+    description:
+      "Generate a deterministic repository topology map: modules, entrypoints, key exports, cross-module dependencies, content fingerprints, and Mermaid diagram without burning LLM tokens.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Workspace directory (default: current workspace)" },
+        maxModules: { type: "number", description: "Maximum modules to return (default: 40)" },
+        includeMermaid: { type: "boolean", description: "Include Mermaid flowchart block in L0 output (default: false)" },
+        format: { type: "string", enum: ["l0", "json", "mermaid"], description: "Output format: l0 (default compact brief), mermaid, or json" },
+        budgetChars: { type: "number", description: "Max characters for l0 output (default: 2800)" },
+      },
+    },
+  },
 ];
 
 function send(obj) {
@@ -502,6 +518,25 @@ async function callTool(name, args) {
         };
       }
       return dietReport(process.env.ZCODE_WORKSPACE_ROOT || process.cwd());
+    case "repo_map": {
+      const targetDir = a.path || process.env.Z_PLUGIN_WORKSPACE || process.cwd();
+      const map = buildRepoMap(targetDir, {
+        maxModules: a.maxModules,
+        respectGitignore: searchOpts.respectGitignore,
+      });
+      const fmt = a.format || "l0";
+      if (fmt === "json") {
+        return { text: JSON.stringify(map, null, 2), structuredContent: map };
+      }
+      if (fmt === "mermaid") {
+        return { text: map.mermaid, structuredContent: { mermaid: map.mermaid, stats: map.stats } };
+      }
+      const text = formatRepoMapL0(map, {
+        includeMermaid: Boolean(a.includeMermaid),
+        budgetChars: a.budgetChars,
+      });
+      return { text, structuredContent: { stats: map.stats, moduleCount: map.modules.length } };
+    }
     default:
       throw new Error(`unknown tool: ${name}`);
   }

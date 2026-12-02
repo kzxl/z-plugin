@@ -67,6 +67,7 @@ export async function orchestrateTask(prompt, options = {}) {
   const execution = {
     rules: [],
     brainGotchas: [],
+    wikiHint: null,
     preflight: null,
     blastRadius: null,
     uiSpec: null,
@@ -116,6 +117,27 @@ export async function orchestrateTask(prompt, options = {}) {
           cwd,
           budget: Math.min(400, Math.max(120, Math.floor(budgets.memory / 3)))
         });
+      }
+    }
+    const dbMod = await loadPluginModule('z-brain', path.join('scripts', 'lib', 'db.mjs'));
+    const wsMod = await loadPluginModule('z-brain', path.join('scripts', 'lib', 'workspace.mjs'));
+    if (dbMod?.getDb && dbMod?.getWikiStats && wsMod?.resolveWorkspace) {
+      const db = dbMod.getDb();
+      const ws = wsMod.resolveWorkspace(cwd);
+      const wStats = dbMod.getWikiStats(db, ws);
+      if (wStats && wStats.total > 0) {
+        let matchedSlug = null;
+        if (targetFile && dbMod.listWikiPages) {
+          const normTarget = targetFile.replace(/\\/g, '/').replace(/^\.\//, '');
+          const pages = dbMod.listWikiPages(db, { workspace: ws, kind: 'module' });
+          const hit = pages.find((p) => (p.source_files || []).some((f) => f === normTarget || normTarget.endsWith(`/${f}`)));
+          if (hit) matchedSlug = { slug: hit.slug, stale: hit.stale, summary: hit.summary_l0 };
+        }
+        execution.wikiHint = {
+          modules: wStats.modules,
+          stale: wStats.stale,
+          matched: matchedSlug,
+        };
       }
     }
   } catch {}
@@ -203,6 +225,15 @@ export async function orchestrateTask(prompt, options = {}) {
     briefLines.push('', '## Past Gotchas (z-brain)');
     for (const g of execution.brainGotchas) {
       briefLines.push(`- **[#${g.id}]** ${g.question} -> ${String(g.fix || '').slice(0, 140)}`);
+    }
+  }
+
+  if (execution.wikiHint) {
+    const wh = execution.wikiHint;
+    briefLines.push('', '## Repo Wiki (z-brain)');
+    briefLines.push(`- Indexed: ${wh.modules} modules (${wh.stale} stale) — call \`zbrain_wiki(action:"map")\``);
+    if (wh.matched) {
+      briefLines.push(`- Target module \`${wh.matched.slug}\`${wh.matched.stale ? ' [STALE]' : ''}: ${String(wh.matched.summary || '').slice(0, 120)}`);
     }
   }
 

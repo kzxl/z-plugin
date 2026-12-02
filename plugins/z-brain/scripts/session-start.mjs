@@ -5,7 +5,7 @@
  * when a session begins, referencing recent decisions and key gotchas for the current project.
  */
 
-import { getDb, getRecentObservations, getRecentAtoms, getRecentFileEvents } from './lib/db.mjs';
+import { getDb, getRecentObservations, getRecentAtoms, getRecentFileEvents, getWikiStats } from './lib/db.mjs';
 import { detectCurrentProject } from './lib/search.mjs';
 import { reconcile } from './lib/edit-observer.mjs';
 import { isNonProjectSystemDir, resolveWorkspace } from './lib/workspace.mjs';
@@ -72,8 +72,12 @@ async function main() {
   const recentObs = getRecentObservations(db, { project, limit: 2 });
   const recentAtoms = getRecentAtoms(db, { project, limit: 2 });
   const recentChanges = getRecentFileEvents(db, { workspace, limit: 3 });
+  let wikiStats = { total: 0, modules: 0, stale: 0 };
+  try {
+    wikiStats = getWikiStats(db, workspace);
+  } catch {}
 
-  if (recentObs.length === 0 && recentAtoms.length === 0 && recentChanges.length === 0) {
+  if (recentObs.length === 0 && recentAtoms.length === 0 && recentChanges.length === 0 && wikiStats.total === 0) {
     finish(isAntigravity, null);
   }
 
@@ -93,6 +97,10 @@ async function main() {
 
   if (recentChanges.length > 0) {
     parts.push(`Recent edits: ${recentChanges.map(e => `${e.path} (${e.op})`).join(', ')}`);
+  }
+
+  if (wikiStats.total > 0) {
+    parts.push(`Wiki: ${wikiStats.modules} modules${wikiStats.stale > 0 ? ` (${wikiStats.stale} stale)` : ''} — call zbrain_wiki(action:"map")`);
   }
 
   const contextMessage = `[z-brain continuity: project "${project}"] ${parts.join(' | ')}.`;

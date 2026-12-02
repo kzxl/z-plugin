@@ -28,6 +28,7 @@ import {
   pruneFileEvents,
   resolveProjectId,
   transact,
+  markWikiPagesStaleByFiles,
 } from './db.mjs';
 
 import {
@@ -338,7 +339,7 @@ export function recordEdit(db, normalized, { source = 'hook', now = new Date() }
   };
 
   try {
-    return transact(db, () => {
+    const result = transact(db, () => {
       const sinceIso = new Date(now.getTime() - COALESCE_WINDOW_MS).toISOString();
       let eventId;
       if (op !== 'delete') {
@@ -375,6 +376,10 @@ export function recordEdit(db, normalized, { source = 'hook', now = new Date() }
       }
       return { path: rel, op, eventId, coalesced: Boolean(event.coalesced), redacted: built.redacted };
     });
+    try {
+      markWikiPagesStaleByFiles(db, root, [rel], op === 'delete' ? 'file_deleted' : 'file_modified');
+    } catch {}
+    return result;
   } catch (err) {
     // SQLite locked by another process: keep the event, flush on the next MCP call.
     appendSpool(event);
@@ -631,6 +636,12 @@ export function reconcile(db, {
   applyEvents(db, scan.events, { emit, project, root, sessionId, nowIso });
   applyIndexWrites(db, scan.indexWrites);
   applyIndexDeletes(db, root, scan.indexDeletes);
+  if (baselineDone && scan.events.length > 0) {
+    try {
+      const changedPaths = scan.events.map((e) => e.path).filter(Boolean);
+      markWikiPagesStaleByFiles(db, root, changedPaths, 'file_modified');
+    } catch {}
+  }
 
   if (!baselineDone) {
     if (!scan.timedOut && !scan.truncated) {
@@ -696,6 +707,7 @@ function recordWatchedPath(db, { root, rel, sessionId }) {
       });
       deleteFileIndexEntry(db, root, rel);
     });
+    try { markWikiPagesStaleByFiles(db, root, [rel], 'file_deleted'); } catch {}
     return;
   }
   if (st.size > MAX_INDEX_BYTES) return;
@@ -727,6 +739,7 @@ function recordWatchedPath(db, { root, rel, sessionId }) {
       status: 'clean', last_event_id: eventId,
     });
   });
+  try { markWikiPagesStaleByFiles(db, root, [rel], 'file_modified'); } catch {}
 }
 
 export function startWatcher(db, { cwd = process.cwd(), debounceMs = 500, sessionId = 'watch' } = {}) {

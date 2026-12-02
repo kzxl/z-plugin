@@ -28,6 +28,11 @@
         "id": "capability:code-outline",
         "version": "1.1.0",
         "description": "Multi-language symbol outline and declaration extraction."
+      },
+      {
+        "id": "capability:repo-map",
+        "version": "1.0.0",
+        "description": "Deterministic repository module topology, dependency graph, and Mermaid generation."
       }
     ]
   },
@@ -47,7 +52,8 @@
         "symbol_cache",
         "trace_path",
         "blast_radius",
-        "trace_data_flow"
+        "trace_data_flow",
+        "repo_map"
       ]
     }
   }

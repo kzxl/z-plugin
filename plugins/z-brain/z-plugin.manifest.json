@@ -38,6 +38,11 @@
         "id": "capability:preflight",
         "version": "1.0.0",
         "description": "Hard-capped pre-edit brief combining churn, call-graph blast radius, co-edits, gotchas, and z-mind invariants."
+      },
+      {
+        "id": "capability:repo-wiki",
+        "version": "1.0.0",
+        "description": "Persistent repository architecture wiki with FTS5 search, staleness tracking, Markdown sync, and interactive diagram viewer."
       }
     ]
   },
@@ -69,7 +74,8 @@
         "zbrain_observe",
         "zbrain_harvest_git",
         "zbrain_status",
-        "zbrain_compact"
+        "zbrain_compact",
+        "zbrain_wiki"
       ]
     }
   }

@@ -14,7 +14,7 @@ const LEGACY_DB_FILENAMES = ['brain.sqlite', 'zbrain.sqlite'];
 
 // Bump when a migration step is added. Databases newer than this code are rejected
 // instead of being silently mutated by an older host.
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 let _dbInstance = null;
 
@@ -316,6 +316,57 @@ export function initSchema(db) {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_edges_source_target ON entity_edges(source_node_id, target_node_id);
+
+    -- Repo Wiki Pages (Structural + Semantic Project Knowledge with FTS5)
+    CREATE TABLE IF NOT EXISTS wiki_pages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT NOT NULL DEFAULT 'global',
+      workspace TEXT NOT NULL DEFAULT '',
+      slug TEXT NOT NULL,
+      title TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'module',
+      summary_l0 TEXT NOT NULL DEFAULT '',
+      content_l1 TEXT NOT NULL DEFAULT '',
+      mermaid TEXT DEFAULT '',
+      source_files TEXT NOT NULL DEFAULT '[]',
+      citations TEXT NOT NULL DEFAULT '[]',
+      dependencies TEXT NOT NULL DEFAULT '[]',
+      fingerprint TEXT NOT NULL DEFAULT '',
+      stale INTEGER NOT NULL DEFAULT 0,
+      stale_reason TEXT DEFAULT NULL,
+      updated_by TEXT NOT NULL DEFAULT 'skeleton',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(workspace, slug)
+    );
+    CREATE INDEX IF NOT EXISTS idx_wiki_project ON wiki_pages(project_id, kind);
+    CREATE INDEX IF NOT EXISTS idx_wiki_workspace_stale ON wiki_pages(workspace, stale);
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS wiki_fts USING fts5(
+      slug,
+      title,
+      summary_l0,
+      content_l1,
+      content='wiki_pages',
+      content_rowid='id'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_wiki_ai AFTER INSERT ON wiki_pages BEGIN
+      INSERT INTO wiki_fts(rowid, slug, title, summary_l0, content_l1)
+      VALUES (new.id, new.slug, new.title, new.summary_l0, new.content_l1);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_wiki_ad AFTER DELETE ON wiki_pages BEGIN
+      INSERT INTO wiki_fts(wiki_fts, rowid, slug, title, summary_l0, content_l1)
+      VALUES ('delete', old.id, old.slug, old.title, old.summary_l0, old.content_l1);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_wiki_au AFTER UPDATE ON wiki_pages BEGIN
+      INSERT INTO wiki_fts(wiki_fts, rowid, slug, title, summary_l0, content_l1)
+      VALUES ('delete', old.id, old.slug, old.title, old.summary_l0, old.content_l1);
+      INSERT INTO wiki_fts(rowid, slug, title, summary_l0, content_l1)
+      VALUES (new.id, new.slug, new.title, new.summary_l0, new.content_l1);
+    END;
   `);
 
   // Non-destructive migration: Ensure files_touched and temporal validity columns exist on knowledge_atoms
@@ -1005,4 +1056,206 @@ export function pruneFileEvents(db, { patchDays = 30, eventDays = 365, maxRows =
     : 0;
 
   return { patchesCleared, eventsDeleted, rowsCapped };
+}
+
+// ---------------------------------------------------------------- Repo Wiki store
+
+function parseJsonSafe(raw, fallback) {
+  if (Array.isArray(raw) || (raw && typeof raw === 'object')) return raw;
+  try {
+    const parsed = JSON.parse(raw || '');
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function hydrateWikiRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    stale: Boolean(row.stale),
+    source_files: parseJsonSafe(row.source_files, []),
+    citations: parseJsonSafe(row.citations, []),
+    dependencies: parseJsonSafe(row.dependencies, []),
+  };
+}
+
+export function upsertWikiPage(db, page) {
+  const now = new Date().toISOString();
+  const sourceJson = Array.isArray(page.source_files) ? JSON.stringify(page.source_files) : (page.source_files || '[]');
+  const citationsJson = Array.isArray(page.citations) ? JSON.stringify(page.citations) : (page.citations || '[]');
+  const depsJson = Array.isArray(page.dependencies) ? JSON.stringify(page.dependencies) : (page.dependencies || '[]');
+
+  db.prepare(`
+    INSERT INTO wiki_pages (
+      project_id, workspace, slug, title, kind, summary_l0, content_l1,
+      mermaid, source_files, citations, dependencies, fingerprint,
+      stale, stale_reason, updated_by, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(workspace, slug) DO UPDATE SET
+      project_id = excluded.project_id,
+      title = excluded.title,
+      kind = excluded.kind,
+      summary_l0 = excluded.summary_l0,
+      content_l1 = excluded.content_l1,
+      mermaid = excluded.mermaid,
+      source_files = excluded.source_files,
+      citations = excluded.citations,
+      dependencies = excluded.dependencies,
+      fingerprint = excluded.fingerprint,
+      stale = excluded.stale,
+      stale_reason = excluded.stale_reason,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at
+  `).run(
+    page.project_id || 'global',
+    page.workspace || '',
+    page.slug,
+    page.title || page.slug,
+    page.kind || 'module',
+    page.summary_l0 || '',
+    page.content_l1 || '',
+    page.mermaid || '',
+    sourceJson,
+    citationsJson,
+    depsJson,
+    page.fingerprint || '',
+    page.stale ? 1 : 0,
+    page.stale ? (page.stale_reason || 'stale') : null,
+    page.updated_by || 'skeleton',
+    page.created_at || now,
+    page.updated_at || now
+  );
+  return getWikiPage(db, page.workspace || '', page.slug);
+}
+
+export function getWikiPage(db, workspace, slug) {
+  const row = db.prepare('SELECT * FROM wiki_pages WHERE workspace = ? AND slug = ?').get(workspace || '', slug);
+  return hydrateWikiRow(row);
+}
+
+export function listWikiPages(db, { workspace = null, project = null, kind = null, staleOnly = false } = {}) {
+  let sql = 'SELECT * FROM wiki_pages WHERE 1=1';
+  const params = [];
+  if (workspace) {
+    sql += ' AND workspace = ?';
+    params.push(workspace);
+  } else if (project && project !== 'global') {
+    sql += ' AND project_id = ?';
+    params.push(project.toLowerCase());
+  }
+  if (kind) {
+    sql += ' AND kind = ?';
+    params.push(kind);
+  }
+  if (staleOnly) {
+    sql += ' AND stale = 1';
+  }
+  sql += " ORDER BY CASE WHEN kind = 'overview' THEN 0 ELSE 1 END, slug ASC";
+  return db.prepare(sql).all(...params).map(hydrateWikiRow);
+}
+
+function buildSafeFtsQuery(query) {
+  const tokens = String(query || '')
+    .replace(/['"`*(){}[\]^~:+-]/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+  if (tokens.length === 0) return '';
+  return tokens.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
+}
+
+export function searchWikiPages(db, { query, workspace = null, project = null, limit = 5 } = {}) {
+  const safeFts = buildSafeFtsQuery(query);
+  const params = [];
+  let scopeSql = '';
+  if (workspace) {
+    scopeSql = ' AND w.workspace = ?';
+    params.push(workspace);
+  } else if (project && project !== 'global') {
+    scopeSql = ' AND w.project_id = ?';
+    params.push(project.toLowerCase());
+  }
+
+  if (safeFts) {
+    try {
+      const rows = db.prepare(`
+        SELECT w.*, bm25(wiki_fts) AS rank
+        FROM wiki_fts f
+        JOIN wiki_pages w ON f.rowid = w.id
+        WHERE wiki_fts MATCH ?${scopeSql}
+        ORDER BY rank ASC
+        LIMIT ?
+      `).all(safeFts, ...params, limit);
+      if (rows.length > 0) return rows.map(hydrateWikiRow);
+    } catch {}
+  }
+
+  const needle = `%${String(query || '').trim()}%`;
+  if (!needle || needle === '%%') return [];
+  const rows = db.prepare(`
+    SELECT * FROM wiki_pages w
+    WHERE (w.slug LIKE ? OR w.title LIKE ? OR w.summary_l0 LIKE ? OR w.content_l1 LIKE ?)${scopeSql}
+    ORDER BY updated_at DESC
+    LIMIT ?
+  `).all(needle, needle, needle, needle, ...params, limit);
+  return rows.map(hydrateWikiRow);
+}
+
+export function markWikiPagesStaleByFiles(db, workspace, relPaths = [], reason = 'file_modified') {
+  if (!workspace || !Array.isArray(relPaths) || relPaths.length === 0) return 0;
+  const countRow = db.prepare('SELECT count(*) AS c FROM wiki_pages WHERE workspace = ?').get(workspace);
+  if (!countRow || countRow.c === 0) return 0;
+
+  const changed = new Set(relPaths.map((p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean));
+  if (changed.size === 0) return 0;
+
+  const pages = db.prepare('SELECT id, slug, source_files, stale FROM wiki_pages WHERE workspace = ?').all(workspace);
+  const now = new Date().toISOString();
+  const stmt = db.prepare('UPDATE wiki_pages SET stale = 1, stale_reason = ?, updated_at = ? WHERE id = ?');
+  let marked = 0;
+
+  for (const page of pages) {
+    if (page.slug === 'overview') continue;
+    const files = parseJsonSafe(page.source_files, []);
+    const hit = files.find((f) => changed.has(String(f).replace(/\\/g, '/')));
+    if (hit) {
+      stmt.run(`${reason}: ${hit}`, now, page.id);
+      marked++;
+    }
+  }
+  return marked;
+}
+
+export function deleteWikiPage(db, workspace, slug) {
+  return db.prepare('DELETE FROM wiki_pages WHERE workspace = ? AND slug = ?').run(workspace || '', slug).changes > 0;
+}
+
+export function getWikiStats(db, workspace) {
+  if (!workspace) {
+    return { total: 0, stale: 0, fresh: 0, modules: 0, workflows: 0, hasOverview: false, lastUpdatedAt: null };
+  }
+  const rows = db.prepare('SELECT slug, kind, stale, updated_at FROM wiki_pages WHERE workspace = ?').all(workspace);
+  let stale = 0;
+  let modules = 0;
+  let workflows = 0;
+  let hasOverview = false;
+  let lastUpdatedAt = null;
+  for (const r of rows) {
+    if (r.stale) stale++;
+    if (r.kind === 'overview' || r.slug === 'overview') hasOverview = true;
+    else if (r.kind === 'workflow') workflows++;
+    else modules++;
+    if (!lastUpdatedAt || r.updated_at > lastUpdatedAt) lastUpdatedAt = r.updated_at;
+  }
+  return {
+    total: rows.length,
+    stale,
+    fresh: rows.length - stale,
+    modules,
+    workflows,
+    hasOverview,
+    lastUpdatedAt,
+  };
 }

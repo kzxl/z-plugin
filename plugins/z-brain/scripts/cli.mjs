@@ -39,6 +39,7 @@ Usage:
   z-brain file <path> [--limit=5]
   z-brain preflight <path> [--budget=300] [--symbol=Name]
   z-brain query "<search keywords>"
+  z-brain wiki [init|map|page <slug>|search <q>|stale|sync|view] [--open] [--serve] [--out=path]
   z-brain compact [--project=name] [--min-cluster=3] [--dry-run] [--supersede=oldId:newId] [--reason="..."]
   z-brain status
   z-brain db [info|backup|restore|import] [path]
@@ -180,6 +181,51 @@ switch (command) {
     const query = args.find(a => !a.startsWith('--')) || '';
     const results = searchKnowledge({ query, limit: 5 });
     console.log(formatL0Progressive(results, query));
+    break;
+  }
+
+  case 'wiki': {
+    const wikiMod = await import('./lib/wiki.mjs');
+    const viewerMod = await import('./lib/wiki-viewer.mjs');
+    const workspace = resolveWorkspace(process.env.Z_PLUGIN_WORKSPACE || process.cwd());
+    const positionals = args.filter(a => !a.startsWith('--'));
+    const sub = (positionals[0] || 'map').toLowerCase();
+    const target = positionals.slice(1).join(' ').trim();
+    const outPath = getArgValue('--out=');
+    const open = args.includes('--open');
+    const serve = args.includes('--serve');
+    const port = parseInt(getArgValue('--port=') || '0', 10);
+    const direction = args.includes('--import') ? 'import' : (args.includes('--export') ? 'export' : 'both');
+
+    if (sub === 'init') {
+      const res = await wikiMod.initWiki(db, workspace, { outDir: outPath || '.z-wiki' });
+      console.log(`✅ [Z-BRAIN WIKI] ${res.project}: ${res.totalPages} pages (${res.created} created, ${res.updated} updated, ${res.preserved} preserved) in ${res.durationMs}ms`);
+    } else if (sub === 'page') {
+      if (!target) { console.error('Error: slug required'); process.exit(1); }
+      console.log(wikiMod.getWikiPageView(db, workspace, target));
+    } else if (sub === 'search') {
+      const hits = wikiMod.searchWikiPages(db, { query: target, workspace, limit: 8 });
+      console.log(hits.length ? hits.map(h => `- ${h.slug} [${h.stale ? 'STALE' : 'FRESH'}] — ${h.summary_l0}`).join('\n') : `No wiki matches for "${target}".`);
+    } else if (sub === 'stale') {
+      const res = await wikiMod.checkWikiStale(db, workspace);
+      console.log(`Stale: ${res.staleCount}/${res.totalPages} (${res.newModules.length} new modules)`);
+      for (const p of res.stalePages) console.log(`  - ${p.slug}: ${p.stale_reason}`);
+    } else if (sub === 'sync') {
+      const res = wikiMod.syncWikiMarkdown(db, workspace, { direction, outDir: outPath || '.z-wiki' });
+      console.log(`✅ [Z-BRAIN WIKI SYNC] ${res.direction}: imported ${res.imported}, exported ${res.exported} -> ${res.outDir}`);
+    } else if (sub === 'view') {
+      if (serve) {
+        const srv = await viewerMod.startWikiViewerServer(db, workspace, { port });
+        console.log(`🌐 Wiki viewer serving at ${srv.url}`);
+        if (open) await viewerMod.openInBrowser(srv.url);
+        await new Promise((resolve) => process.on('SIGINT', async () => { await srv.close(); resolve(); }));
+      } else {
+        const res = await viewerMod.writeWikiViewer(db, workspace, { outPath, open, autoInit: true });
+        console.log(`✅ [Z-BRAIN WIKI VIEWER] ${res.moduleCount} modules, ${res.edgeCount} edges -> ${res.outPath}`);
+      }
+    } else {
+      console.log(wikiMod.getWikiL0Map(db, workspace));
+    }
     break;
   }
 
