@@ -14,7 +14,7 @@ const runtime = {
   'z-mind': ['rules', 'bootstrap', 'doctor', 'plan-generator', 'arch-doctor'],
   'z-gate': ['helper-discovery', 'nev-auditor', 'code-reviewer', 'diff-parser', 'review-formatter', 'git-hook'],
   'z-craft': ['anti-slop-linter', 'spec-generator', 'generative-canvas', 'time-machine', 'scaffolder'],
-  'z-probe': ['store', 'epistemic', 'surface-scanner', 'test-compiler', 'probe-engine'],
+  'z-probe': ['store', 'epistemic', 'framework-detector', 'surface-scanner', 'test-compiler', 'probe-engine'],
 };
 const skills = {
   'z-token': ['Đọc và tìm kiếm mã nguồn gọn qua MCP khi cần outline, symbol, call graph hoặc tìm kiếm giới hạn.', 'Dùng outline, search, read_symbol trước khi đọc toàn bộ file. Dùng blast_radius và trace_data_flow khi cần đánh giá ảnh hưởng. Truyền đường dẫn workspace tuyệt đối khi schema cho phép. Chỉ chạy build/run theo yêu cầu hoặc phạm vi kiểm thử đã được cho phép. Không tuyên bố đã bật oversized-read guard: gói Qoder không đăng ký hooks. Các chế độ on/lite/ultra/off chỉ là sở thích hội thoại; không thay đổi cấu hình runtime. Dashboard là HTML được tạo, không phải UI Qoder đã xác minh; chỉ mở trình duyệt khi người dùng yêu cầu.'],

@@ -1,21 +1,55 @@
 #!/usr/bin/env bash
 # Universal Installer & Linker for z-plugin Monorepo (Linux / macOS)
-# Feature-aligned with install.ps1 for Antigravity 2.0 & ZCode environments
+# Defaults to Antigravity core plugins; pass --target zcode|all and --with-extensions to opt in.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGINS_DIR="$REPO_ROOT/plugins"
 EXTENSIONS_DIR="$REPO_ROOT/extensions"
 
-PLUGIN_TARGET="${1:-all}"
-MODE="${2:-install}" # install | uninstall | dev
+PLUGIN_TARGET="all"
+MODE="install" # install | uninstall | dev
+TARGET_IDE="antigravity" # antigravity | zcode | all
+INCLUDE_EXTENSIONS=false
+
+POSITIONAL=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --target)
+      TARGET_IDE="${2:-antigravity}"
+      shift 2
+      ;;
+    --with-extensions)
+      INCLUDE_EXTENSIONS=true
+      shift
+      ;;
+    *)
+      POSITIONAL+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if [ "${#POSITIONAL[@]}" -ge 1 ]; then PLUGIN_TARGET="${POSITIONAL[0]}"; fi
+if [ "${#POSITIONAL[@]}" -ge 2 ]; then MODE="${POSITIONAL[1]}"; fi
 
 echo "=== AEOS z-plugin Monorepo Linker (Unix/macOS) ==="
-echo "Repo root: $REPO_ROOT | Mode: $MODE"
+echo "Repo root: $REPO_ROOT | Mode: $MODE | Target: $TARGET_IDE | Extensions: $INCLUDE_EXTENSIONS"
 
-IDE_NAMES=("Antigravity" "ZCode")
-IDE_CONFIGS=("$HOME/.gemini/config/plugins" "$HOME/.zcode/plugins")
-EXTENSION_TARGETS=("$HOME/.gemini/config/extensions" "$HOME/.zcode/extensions")
+IDE_NAMES=()
+IDE_CONFIGS=()
+EXTENSION_TARGETS=()
+
+if [ "$TARGET_IDE" = "antigravity" ] || [ "$TARGET_IDE" = "all" ]; then
+  IDE_NAMES+=("Antigravity")
+  IDE_CONFIGS+=("$HOME/.gemini/config/plugins")
+  EXTENSION_TARGETS+=("$HOME/.gemini/config/extensions")
+fi
+if [ "$TARGET_IDE" = "zcode" ] || [ "$TARGET_IDE" = "all" ]; then
+  IDE_NAMES+=("ZCode")
+  IDE_CONFIGS+=("$HOME/.zcode/plugins")
+  EXTENSION_TARGETS+=("$HOME/.zcode/extensions")
+fi
 
 sync_dir_preserve_data() {
   local src="$1"
@@ -117,7 +151,7 @@ for p_path in "$PLUGINS_DIR"/*; do
     PROCESSED_PLUGINS+=("$p_name")
 
     echo -e "\n--> Processing Core Plugin: $p_name"
-    for idx in 0 1; do
+    for idx in "${!IDE_NAMES[@]}"; do
       ide_name="${IDE_NAMES[$idx]}"
       ide_dir="${IDE_CONFIGS[$idx]}"
       mkdir -p "$ide_dir"
@@ -152,8 +186,8 @@ for p_path in "$PLUGINS_DIR"/*; do
   fi
 done
 
-# 3. Process Extension DLCs
-if [ -d "$EXTENSIONS_DIR" ]; then
+# 3. Process Extension DLCs (opt-in via --with-extensions)
+if [ "$INCLUDE_EXTENSIONS" = "true" ] && [ -d "$EXTENSIONS_DIR" ]; then
   for ext_path in "$EXTENSIONS_DIR"/dlc-*; do
     if [ -d "$ext_path" ]; then
       ext_name="$(basename "$ext_path")"
@@ -184,73 +218,81 @@ if [ -d "$EXTENSIONS_DIR" ]; then
   done
 fi
 
-# 4. Synchronize Antigravity & ZCode plugin registry, deduplicate global mcp_config.json, and link CLI
+# 4. Synchronize IDE plugin registry (UTF-8 without BOM), deduplicate global mcp_config.json, and link CLI
 if [ "${#PROCESSED_PLUGINS[@]}" -gt 0 ]; then
   ENABLED_FLAG=$([ "$MODE" = "uninstall" ] && echo "false" || echo "true")
   node -e '
     const fs = require("node:fs");
     const path = require("node:path");
     const os = require("node:os");
-    const [enabledRaw, ...plugins] = process.argv.slice(1);
+    const [targetIde, enabledRaw, ...plugins] = process.argv.slice(1);
     const enabled = enabledRaw === "true";
     const home = os.homedir();
 
-    const agyCfg = path.join(home, ".gemini", "config", "config.json");
-    if (fs.existsSync(agyCfg)) {
-      try {
-        const cfg = JSON.parse(fs.readFileSync(agyCfg, "utf8"));
-        cfg.plugins = cfg.plugins || {};
-        for (const p of plugins) {
-          cfg.plugins[p] = { ...(cfg.plugins[p] || {}), enabled };
-        }
-        fs.writeFileSync(agyCfg, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-      } catch {}
-    }
-
-    for (const mcpPath of [
-      path.join(home, ".gemini", "config", "mcp_config.json"),
-      path.join(home, ".gemini", "antigravity", "mcp_config.json")
-    ]) {
-      if (!fs.existsSync(mcpPath)) continue;
-      try {
-        const mcp = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
-        if (mcp.mcpServers) {
-          let changed = false;
+    if (targetIde === "antigravity" || targetIde === "all") {
+      const agyCfg = path.join(home, ".gemini", "config", "config.json");
+      if (fs.existsSync(agyCfg)) {
+        try {
+          const cfg = JSON.parse(fs.readFileSync(agyCfg, "utf8").replace(/^\uFEFF/, ""));
+          cfg.plugins = cfg.plugins || {};
           for (const p of plugins) {
-            if (Object.prototype.hasOwnProperty.call(mcp.mcpServers, p)) {
-              delete mcp.mcpServers[p];
-              changed = true;
-            }
+            cfg.plugins[p] = { ...(cfg.plugins[p] || {}), enabled };
           }
-          if (changed) fs.writeFileSync(mcpPath, JSON.stringify(mcp, null, 2) + "\n", "utf8");
-        }
-      } catch {}
+          fs.writeFileSync(agyCfg, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+        } catch {}
+      }
+
+      for (const mcpPath of [
+        path.join(home, ".gemini", "config", "mcp_config.json"),
+        path.join(home, ".gemini", "antigravity", "mcp_config.json")
+      ]) {
+        if (!fs.existsSync(mcpPath)) continue;
+        try {
+          const mcp = JSON.parse(fs.readFileSync(mcpPath, "utf8").replace(/^\uFEFF/, ""));
+          if (mcp.mcpServers) {
+            let changed = false;
+            for (const p of plugins) {
+              if (Object.prototype.hasOwnProperty.call(mcp.mcpServers, p)) {
+                delete mcp.mcpServers[p];
+                changed = true;
+              }
+            }
+            if (changed) fs.writeFileSync(mcpPath, JSON.stringify(mcp, null, 2) + "\n", "utf8");
+          }
+        } catch {}
+      }
+
+      const cacheRoot = path.join(home, ".gemini", "antigravity", "mcp");
+      for (const stale of ["token-diet", "token-diet_token-diet", "zero-token"]) {
+        const p = path.join(cacheRoot, stale);
+        if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
+      }
     }
 
-    const cacheRoot = path.join(home, ".gemini", "antigravity", "mcp");
-    for (const stale of ["token-diet", "token-diet_token-diet", "zero-token"]) {
-      const p = path.join(cacheRoot, stale);
-      if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
+    if (targetIde === "zcode" || targetIde === "all") {
+      const zcodeCfg = path.join(home, ".zcode", "cli", "config.json");
+      if (fs.existsSync(zcodeCfg)) {
+        try {
+          const zcfg = JSON.parse(fs.readFileSync(zcodeCfg, "utf8").replace(/^\uFEFF/, ""));
+          zcfg.plugins = zcfg.plugins || {};
+          zcfg.plugins.enabledPlugins = zcfg.plugins.enabledPlugins || {};
+          for (const p of plugins) {
+            zcfg.plugins.enabledPlugins[p] = enabled;
+            zcfg.plugins.enabledPlugins[`${p}@z-plugin`] = enabled;
+          }
+          fs.writeFileSync(zcodeCfg, JSON.stringify(zcfg, null, 2) + "\n", "utf8");
+        } catch {}
+      }
     }
-
-    const zcodeCfg = path.join(home, ".zcode", "cli", "config.json");
-    if (fs.existsSync(zcodeCfg)) {
-      try {
-        const zcfg = JSON.parse(fs.readFileSync(zcodeCfg, "utf8"));
-        zcfg.plugins = zcfg.plugins || {};
-        zcfg.plugins.enabledPlugins = zcfg.plugins.enabledPlugins || {};
-        for (const p of plugins) {
-          zcfg.plugins.enabledPlugins[p] = enabled;
-          zcfg.plugins.enabledPlugins[`${p}@z-plugin`] = enabled;
-        }
-        fs.writeFileSync(zcodeCfg, JSON.stringify(zcfg, null, 2) + "\n", "utf8");
-      } catch {}
-    }
-  ' "$ENABLED_FLAG" "${PROCESSED_PLUGINS[@]}"
+  ' "$TARGET_IDE" "$ENABLED_FLAG" "${PROCESSED_PLUGINS[@]}"
 fi
 
 if [ "$MODE" != "uninstall" ]; then
-  (cd "$REPO_ROOT" && npm link --silent >/dev/null 2>&1 || true)
+  if (cd "$REPO_ROOT" && npm link --silent >/dev/null 2>&1); then
+    echo "[CLI] Linked global 'z-plugin' command on PATH"
+  else
+    echo "[WARN] npm link failed; global 'z-plugin' command was not linked." >&2
+  fi
 fi
 
-echo -e "\n[SUCCESS] z-plugin suite is synchronized and active on Unix/macOS!"
+echo -e "\n[SUCCESS] z-plugin suite is synchronized for target '$TARGET_IDE'!"

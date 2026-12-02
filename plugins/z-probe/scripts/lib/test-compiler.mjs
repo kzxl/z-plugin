@@ -152,6 +152,18 @@ function buildSkeleton({ framework, testName, node, trigger, redSignal, targetSi
         '}'
       ].join('\n');
 
+    case 'dotnet-custom':
+      return [
+        `// Custom .NET runner test method${refNote}`,
+        `public static async Task ${testName}_ShouldNotFailUnderFault()`,
+        '{',
+        ...(sigComment ? [`    // ${sigComment}`] : []),
+        `    // FailureTrigger: ${trigger}`,
+        `    // ExpectedRedSignal: ${redSignal}`,
+        `    throw new InvalidOperationException("Implement falsification check for ${escapedTitle}");`,
+        '}'
+      ].join('\n');
+
     case 'vitest':
     case 'jest':
       return [

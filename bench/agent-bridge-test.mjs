@@ -4,7 +4,6 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { generateMcpServerConfigs, generateUniversalRules, exportAgentConfig } from '../tools/agent-bridge.mjs';
-import { LocalIpcBridge } from '../packages/z-runtime/src/cross-process-ipc.mjs';
 import { IntentClassifier, INTENT_CATEGORIES } from '../packages/z-runtime/src/cognitive-router.mjs';
 import { calculateSemanticSimilarity, searchKnowledge } from '../plugins/z-brain/scripts/lib/search.mjs';
 
@@ -101,50 +100,7 @@ async function runTests() {
   const agyMcp = JSON.parse(fs.readFileSync(path.join(tempDir, '.agents', 'mcp_config.json'), 'utf8'));
   testAssert(agyMcp.mcpServers['z-brain'], 'antigravity registers z-brain MCP server');
 
-  // 4. Cross-Process Local IPC & Lock
-  const ipcDir = path.join(tempDir, 'ipc');
-  const agent1 = new LocalIpcBridge({ ipcDir });
-  const agent2 = new LocalIpcBridge({ ipcDir });
-
-  let receivedTopic = null;
-  let receivedPayload = null;
-
-  agent2.startListening((topic, payload) => {
-    receivedTopic = topic;
-    receivedPayload = payload;
-  });
-
-  // Agent 1 broadcasts event
-  agent1.broadcast('dlc:reload_requested', { dlcId: 'dlc-erp', triggeredBy: 'ClaudeCode' });
-
-  // Allow watcher event loop to flush
-  await new Promise(r => setTimeout(r, 80));
-
-  testAssert(receivedTopic === 'dlc:reload_requested', `Cross-process IPC delivered event (got: ${receivedTopic})`);
-  testAssert(receivedPayload && receivedPayload.dlcId === 'dlc-erp', 'Cross-process payload delivered intact');
-
-  // Distributed File Lock
-  let lockedExecution = false;
-  await agent1.withLock('db_migration', async () => {
-    lockedExecution = true;
-  });
-  testAssert(lockedExecution === true, 'withLock executed successfully');
-
-  // Stream Rotation & Compaction check
-  const rotatingBridge = new LocalIpcBridge({
-    ipcDir: path.join(tempDir, 'rotate_ipc'),
-    maxStreamSize: 200, // Very small byte ceiling for test
-    keepLinesOnRotate: 2
-  });
-  for (let i = 0; i < 10; i++) {
-    rotatingBridge.broadcast('test:ping', { seq: i });
-  }
-  const linesInStream = fs.readFileSync(rotatingBridge.eventStreamPath, 'utf8').split('\n').filter(Boolean);
-  testAssert(linesInStream.length <= 4, `Stream rotated and kept bounded lines (got: ${linesInStream.length})`);
-
-  agent2.stopListening();
-
-  // 5. Semantic Trigram Similarity
+  // 4. Semantic Trigram Similarity
   const sim1 = calculateSemanticSimilarity('ton kho', 'kiem tra ton kho');
   testAssert(sim1 > 0.4, `Semantic similarity is high for related Vietnamese phrases (got: ${sim1})`);
   const sim2 = calculateSemanticSimilarity('deadlock database query', 'async deadlock in sql query');

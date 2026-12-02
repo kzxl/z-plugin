@@ -1,15 +1,12 @@
 #!/usr/bin/env node
 /**
- * PreToolUse Git Guard Hook for Z-Gate
- * Intercepts 'git commit' tool calls to audit staged diff against:
- *  - P0 Blocker Invariants (SQL injection, Hardcoded Secrets, Sync-over-async deadlocks)
- *  - Net Engineering Value (Wrapper hell, LOC bloat, R_NEV)
- *  - Conventional Commits & Empirical Proof (R_GIT, R_PROOF)
+ * PreToolUse Git & Credentials Guard for Z-Gate
+ * Fast inline R_SEC / R_GIT checks; lazy-loads nev-auditor & code-reviewer only on `git commit`.
  */
 
 import cp from 'node:child_process';
-import { auditDiff } from './lib/nev-auditor.mjs';
-import { reviewCode } from './lib/code-reviewer.mjs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SAFE_ENV_TEMPLATES = /^\.env\.(example|sample|template|dist)$/i;
 
@@ -52,6 +49,84 @@ export function detectSecretLeakCommand(cmd) {
   return null;
 }
 
+/**
+ * Evaluates R_SEC, R_GIT, and (on git commit) staged diff review without spawning a child process.
+ * @returns {Promise<{ decision: 'deny'|'ask', reason: string } | null>}
+ */
+export async function evaluateGitGuard(ev, tool, input) {
+  if (!['Bash', 'run_command', 'Terminal', 'execute_command'].includes(tool)) {
+    return null;
+  }
+
+  const cmd = String(input?.command || input?.CommandLine || input?.cmd || '');
+  if (!cmd) return null;
+
+  // 0. Zero-Leak Safe Credentials Guard (R_SEC)
+  const leakReason = detectSecretLeakCommand(cmd);
+  if (leakReason) {
+    return { decision: 'deny', reason: leakReason };
+  }
+
+  // 1. Intercept lazy git add -A / git add . (R_GIT)
+  if (/\bgit\s+add\s+(-A|--all|\.)(?:\s+|$)/i.test(cmd)) {
+    return {
+      decision: 'deny',
+      reason: "🛡️ [z-gate] Lazy staging detected ('git add -A' / 'git add .'). Invariant R_GIT mandates Targeted Staging: Stage only files strictly in scope (e.g. 'git add <file1> <file2>'). Never bundle unverified files, local rules, or config into staging."
+    };
+  }
+
+  // 2. Intercept git commit (lazy-load heavy auditors only here)
+  if (!/\bgit\s+commit\b/i.test(cmd)) {
+    return null;
+  }
+
+  const msgMatch = cmd.match(/-m\s+["']([^"']+)["']/);
+  const commitMsg = msgMatch ? msgMatch[1] : '';
+  const cwd = ev.cwd || ev.workspacePaths?.[0] || process.cwd();
+
+  let diff = '';
+  try {
+    diff = cp.execSync('git diff --cached', { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
+  } catch {}
+
+  if (!diff || diff.trim().length === 0) {
+    return null;
+  }
+
+  const [{ auditDiff }, { reviewCode }] = await Promise.all([
+    import('./lib/nev-auditor.mjs'),
+    import('./lib/code-reviewer.mjs')
+  ]);
+
+  const review = await reviewCode({ diff, commitMessage: commitMsg, cwd });
+  const p0Blockers = review.findings.filter(f => f.severity === 'P0');
+
+  if (p0Blockers.length > 0) {
+    return {
+      decision: 'deny',
+      reason: [
+        `🛑 [z-gate CRITICAL BLOCKER] Pre-Commit Review detected ${p0Blockers.length} P0 violation(s):`,
+        ...p0Blockers.map(b => `  • [${b.rule}] ${b.file}:${b.line}: ${b.message} (Action: ${b.suggestion})`),
+        `❌ Action Required: Fix all P0 security leaks / deadlocks before committing (R_NEV, R_DB, R_WPF).`
+      ].join('\n')
+    };
+  }
+
+  const audit = auditDiff({ diff, commitMessage: commitMsg, cwd });
+  if (!audit.passed) {
+    return {
+      decision: 'ask',
+      reason: [
+        `🛡️ [z-gate] Pre-Commit Gate flagged ${audit.warnings.length} NEV violation(s) (Score: ${audit.nevScore}/100):`,
+        ...audit.warnings.map(w => `  • ${w}`),
+        `💡 Resolve these invariants before proceeding with the commit (R_NEV, R_REUSE, R_GIT).`
+      ].join('\n')
+    };
+  }
+
+  return null;
+}
+
 function readStdin() {
   return new Promise((resolve) => {
     let raw = '';
@@ -66,6 +141,18 @@ function emit(isAntigravity, decision, text = '') {
   if (isAntigravity) {
     const out = text ? { decision, reason: text } : { decision };
     process.stdout.write(JSON.stringify(out));
+    return;
+  }
+  if (decision === 'deny' && text) {
+    process.stdout.write(
+      JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: text
+        }
+      })
+    );
     return;
   }
   if (text) {
@@ -91,81 +178,18 @@ async function main() {
 
   const isAntigravity = Boolean(ev.toolCall || ev.hookEventName || ev.workspacePaths);
   const tool = ev.toolCall?.name || ev.tool_name || ev.toolName || '';
-  if (!['Bash', 'run_command'].includes(tool)) {
-    if (isAntigravity) emit(true, 'allow');
-    return;
-  }
-
   const input = ev.toolCall?.args || ev.tool_input || {};
-  const cmd = input.command || input.CommandLine || '';
 
-  // 0. Zero-Leak Safe Credentials Guard (R_SEC)
-  const leakReason = detectSecretLeakCommand(cmd);
-  if (leakReason) {
-    emit(isAntigravity, 'deny', leakReason);
-    return;
-  }
-
-  // 1. Intercept lazy git add -A / git add . (R_GIT)
-  if (/\bgit\s+add\s+(-A|--all|\.)(?:\s+|$)/i.test(cmd)) {
-    emit(
-      isAntigravity,
-      'deny',
-      "🛡️ [z-gate] Lazy staging detected ('git add -A' / 'git add .'). Invariant R_GIT mandates Targeted Staging: Stage only files strictly in scope (e.g. 'git add <file1> <file2>'). Never bundle unverified files, local rules, or config into staging."
-    );
-    return;
-  }
-
-  // 2. Intercept git commit
-  if (!/\bgit\s+commit\b/i.test(cmd)) {
-    if (isAntigravity) emit(true, 'allow');
-    return;
-  }
-
-  // Extract commit message from command line if present (-m "...")
-  const msgMatch = cmd.match(/-m\s+["']([^"']+)["']/);
-  const commitMsg = msgMatch ? msgMatch[1] : '';
-
-  const cwd = ev.cwd || ev.workspacePaths?.[0] || process.cwd();
-  let diff = '';
-  try {
-    diff = cp.execSync('git diff --cached', { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
-  } catch {}
-
-  if (!diff || diff.trim().length === 0) {
-    if (isAntigravity) emit(true, 'allow');
-    return;
-  }
-
-  // Run deep review
-  const review = await reviewCode({ diff, commitMessage: commitMsg, cwd });
-  const p0Blockers = review.findings.filter(f => f.severity === 'P0');
-
-  if (p0Blockers.length > 0) {
-    const blockText = [
-      `🛑 [z-gate CRITICAL BLOCKER] Pre-Commit Review detected ${p0Blockers.length} P0 violation(s):`,
-      ...p0Blockers.map(b => `  • [${b.rule}] ${b.file}:${b.line}: ${b.message} (Action: ${b.suggestion})`),
-      `❌ Action Required: Fix all P0 security leaks / deadlocks before committing (R_NEV, R_DB, R_WPF).`
-    ].join('\n');
-
-    emit(isAntigravity, 'deny', blockText);
-    return;
-  }
-
-  // Check general NEV audit warnings
-  const audit = auditDiff({ diff, commitMessage: commitMsg, cwd });
-  if (!audit.passed) {
-    const warningText = [
-      `🛡️ [z-gate] Pre-Commit Gate flagged ${audit.warnings.length} NEV violation(s) (Score: ${audit.nevScore}/100):`,
-      ...audit.warnings.map(w => `  • ${w}`),
-      `💡 Resolve these invariants before proceeding with the commit (R_NEV, R_REUSE, R_GIT).`
-    ].join('\n');
-
-    emit(isAntigravity, 'ask', warningText);
+  const finding = await evaluateGitGuard(ev, tool, input);
+  if (finding) {
+    emit(isAntigravity, finding.decision, finding.reason);
     return;
   }
 
   if (isAntigravity) emit(true, 'allow');
 }
 
-main().catch(() => process.exit(0));
+const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isEntrypoint) {
+  main().catch(() => process.exit(0));
+}

@@ -11,6 +11,7 @@ export const SUPPORTED_FRAMEWORKS = Object.freeze([
   'xunit',
   'nunit',
   'mstest',
+  'dotnet-custom',
   'vitest',
   'jest',
   'node-test',
@@ -270,6 +271,26 @@ function inspectDirForLanguage(dir, lang) {
   return { framework: null, secondary };
 }
 
+function detectCustomDotnetTestRunner(cwd, projFiles) {
+  for (const item of projFiles) {
+    const base = path.basename(item.f);
+    if (/test|spec/i.test(base) && (/<OutputType>\s*Exe\s*<\/OutputType>/i.test(item.txt) || /<IsTestProject>\s*true/i.test(item.txt))) {
+      return true;
+    }
+  }
+  const csTests = walkFiles(cwd, 30, [], {
+    maxDepth: 6,
+    filter: (fullPath, name) => /\.cs$/i.test(name) && /(^|[\\/])tests?[\\/]|(Test|Tests|Spec)\.cs$/i.test(fullPath)
+  });
+  for (const f of csTests) {
+    const txt = safeReadText(f, 32768);
+    if (txt && !/\[(?:Fact|Theory|Test|TestMethod)\b/.test(txt)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function detectFromWorkspaceManifests(cwd, manifests, langFilter = null) {
   const secondary = [];
   const byName = (re) => manifests.filter((f) => re.test(path.basename(f)));
@@ -286,6 +307,9 @@ function detectFromWorkspaceManifests(cwd, manifests, langFilter = null) {
     for (const item of projFiles) {
       const fw = detectDotnetFrameworkFromXml(item.txt);
       if (fw) return { framework: fw, secondary };
+    }
+    if ((langFilter === 'csharp' || projFiles.length > 0) && detectCustomDotnetTestRunner(cwd, projFiles)) {
+      return { framework: 'dotnet-custom', secondary };
     }
     if (langFilter === 'csharp') return { framework: 'xunit', secondary };
   }

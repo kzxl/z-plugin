@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./scripts/guard.mjs",
+            "command": "node ./scripts/unified-hook.mjs pre",
             "timeout": 5
           }
         ]

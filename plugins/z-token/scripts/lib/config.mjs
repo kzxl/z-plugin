@@ -17,6 +17,7 @@ import path from "node:path";
 export const DEFAULT_CONFIG = {
   guard: {
     enabled: true,
+    mode: "warn",
     read: {
       maxBytes: 131072,
       suggestLines: 200,

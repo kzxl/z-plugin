@@ -67,11 +67,14 @@ function formatTokens(n) {
 export function savingsReport(days = 1) {
   const entries = readLedger(days);
   const denies = entries.filter((e) => e.t === "deny");
+  const warns = entries.filter((e) => e.t === "warn");
   const tools = entries.filter((e) => e.t === "tool");
 
   const blockedBytes = denies.reduce((n, e) => n + (e.bytes || 0), 0);
+  const warnedBytes = warns.reduce((n, e) => n + (e.bytes || 0), 0);
   const byEvent = new Map();
   for (const d of denies) byEvent.set(d.event, (byEvent.get(d.event) || 0) + 1);
+  for (const w of warns) byEvent.set(w.event, (byEvent.get(w.event) || 0) + 1);
 
   const byTool = new Map();
   for (const t of tools) {
@@ -87,12 +90,18 @@ export function savingsReport(days = 1) {
   lines.push(`file: ${ledgerPath()}`);
   lines.push("");
   lines.push(`Blocked calls: ${denies.length}`);
-  if (denies.length) {
-    lines.push(`  bytes kept out of context: ${(blockedBytes / 1024).toFixed(0)} KB (~${formatTokens(blockedBytes)} tokens)`);
+  lines.push(`Warned calls: ${warns.length}`);
+  if (denies.length || warns.length) {
+    if (blockedBytes > 0) {
+      lines.push(`  bytes kept out of context: ${(blockedBytes / 1024).toFixed(0)} KB (~${formatTokens(blockedBytes)} tokens)`);
+    }
+    if (warnedBytes > 0) {
+      lines.push(`  large reads warned: ${(warnedBytes / 1024).toFixed(0)} KB (~${formatTokens(warnedBytes)} tokens)`);
+    }
     for (const [event, count] of [...byEvent.entries()].sort((a, b) => b[1] - a[1])) {
       lines.push(`  ${event}: ${count}`);
     }
-    const recent = denies.slice(-3).map((d) => `  - ${d.reason || d.event}`.slice(0, 180));
+    const recent = [...denies, ...warns].slice(-3).map((d) => `  - ${d.reason || d.event}`.slice(0, 180));
     if (recent.length) {
       lines.push("  recent reasons:");
       lines.push(...recent);
@@ -115,5 +124,5 @@ export function savingsReport(days = 1) {
     "Note: blocked bytes are an upper bound (the model would have received the file). " +
       "These are local estimates, not provider-reported usage."
   );
-  return { text: lines.join("\n"), stats: { denies: denies.length, blockedBytes, toolCalls: tools.length } };
+  return { text: lines.join("\n"), stats: { denies: denies.length, warns: warns.length, blockedBytes, warnedBytes, toolCalls: tools.length } };
 }

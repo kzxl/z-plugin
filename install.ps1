@@ -1,7 +1,10 @@
-# Universal Installer & Linker for z-plugin Monorepo (Antigravity & ZCode)
+# Universal Installer & Linker for z-plugin Monorepo (Antigravity default, optional ZCode & Extensions)
 [CmdletBinding()]
 param(
     [string]$Plugin = "all",
+    [ValidateSet("antigravity", "zcode", "all")]
+    [string]$Target = "antigravity",
+    [switch]$IncludeExtensions,
     [switch]$Uninstall,
     [switch]$CleanLegacy,
     [switch]$Development
@@ -9,6 +12,67 @@ param(
 
 $repoRoot = $PSScriptRoot
 $pluginsDir = Join-Path $repoRoot "plugins"
+$failedSteps = [System.Collections.Generic.List[string]]::new()
+$warnings = [System.Collections.Generic.List[string]]::new()
+
+function Write-Utf8NoBom([string]$FilePath, [string]$Content) {
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText($FilePath, $Content, $utf8NoBom)
+}
+
+function Copy-FilteredTree([string]$Source, [string]$Destination, [string[]]$ExcludeFiles, [string[]]$ExcludeDirs) {
+    if (-not (Test-Path $Destination)) {
+        New-Item -Path $Destination -ItemType Directory -Force -ErrorAction Stop | Out-Null
+    }
+    foreach ($entry in (Get-ChildItem -Path $Source -Force)) {
+        if ($entry.PSIsContainer) {
+            if ($ExcludeDirs -contains $entry.Name) { continue }
+            Copy-FilteredTree -Source $entry.FullName -Destination (Join-Path $Destination $entry.Name) -ExcludeFiles $ExcludeFiles -ExcludeDirs $ExcludeDirs
+        } else {
+            $skip = $false
+            foreach ($pat in $ExcludeFiles) {
+                if ($entry.Name -like $pat) { $skip = $true; break }
+            }
+            if (-not $skip) {
+                Copy-Item -Path $entry.FullName -Destination (Join-Path $Destination $entry.Name) -Force -ErrorAction Stop
+            }
+        }
+    }
+}
+
+function Sync-DirectorySafe([string]$Source, [string]$Destination, [string[]]$ExcludeFiles, [string[]]$ExcludeDirs) {
+    try {
+        if (-not (Test-Path $Destination)) {
+            New-Item -Path $Destination -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        }
+        $rcArgs = @($Source, $Destination, "/MIR")
+        if ($ExcludeFiles -and $ExcludeFiles.Count -gt 0) {
+            $rcArgs += "/XF"
+            $rcArgs += $ExcludeFiles
+        }
+        if ($ExcludeDirs -and $ExcludeDirs.Count -gt 0) {
+            $rcArgs += "/XD"
+            $rcArgs += $ExcludeDirs
+        }
+        $rcArgs += @("/NP", "/NFL", "/NDL", "/NJH", "/NJS")
+        & robocopy @rcArgs | Out-Null
+        $rc = $LASTEXITCODE
+        if ($rc -lt 8) {
+            return $true
+        }
+        Write-Warning "robocopy exited with code $rc syncing '$Source' -> '$Destination'. Falling back to PowerShell copy."
+    } catch {
+        Write-Warning "robocopy invocation failed for '$Source' -> '$Destination': $_. Falling back to PowerShell copy."
+    }
+
+    try {
+        Copy-FilteredTree -Source $Source -Destination $Destination -ExcludeFiles $ExcludeFiles -ExcludeDirs $ExcludeDirs
+        return $true
+    } catch {
+        Write-Warning "Fallback copy failed for '$Source' -> '$Destination': $_"
+        return $false
+    }
+}
 
 function Convert-ZCodeSubagents([string]$TargetPluginDir) {
     if (-not (Test-Path $TargetPluginDir)) { return }
@@ -16,12 +80,11 @@ function Convert-ZCodeSubagents([string]$TargetPluginDir) {
     if ($dirItem.Attributes -match "ReparsePoint") { return }
     $agentsDir = Join-Path $TargetPluginDir "agents"
     if (-not (Test-Path $agentsDir)) { return }
-    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     foreach ($agentFile in (Get-ChildItem -Path $agentsDir -Filter "*.md")) {
         $rawAgent = Get-Content $agentFile.FullName -Raw
         $zcodeAgent = $rawAgent -replace "(?m)^subagent:\s*\S+\r?\n", "" -replace "(?m)^mainAgent:\s*\S+\r?\n", "" -replace "(?m)^tools:\s*\[read_file,\s*run_command,\s*manage_task\]", "tools: [Read, Bash]"
         if ($zcodeAgent -ne $rawAgent) {
-            [System.IO.File]::WriteAllText($agentFile.FullName, $zcodeAgent, $utf8NoBom)
+            Write-Utf8NoBom -FilePath $agentFile.FullName -Content $zcodeAgent
         }
     }
 }
@@ -36,8 +99,7 @@ function Convert-AntigravityMcpConfig([string]$TargetPluginDir, [string]$PluginN
     $rawMcp = Get-Content $mcpConfigPath -Raw
     $updatedMcp = $rawMcp.Replace('${CLAUDE_PLUGIN_ROOT}/scripts/mcp-server.mjs', $resolvedScript).Replace('./scripts/mcp-server.mjs', $resolvedScript)
     if ($updatedMcp -ne $rawMcp) {
-        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-        [System.IO.File]::WriteAllText($mcpConfigPath, $updatedMcp, $utf8NoBom)
+        Write-Utf8NoBom -FilePath $mcpConfigPath -Content $updatedMcp
     }
 }
 
@@ -49,13 +111,18 @@ if ($Plugin -ne "all" -and $availablePlugins -notcontains $Plugin) {
 }
 
 $pluginsToProcess = if ($Plugin -eq "all") { $availablePlugins } else { @($Plugin) }
+$includeAntigravity = ($Target -eq "antigravity" -or $Target -eq "all")
+$includeZCode = ($Target -eq "zcode" -or $Target -eq "all")
 
-$ideRoots = @(
-    @{ Name = "Antigravity"; Path = (Join-Path $env:USERPROFILE ".gemini\config\plugins") },
-    @{ Name = "ZCode";       Path = (Join-Path $env:USERPROFILE ".zcode\plugins") }
-)
+$ideRoots = @()
+if ($includeAntigravity) {
+    $ideRoots += @{ Name = "Antigravity"; Path = (Join-Path $env:USERPROFILE ".gemini\config\plugins") }
+}
+if ($includeZCode) {
+    $ideRoots += @{ Name = "ZCode"; Path = (Join-Path $env:USERPROFILE ".zcode\plugins") }
+}
 
-# 1. Clean legacy junctions if requested or during install
+# 1. Clean legacy junctions during install/clean
 $legacyNames = @("zero-token", "token-diet")
 foreach ($ide in $ideRoots) {
     foreach ($leg in $legacyNames) {
@@ -85,23 +152,25 @@ foreach ($pName in $pluginsToProcess) {
 
         if ($Uninstall) {
             if (Test-Path $targetDir) {
-                Write-Host "[$($ide.Name)] Removing link: $targetDir" -ForegroundColor Yellow
-                $item = Get-Item $targetDir -Force
-                if ($item.Attributes -match "ReparsePoint") {
-                    [System.IO.Directory]::Delete($targetDir)
-                } else {
-                    Remove-Item -Path $targetDir -Recurse -Force
+                Write-Host "[$($ide.Name)] Removing: $targetDir" -ForegroundColor Yellow
+                try {
+                    $item = Get-Item $targetDir -Force
+                    if ($item.Attributes -match "ReparsePoint") {
+                        [System.IO.Directory]::Delete($targetDir)
+                    } else {
+                        Remove-Item -Path $targetDir -Recurse -Force -ErrorAction Stop
+                    }
+                } catch {
+                    $failedSteps.Add("Remove $($ide.Name) plugin '$pName': $_")
                 }
             }
             continue
         }
 
-        # Ensure parent exists
-        if (!(Test-Path $ide.Path)) {
+        if (-not (Test-Path $ide.Path)) {
             New-Item -Path $ide.Path -ItemType Directory -Force | Out-Null
         }
 
-        # Check existing link/folder
         if (Test-Path $targetDir) {
             $item = Get-Item $targetDir -Force
             if ($item.Attributes -match "ReparsePoint") {
@@ -110,8 +179,8 @@ foreach ($pName in $pluginsToProcess) {
             }
         }
 
-        # Development mode: link directly to repo source via symlink or junction
         if ($Development) {
+            $linked = $false
             try {
                 if (Test-Path $targetDir) {
                     $item = Get-Item $targetDir -Force
@@ -120,51 +189,49 @@ foreach ($pName in $pluginsToProcess) {
                     } else {
                         $localData = Join-Path $targetDir "data"
                         $hasData = (Test-Path $localData) -and (Get-ChildItem -Path $localData -Filter "*.sqlite*" -ErrorAction SilentlyContinue)
-                        if (!$hasData) {
+                        if (-not $hasData) {
                             Remove-Item -Path $targetDir -Recurse -Force -ErrorAction Stop
                         }
                     }
                 }
                 New-Item -ItemType SymbolicLink -Path $targetDir -Target $src -Force -ErrorAction Stop | Out-Null
                 Write-Host "[$($ide.Name)] Linked development symlink: $targetDir -> $src" -ForegroundColor Green
-                continue
+                $linked = $true
             } catch {
                 try {
                     New-Item -ItemType Junction -Path $targetDir -Target $src -Force -ErrorAction Stop | Out-Null
                     Write-Host "[$($ide.Name)] Linked development junction: $targetDir -> $src" -ForegroundColor Green
-                    continue
+                    $linked = $true
                 } catch {
                     Write-Warning "Could not link development symlink/junction: $_. Falling back to copy sync."
                 }
             }
+            if ($linked) { continue }
         }
 
-        try {
-            if (!(Test-Path $targetDir)) {
-                New-Item -Path $targetDir -ItemType Directory -Force | Out-Null
-            }
-            # Mirror files into target directory while preserving local SQLite databases and checkpoints
-            robocopy $src $targetDir /MIR /XF *.sqlite* /XD .git node_modules data /NP /NFL /NDL /NJH /NJS | Out-Null
-            Write-Host "[$($ide.Name)] Synchronized directory: $targetDir" -ForegroundColor Green
-        } catch {
-            Write-Warning "Could not copy: $_"
-            Copy-Item -Path $src -Destination $targetDir -Recurse -Force
-            Write-Host "[$($ide.Name)] Copied to: $targetDir" -ForegroundColor Green
+        $synced = Sync-DirectorySafe -Source $src -Destination $targetDir -ExcludeFiles @("*.sqlite*") -ExcludeDirs @(".git", "node_modules", "data")
+        if (-not $synced) {
+            $failedSteps.Add("Sync $($ide.Name) plugin '$pName' -> $targetDir")
+            continue
         }
+        Write-Host "[$($ide.Name)] Synchronized directory: $targetDir" -ForegroundColor Green
 
         if ($ide.Name -eq "Antigravity") { Convert-AntigravityMcpConfig -TargetPluginDir $targetDir -PluginName $pName }
         if ($ide.Name -eq "ZCode") { Convert-ZCodeSubagents -TargetPluginDir $targetDir }
     }
 }
 
-# 2.5 Process extension DLCs
+# 2.5 Process optional extension DLCs (opt-in via -IncludeExtensions)
 $extensionsDir = Join-Path $repoRoot "extensions"
-if (Test-Path $extensionsDir) {
+if ($IncludeExtensions -and (Test-Path $extensionsDir)) {
     $availableExtensions = Get-ChildItem -Path $extensionsDir -Directory | Select-Object -ExpandProperty Name
-    $extensionRoots = @(
-        @{ Name = "Antigravity"; Path = (Join-Path $env:USERPROFILE ".gemini\config\extensions") },
-        @{ Name = "ZCode";       Path = (Join-Path $env:USERPROFILE ".zcode\extensions") }
-    )
+    $extensionRoots = @()
+    if ($includeAntigravity) {
+        $extensionRoots += @{ Name = "Antigravity"; Path = (Join-Path $env:USERPROFILE ".gemini\config\extensions") }
+    }
+    if ($includeZCode) {
+        $extensionRoots += @{ Name = "ZCode"; Path = (Join-Path $env:USERPROFILE ".zcode\extensions") }
+    }
 
     foreach ($extName in $availableExtensions) {
         $extSrc = Join-Path $extensionsDir $extName
@@ -175,142 +242,177 @@ if (Test-Path $extensionsDir) {
 
             if ($Uninstall) {
                 if (Test-Path $extTarget) {
-                    Write-Host "[$($ide.Name)] Removing extension link: $extTarget" -ForegroundColor Yellow
-                    $item = Get-Item $extTarget -Force
-                    if ($item.Attributes -match "ReparsePoint") {
-                        [System.IO.Directory]::Delete($extTarget)
-                    } else {
-                        Remove-Item -Path $extTarget -Recurse -Force
+                    Write-Host "[$($ide.Name)] Removing extension: $extTarget" -ForegroundColor Yellow
+                    try {
+                        $item = Get-Item $extTarget -Force
+                        if ($item.Attributes -match "ReparsePoint") {
+                            [System.IO.Directory]::Delete($extTarget)
+                        } else {
+                            Remove-Item -Path $extTarget -Recurse -Force -ErrorAction Stop
+                        }
+                    } catch {
+                        $failedSteps.Add("Remove $($ide.Name) extension '$extName': $_")
                     }
                 }
                 continue
             }
 
-            if (!(Test-Path $ide.Path)) {
+            if (-not (Test-Path $ide.Path)) {
                 New-Item -Path $ide.Path -ItemType Directory -Force | Out-Null
             }
 
             if ($Development) {
+                $linkedExt = $false
                 try {
                     if (Test-Path $extTarget) {
                         $item = Get-Item $extTarget -Force
                         if ($item.Attributes -match "ReparsePoint") {
                             [System.IO.Directory]::Delete($extTarget)
                         } else {
-                            Remove-Item -Path $extTarget -Recurse -Force
+                            Remove-Item -Path $extTarget -Recurse -Force -ErrorAction Stop
                         }
                     }
                     New-Item -ItemType Junction -Path $extTarget -Target $extSrc -Force -ErrorAction Stop | Out-Null
                     Write-Host "[$($ide.Name)] Linked development extension junction: $extTarget -> $extSrc" -ForegroundColor Green
-                    continue
+                    $linkedExt = $true
                 } catch {
                     Write-Warning "Could not link extension junction: $_. Falling back to copy sync."
                 }
+                if ($linkedExt) { continue }
             }
 
-            try {
-                if (!(Test-Path $extTarget)) {
-                    New-Item -Path $extTarget -ItemType Directory -Force | Out-Null
-                }
-                robocopy $extSrc $extTarget /MIR /XD .git node_modules /NP /NFL /NDL /NJH /NJS | Out-Null
-                Write-Host "[$($ide.Name)] Synchronized extension: $extTarget" -ForegroundColor Green
-            } catch {
-                Copy-Item -Path $extSrc -Destination $extTarget -Recurse -Force
-                Write-Host "[$($ide.Name)] Copied extension: $extTarget" -ForegroundColor Green
+            $syncedExt = Sync-DirectorySafe -Source $extSrc -Destination $extTarget -ExcludeFiles @() -ExcludeDirs @(".git", "node_modules")
+            if (-not $syncedExt) {
+                $failedSteps.Add("Sync $($ide.Name) extension '$extName' -> $extTarget")
+                continue
             }
+            Write-Host "[$($ide.Name)] Synchronized extension: $extTarget" -ForegroundColor Green
         }
     }
+} elseif (-not $IncludeExtensions -and -not $Uninstall -and (Test-Path $extensionsDir)) {
+    Write-Host "`n[Extensions] Skipped optional DLC extensions (pass -IncludeExtensions to install dlc-erp)." -ForegroundColor DarkGray
 }
 
-# 3. Synchronize MCP configs and enabled plugins state for Antigravity & ZCode
-$antigravityConfigPath = Join-Path $env:USERPROFILE ".gemini\config\config.json"
-if (Test-Path $antigravityConfigPath) {
-    try {
-        $cfg = Get-Content $antigravityConfigPath -Raw | ConvertFrom-Json
-        if (-not $cfg.plugins) { $cfg | Add-Member -MemberType NoteProperty -Name "plugins" -Value ([PSCustomObject]@{}) }
-        foreach ($p in $pluginsToProcess) {
-            if (-not $cfg.plugins.$p) {
-                $cfg.plugins | Add-Member -MemberType NoteProperty -Name $p -Value ([PSCustomObject]@{ enabled = (-not $Uninstall) }) -Force
-            } else {
-                $cfg.plugins.$p.enabled = (-not $Uninstall)
-            }
-        }
-        $cfg | ConvertTo-Json -Depth 10 | Set-Content $antigravityConfigPath -Encoding utf8
-        Write-Host "[Antigravity] Synchronized enabled plugins in config.json" -ForegroundColor Green
-    } catch {
-        Write-Warning "Could not update config.json: $_"
-    }
-}
-
-# Antigravity automatically loads plugins/<name>/mcp_config.json when a plugin is enabled.
-# Remove any legacy global mcp_config.json entries for z-plugin servers to prevent duplicate MCP processes/tools.
-$mcpConfigPaths = @(
-    (Join-Path $env:USERPROFILE ".gemini\config\mcp_config.json"),
-    (Join-Path $env:USERPROFILE ".gemini\antigravity\mcp_config.json")
-)
-foreach ($mcpPath in $mcpConfigPaths) {
-    if (Test-Path $mcpPath) {
+# 3. Synchronize Antigravity config.json (UTF-8 without BOM) & clean duplicate global mcp_config entries
+if ($includeAntigravity) {
+    $antigravityConfigPath = Join-Path $env:USERPROFILE ".gemini\config\config.json"
+    if (Test-Path $antigravityConfigPath) {
         try {
-            $mcp = Get-Content $mcpPath -Raw | ConvertFrom-Json
-            if ($mcp.mcpServers) {
-                $changed = $false
-                foreach ($p in $pluginsToProcess) {
-                    if ($mcp.mcpServers.PSObject.Properties.Name -contains $p) {
-                        $mcp.mcpServers.PSObject.Properties.Remove($p)
-                        $changed = $true
+            $cfg = Get-Content $antigravityConfigPath -Raw | ConvertFrom-Json
+            if (-not $cfg.plugins) { $cfg | Add-Member -MemberType NoteProperty -Name "plugins" -Value ([PSCustomObject]@{}) }
+            foreach ($p in $pluginsToProcess) {
+                if (-not $cfg.plugins.$p) {
+                    $cfg.plugins | Add-Member -MemberType NoteProperty -Name $p -Value ([PSCustomObject]@{ enabled = (-not $Uninstall) }) -Force
+                } else {
+                    $cfg.plugins.$p.enabled = (-not $Uninstall)
+                }
+            }
+            Write-Utf8NoBom -FilePath $antigravityConfigPath -Content (($cfg | ConvertTo-Json -Depth 10) + "`n")
+            Write-Host "[Antigravity] Synchronized enabled plugins in config.json (UTF-8 without BOM)" -ForegroundColor Green
+        } catch {
+            $failedSteps.Add("Update Antigravity config.json: $_")
+            Write-Warning "Could not update config.json: $_"
+        }
+    }
+
+    $mcpConfigPaths = @(
+        (Join-Path $env:USERPROFILE ".gemini\config\mcp_config.json"),
+        (Join-Path $env:USERPROFILE ".gemini\antigravity\mcp_config.json")
+    )
+    foreach ($mcpPath in $mcpConfigPaths) {
+        if (Test-Path $mcpPath) {
+            try {
+                $mcp = Get-Content $mcpPath -Raw | ConvertFrom-Json
+                if ($mcp.mcpServers) {
+                    $changed = $false
+                    foreach ($p in $pluginsToProcess) {
+                        if ($mcp.mcpServers.PSObject.Properties.Name -contains $p) {
+                            $mcp.mcpServers.PSObject.Properties.Remove($p)
+                            $changed = $true
+                        }
+                    }
+                    if ($changed) {
+                        Write-Utf8NoBom -FilePath $mcpPath -Content (($mcp | ConvertTo-Json -Depth 10) + "`n")
+                        Write-Host "[Antigravity] Deduplicated plugin MCP servers from global config: $mcpPath" -ForegroundColor Green
                     }
                 }
-                if ($changed) {
-                    $mcp | ConvertTo-Json -Depth 10 | Set-Content $mcpPath -Encoding utf8
-                    Write-Host "[Antigravity] Deduplicated plugin MCP servers from global config: $mcpPath" -ForegroundColor Green
-                }
+            } catch {
+                Write-Warning "Could not clean ${mcpPath}: $_"
             }
+        }
+    }
+
+    $antigravityMcpCache = Join-Path $env:USERPROFILE ".gemini\antigravity\mcp"
+    if (Test-Path $antigravityMcpCache) {
+        foreach ($stale in @("token-diet", "token-diet_token-diet", "zero-token")) {
+            $staleDir = Join-Path $antigravityMcpCache $stale
+            if (Test-Path $staleDir) {
+                Remove-Item -Path $staleDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+
+# 4. Synchronize ZCode CLI config (only when -Target zcode or -Target all)
+if ($includeZCode) {
+    $zcodeConfigPath = Join-Path $env:USERPROFILE ".zcode\cli\config.json"
+    if (Test-Path $zcodeConfigPath) {
+        try {
+            $zcfg = Get-Content $zcodeConfigPath -Raw | ConvertFrom-Json
+            if (-not $zcfg.plugins) { $zcfg | Add-Member -MemberType NoteProperty -Name "plugins" -Value ([PSCustomObject]@{}) }
+            if (-not $zcfg.plugins.enabledPlugins) { $zcfg.plugins | Add-Member -MemberType NoteProperty -Name "enabledPlugins" -Value ([PSCustomObject]@{}) }
+            foreach ($p in $pluginsToProcess) {
+                $zcfg.plugins.enabledPlugins | Add-Member -MemberType NoteProperty -Name $p -Value (-not $Uninstall) -Force
+                $zcfg.plugins.enabledPlugins | Add-Member -MemberType NoteProperty -Name "$p@z-plugin" -Value (-not $Uninstall) -Force
+            }
+            Write-Utf8NoBom -FilePath $zcodeConfigPath -Content (($zcfg | ConvertTo-Json -Depth 10) + "`n")
+            Write-Host "[ZCode] Synchronized enabled plugins in cli/config.json (UTF-8 without BOM)" -ForegroundColor Green
         } catch {
-            Write-Warning "Could not clean ${mcpPath}: $_"
+            $failedSteps.Add("Update ZCode cli/config.json: $_")
+            Write-Warning "Could not update ZCode config.json: $_"
         }
-    }
-}
-
-# Clean stale legacy MCP schema cache directories
-$antigravityMcpCache = Join-Path $env:USERPROFILE ".gemini\antigravity\mcp"
-if (Test-Path $antigravityMcpCache) {
-    foreach ($stale in @("token-diet", "token-diet_token-diet", "zero-token")) {
-        $staleDir = Join-Path $antigravityMcpCache $stale
-        if (Test-Path $staleDir) {
-            Remove-Item -Path $staleDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
-}
-
-# 4. Synchronize ZCode CLI config
-$zcodeConfigPath = Join-Path $env:USERPROFILE ".zcode\cli\config.json"
-if (Test-Path $zcodeConfigPath) {
-    try {
-        $zcfg = Get-Content $zcodeConfigPath -Raw | ConvertFrom-Json
-        if (-not $zcfg.plugins) { $zcfg | Add-Member -MemberType NoteProperty -Name "plugins" -Value ([PSCustomObject]@{}) }
-        if (-not $zcfg.plugins.enabledPlugins) { $zcfg.plugins | Add-Member -MemberType NoteProperty -Name "enabledPlugins" -Value ([PSCustomObject]@{}) }
-        foreach ($p in $pluginsToProcess) {
-            $zcfg.plugins.enabledPlugins | Add-Member -MemberType NoteProperty -Name $p -Value (-not $Uninstall) -Force
-            $zcfg.plugins.enabledPlugins | Add-Member -MemberType NoteProperty -Name "$p@z-plugin" -Value (-not $Uninstall) -Force
-        }
-        $zcfg | ConvertTo-Json -Depth 10 | Set-Content $zcodeConfigPath -Encoding utf8
-        Write-Host "[ZCode] Synchronized enabled plugins in cli/config.json" -ForegroundColor Green
-    } catch {
-        Write-Warning "Could not update ZCode config.json: $_"
     }
 }
 
 if ($Uninstall) {
-    Write-Host "`nUnlink completed successfully." -ForegroundColor Green
-} else {
-    try {
-        Push-Location $repoRoot
-        npm link --silent 2>$null | Out-Null
-        Pop-Location
-        Write-Host "[CLI] Linked global 'z-plugin' command on PATH" -ForegroundColor Green
-    } catch {
-        if ((Get-Location).Path -eq $repoRoot) { Pop-Location }
+    if ($failedSteps.Count -gt 0) {
+        Write-Error ("Unlink completed with errors:`n - " + ($failedSteps -join "`n - "))
+        exit 1
     }
-    Write-Host "`n[SUCCESS] z-plugin suite is now linked and active across both Antigravity and ZCode!" -ForegroundColor Green
+    Write-Host "`nUnlink completed successfully for target '$Target'." -ForegroundColor Green
+} else {
+    $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
+    if ($npmCmd) {
+        try {
+            Push-Location $repoRoot
+            & npm link --silent 2>&1 | Out-Null
+            $npmExit = $LASTEXITCODE
+        } finally {
+            if ((Get-Location).Path -eq $repoRoot) { Pop-Location }
+        }
+        if ($npmExit -eq 0) {
+            Write-Host "[CLI] Linked global 'z-plugin' command on PATH" -ForegroundColor Green
+        } else {
+            $msg = "[CLI] npm link failed with exit code $npmExit; global 'z-plugin' command was not linked."
+            Write-Warning $msg
+            $warnings.Add($msg)
+        }
+    } else {
+        $msg = "[CLI] npm was not found on PATH; global 'z-plugin' command was not linked."
+        Write-Warning $msg
+        $warnings.Add($msg)
+    }
+
+    if ($failedSteps.Count -gt 0) {
+        Write-Error ("Install failed:`n - " + ($failedSteps -join "`n - "))
+        exit 1
+    }
+
+    $targetLabel = ($ideRoots | ForEach-Object { $_.Name }) -join ", "
+    if ($warnings.Count -gt 0) {
+        Write-Host "`n[PARTIAL] Plugins synchronized for $targetLabel, with $($warnings.Count) warning(s) above." -ForegroundColor Yellow
+    } else {
+        Write-Host "`n[SUCCESS] z-plugin suite is synchronized and active for $targetLabel!" -ForegroundColor Green
+    }
     Write-Host "Active plugins: $($pluginsToProcess -join ', ')" -ForegroundColor Cyan
 }

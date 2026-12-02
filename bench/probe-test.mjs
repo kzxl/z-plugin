@@ -652,6 +652,49 @@ try {
     } finally {
       wfEngine.close();
     }
+
+    // T16g: Custom C# test runner (no xUnit/NUnit/MSTest) detects 'dotnet-custom' instead of node-assert/xunit
+    const customCsDir = path.join(t16Root, 'custom-cs');
+    fs.mkdirSync(path.join(customCsDir, 'Tests'), { recursive: true });
+    fs.writeFileSync(
+      path.join(customCsDir, 'Tests', 'CustomRunner.Tests.csproj'),
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(customCsDir, 'Tests', 'InventoryTests.cs'),
+      'public static class InventoryTests { public static void RunAll() { if (1 != 1) throw new Exception("fail"); } }\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(customCsDir, 'Warehouse.cs'),
+      'public class Warehouse { public void Move() { var item = bins[0]; } }\n',
+      'utf8'
+    );
+    const customEng = createProbeEngine({ cwd: customCsDir });
+    try {
+      const customSurf = await customEng.surface({ cwd: customCsDir, files: ['Warehouse.cs'] });
+      ok(customSurf.framework === 'dotnet-custom', `T16g custom C# test runner detects dotnet-custom (got ${customSurf.framework})`);
+      customEng.branch({
+        session_id: customSurf.session_id,
+        hypotheses: [{
+          id: 'h_custom',
+          title: 'Empty bins array throws IndexOutOfRangeException',
+          mechanism: 'Direct bins[0] index without empty guard',
+          axis_category: 'DATA_BOUNDARY_PRECISION',
+          source_ref: 'Warehouse.cs:1',
+          severity: 0.80
+        }]
+      });
+      const customPlan = customEng.testplan({ session_id: customSurf.session_id });
+      const skel = customPlan.test_cases[0]?.skeleton || '';
+      ok(
+        skel.includes('public static async Task') && !skel.includes('[Fact]'),
+        'T16g-2 dotnet-custom compiles plain static Task skeleton without [Fact]'
+      );
+    } finally {
+      customEng.close();
+    }
   } finally {
     fs.rmSync(t16Root, { recursive: true, force: true });
   }

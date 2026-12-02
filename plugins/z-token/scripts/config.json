@@ -1,11 +1,11 @@
 {
   "guard": {
     "enabled": true,
+    "mode": "warn",
     "read": {
       "maxBytes": 131072,
       "suggestLines": 200,
-      "maxLimitLines": 400,
-      "mode": "deny"
+      "maxLimitLines": 400
     },
     "bash": {
       "enabled": true,
