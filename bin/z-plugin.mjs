@@ -2,10 +2,11 @@
 /**
  * z-plugin CLI — Agent Engineering Operating System (AEOS)
  *
- * Universal developer command-line interface unifying all 5 core plugins + z-runtime:
+ * Universal developer command-line interface unifying all 7 core plugins + z-runtime:
  * - `z-plugin init [agent]`       Configure AI coding agent (cursor/claude/codex/qoder/antigravity/all)
  * - `z-plugin route "<prompt>"`   Run AEOS Cognitive Router & unified multi-plugin pre-flight brief
  * - `z-plugin review [--unstaged]` Run z-gate differential code review (security, NEV, anti-slop, gotchas)
+ * - `z-plugin probe [files...]`   Run z-probe adversarial risk surface & coverage-gap scanner
  * - `z-plugin lint [path|--diff|--tokens <file>]` Run z-craft canonical anti-slop & WCAG 2.1 linter
  * - `z-plugin preflight <file>`   Run z-brain pre-edit brief (churn, blast radius, gotchas, invariants)
  * - `z-plugin doctor [dir]`       Run z-mind workspace compliance & architecture health audit
@@ -66,6 +67,7 @@ Universal Infrastructure for AI Coding Agents (Cursor, Claude Code, Antigravity,
   \x1b[32mroute "<prompt>"\x1b[0m       Run AEOS Cognitive Router & unified multi-plugin pre-flight brief
                           Options: \x1b[33m--file <path> --symbol <name> --json\x1b[0m
   \x1b[32mreview [--unstaged]\x1b[0m    Run z-gate multi-dimensional diff review (Security, NEV, Anti-Slop, Gotchas)
+  \x1b[32mprobe [files...]\x1b[0m       Run z-probe risk surface & coverage-gap scanner (\x1b[33m--diff --json\x1b[0m)
   \x1b[32mlint [target]\x1b[0m          Run z-craft canonical Anti-Slop & WCAG linter (\x1b[33m--diff | --tokens <css>\x1b[0m)
   \x1b[32mpreflight <file>\x1b[0m       Run z-brain token-capped pre-edit impact brief
   \x1b[32mdoctor [dir]\x1b[0m           Run z-mind workspace compliance & architecture doctor (\x1b[33m--arch\x1b[0m)
@@ -374,6 +376,55 @@ async function runDashboard(cliArgs = []) {
   }
 }
 
+async function runProbe(cliArgs = []) {
+  const cwd = process.cwd();
+  const useDiff = cliArgs.includes('--diff');
+  const asJson = cliArgs.includes('--json');
+  const files = [];
+  let framework = null;
+
+  for (let i = 0; i < cliArgs.length; i += 1) {
+    const a = cliArgs[i];
+    if (a === '--diff' || a === '--json') continue;
+    if (a === '--framework') {
+      framework = cliArgs[++i] || null;
+      continue;
+    }
+    files.push(a);
+  }
+
+  const probeUrl = pathToFileURL(path.join(ROOT_DIR, 'plugins', 'z-probe', 'scripts', 'lib', 'surface-scanner.mjs')).href;
+  const { scanSurface } = await import(probeUrl);
+  const res = await scanSurface({
+    cwd,
+    files,
+    use_git_diff: useDiff || files.length === 0
+  });
+  if (framework) res.framework = framework;
+
+  if (asJson) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  console.log(`\x1b[36m[Z-PROBE SURFACE]\x1b[0m Framework: \x1b[1m${res.framework}\x1b[0m | Files: ${res.target_files.length} | Structural: ${res.structural_findings.length} | Coverage gaps: ${res.coverage_gaps.length}`);
+  if (res.structural_findings.length > 0) {
+    console.log('\nStructural Findings:');
+    for (const sf of res.structural_findings) {
+      console.log(`  - [${sf.pattern_id}] ${sf.source_ref}: ${sf.detail}`);
+    }
+  }
+  if (res.active_axes.length > 0) {
+    console.log('\nActive Risk Axes:');
+    for (const ax of res.active_axes) {
+      console.log(`  - ${ax.axis} (${ax.anchor_count} anchors) -> ${ax.sample_refs.join(', ')}`);
+    }
+  }
+  if (res.coverage_gaps.length > 0) {
+    console.log(`\nCoverage Gaps: ${res.coverage_gaps.join(', ')}`);
+  }
+}
+
 async function main() {
   switch (command) {
     case 'init':
@@ -384,6 +435,9 @@ async function main() {
       break;
     case 'review':
       await runReview(args.slice(1));
+      break;
+    case 'probe':
+      await runProbe(args.slice(1));
       break;
     case 'lint':
       await runLint(args.slice(1));

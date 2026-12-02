@@ -174,7 +174,8 @@ export function detectMissingFinallyGuard(filePath, lines) {
 
   for (let i = 0; i < lines.length; i += 1) {
     const entry = lines[i];
-    if (isNoiseLine(entry.text) || !guardRe.test(entry.text)) continue;
+    const codeOnly = stripStringsAndComments(entry.text);
+    if (isNoiseLine(entry.text) || !guardRe.test(codeOnly)) continue;
 
     const windowEnd = Math.min(lines.length, i + 120);
     let hasFinally = false;
@@ -209,7 +210,8 @@ export function detectMissingFinallyGuard(filePath, lines) {
 const FN_START_RE = /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s+\w+\s*\(|(?:public|private|protected|internal)\s+(?:async\s+)?[\w<>?[\]]+\s+\w+\s*\(|(?!(?:if|for|while|switch|catch|with)\b)[a-zA-Z_]\w*\s*\([^;{]*\)\s*\{)/;
 const READ_CALL_RE = /\b(getMeta|leaseStatus|get[A-Z]\w*|read[A-Z]\w*|find[A-Z]\w*|exists\w*|Select\w*|FirstOrDefault)\s*\(/;
 const WRITE_CALL_RE = /\b(setMeta|set[A-Z]\w*|writeFile\w*|appendFile\w*|save[A-Z]\w*|SaveChanges\w*|ExecuteNonQuery\w*|update[A-Z]\w*|insert[A-Z]\w*|delete[A-Z]\w*)\s*\(/;
-const ATOMIC_GUARD_RE = /\b(BEGIN\s+IMMEDIATE|BEGIN\s+TRAN|BeginTransaction|TransactionScope|with\w*Transaction|UPDLOCK|HOLDLOCK|lock\s*\(|SemaphoreSlim|Mutex|Atomics\.)\b/i;
+const ATOMIC_GUARD_RE = /\b(BEGIN\s+IMMEDIATE|BEGIN\s+TRAN|BeginTransaction|TransactionScope|with\w*Transaction|transact\s*\(|UPDLOCK|HOLDLOCK|lock\s*\(|SemaphoreSlim|Mutex|Atomics\.)\b/i;
+const BENIGN_IF_RE = /\bif\s*\([^)]*(?:existsSync\s*\(|\)\s*throw\b)/;
 
 /**
  * Structural Detector 2: Finds non-atomic Check-Then-Act (read -> if -> write) blocks without locks/transactions.
@@ -240,13 +242,13 @@ export function detectCheckThenActToctou(filePath, lines) {
     for (let i = startIdx; i < endIdx; i += 1) {
       const text = lines[i].text;
       if (isNoiseLine(text)) continue;
-      if (ATOMIC_GUARD_RE.test(text)) {
+      if (readLine === null && ATOMIC_GUARD_RE.test(text)) {
         hasAtomicGuard = true;
         break;
       }
       if (readLine === null && READ_CALL_RE.test(text)) {
         readLine = lines[i].line;
-      } else if (readLine !== null && ifLine === null && /\bif\s*\(/.test(text)) {
+      } else if (readLine !== null && ifLine === null && /\bif\s*\(/.test(text) && !BENIGN_IF_RE.test(text)) {
         ifLine = lines[i].line;
       } else if (ifLine !== null && writeLine === null && WRITE_CALL_RE.test(text)) {
         writeLine = lines[i].line;

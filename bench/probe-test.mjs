@@ -495,6 +495,41 @@ try {
   );
   ok(dogfoodBytes < 6500, `T14e compact surface payload < 6500 B (got ${dogfoodBytes} B)`);
 
+  // T15: v0.3 false-positive precision tuning
+  const v3RelPath = 'src/v3-precision.mjs';
+  fs.writeFileSync(
+    path.join(tmpDir, v3RelPath),
+    [
+      'export const DESC = "Wrap grid mutations in BeginUpdate()/EndUpdate()";',
+      'export function validateAndSave(sessionId) {',
+      '  const s = getSession(sessionId);',
+      '  if (!s) throw new Error("missing");',
+      '  insertNode(s);',
+      '}',
+      'export function atomicUpdate(db, k, v) {',
+      '  return transact(db, () => {',
+      '    const cur = getMeta(db, k);',
+      '    if (!cur) setMeta(db, k, v);',
+      '  });',
+      '}'
+    ].join('\n'),
+    'utf8'
+  );
+  const v3Scan = await scanSurface({ cwd: tmpDir, files: [v3RelPath] });
+  ok(v3Scan.structural_findings.length === 0, 'T15a ignores string-literal BeginUpdate, validation throws, and transact()-wrapped blocks');
+
+  const fixedBrainScan = await scanSurface({
+    cwd: root,
+    files: [
+      'plugins/z-brain/scripts/lib/compaction.mjs',
+      'plugins/z-brain/scripts/lib/harvest.mjs'
+    ]
+  });
+  ok(
+    fixedBrainScan.structural_findings.length === 0,
+    `T15b fixed compaction.mjs & harvest.mjs report 0 structural findings (got ${fixedBrainScan.structural_findings.length})`
+  );
+
   console.log('\nall z-probe tests passed!');
 } finally {
   if (oldDbEnv === undefined) delete process.env.ZPROBE_DB_PATH;
