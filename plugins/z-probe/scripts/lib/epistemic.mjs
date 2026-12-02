@@ -5,6 +5,7 @@
  */
 
 import crypto from 'node:crypto';
+import { PERSPECTIVES, validateFailureChain } from './perspectives.mjs';
 
 export const EPISTEMIC_CLASSES = Object.freeze([
   'FACT',
@@ -148,6 +149,24 @@ export function enforceEpistemicContract(input) {
   const rawSeverity = Number(input.severity);
   const severity = Number.isFinite(rawSeverity) ? Math.max(0, Math.min(1, rawSeverity)) : 0.5;
 
+  const rawPerspective = String(input.perspective || '').trim();
+  let perspective = null;
+  if (rawPerspective) {
+    if (PERSPECTIVES.includes(rawPerspective)) {
+      perspective = rawPerspective;
+    } else {
+      warnings.push('INVALID_PERSPECTIVE');
+    }
+  }
+
+  const chainCheck = validateFailureChain(input.failure_chain);
+  const isCompound = Array.isArray(input.parent_ids) && input.parent_ids.length >= 2;
+  if ((severity >= SEVERITY_FLOOR || isCompound) && !chainCheck.complete) {
+    warnings.push('MISSING_FAILURE_CHAIN_T0_T1_T2');
+  } else if (chainCheck.partial) {
+    warnings.push('PARTIAL_FAILURE_CHAIN');
+  }
+
   return {
     producer_type: producerType,
     epistemic_class: epistemicClass,
@@ -156,6 +175,9 @@ export function enforceEpistemicContract(input) {
     falsification_criterion: falsification,
     uncertainty_band: uncertaintyBand,
     severity,
+    perspective,
+    failure_chain: chainCheck.chain,
+    failure_chain_complete: chainCheck.complete,
     warnings
   };
 }
@@ -236,6 +258,14 @@ export function computePriorityScore(node, calibrationWeight = 1.0) {
  * @param {object} node
  */
 export function buildBlindEnvelope(node) {
+  const rawVars = node.variables && typeof node.variables === 'object' ? node.variables : {};
+  const cleanVars = {};
+  for (const [k, v] of Object.entries(rawVars)) {
+    if (k === '_perspective' || k === '_failure_chain') continue;
+    cleanVars[k] = v;
+  }
+  const failureChain = rawVars._failure_chain || null;
+
   return {
     node_id: node.id,
     title: node.title,
@@ -243,8 +273,9 @@ export function buildBlindEnvelope(node) {
     epistemic_class: node.epistemic_class,
     source_ref: node.source_ref || '(unanchored)',
     mechanism: node.mechanism,
+    ...(failureChain ? { failure_chain: failureChain } : {}),
     assumptions: node.assumptions || [],
-    variables: node.variables || {},
+    variables: cleanVars,
     falsification_criterion: node.falsification_criterion || '(unspecified)',
     review_mandate: [
       'Identify the strongest unstated hidden assumption required for this failure to happen.',

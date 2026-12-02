@@ -41,6 +41,7 @@ async function main() {
         files,
         use_git_diff: Boolean(flags.diff),
         deep: Boolean(flags.deep),
+        perspectives: Boolean(flags.perspectives),
         framework: typeof flags.framework === 'string' ? flags.framework : undefined
       });
       console.log(JSON.stringify(result, null, 2));

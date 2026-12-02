@@ -1252,6 +1252,144 @@ try {
     fs.rmSync(t24Dir, { recursive: true, force: true });
   }
 
+  // T25: Multi-perspective reasoning, T0->T1->T2 failure chains, cross-lens convergence & skeptic isolation
+  const t25Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t25-'));
+  const t25Engine = createProbeEngine({ cwd: t25Dir });
+  try {
+    fs.mkdirSync(path.join(t25Dir, 'src'), { recursive: true });
+    const payFile = 'src/Payment.cs';
+    fs.writeFileSync(
+      path.join(t25Dir, payFile),
+      [
+        'public class PaymentService {',
+        '  public async Task<bool> CaptureAsync(decimal amount, string token) {',
+        '    if (amount <= 0) return false;',
+        '    return await ChargeGateway(amount, token);',
+        '  }',
+        '}'
+      ].join('\n'),
+      'utf8'
+    );
+
+    // T25a: perspectives:true adds 3 investigator briefs + skeptic protocol while default omits them
+    const defaultSurf = await t25Engine.surface({ cwd: t25Dir, files: [payFile] });
+    ok(defaultSurf.perspective_briefs === undefined, 'T25a-1 default surface omits perspective_briefs');
+
+    const perspSurf = await t25Engine.surface({ cwd: t25Dir, files: [payFile], perspectives: true });
+    ok(
+      perspSurf.perspective_briefs?.investigators?.length === 3 &&
+      perspSurf.perspective_briefs.investigators.map((b) => b.perspective).join(',') === 'ATTACKER,CHAOS_CONCURRENCY,DOMAIN_AUDITOR' &&
+      perspSurf.perspective_briefs?.skeptic_protocol?.perspective === 'SKEPTIC',
+      'T25a-2 surface({ perspectives: true }) returns 3 investigator briefs and SKEPTIC protocol'
+    );
+
+    // T25b: T0->T1->T2 warning vs clean acceptance + cross-lens convergence priority boost
+    const brMissingChain = t25Engine.branch({
+      session_id: perspSurf.session_id,
+      hypotheses: [
+        {
+          title: 'Missing chain catastrophic risk',
+          mechanism: 'Concurrent double capture debits card twice',
+          axis_category: 'CONCURRENCY_LOCK',
+          source_ref: `${payFile}:2`,
+          severity: 0.9,
+          perspective: 'CHAOS_CONCURRENCY'
+        }
+      ]
+    });
+    ok(
+      brMissingChain.warnings.some((w) => w.warning === 'MISSING_FAILURE_CHAIN_T0_T1_T2'),
+      'T25b-1 catastrophic branch without failure_chain emits MISSING_FAILURE_CHAIN_T0_T1_T2'
+    );
+
+    const brChain = t25Engine.branch({
+      session_id: perspSurf.session_id,
+      hypotheses: [
+        {
+          id: 't25-n1',
+          title: 'Replay token allows duplicate payment gateway settlement',
+          mechanism: 'Concurrent replay requests reuse same idempotency token and invoke ChargeGateway twice',
+          axis_category: 'AUTH_SECURITY_INJECTION',
+          source_ref: `${payFile}:4`,
+          severity: 0.85,
+          perspective: 'ATTACKER',
+          failure_chain: {
+            t0_trigger: 'Replaying the same capture token within 50ms from two concurrent callers',
+            t1_fault_state: 'Both requests pass token check before ledger lock settles',
+            t2_cascading_impact: 'Customer is billed twice while order records a single capture'
+          }
+        },
+        {
+          id: 't25-n2',
+          title: 'Replay token allows duplicate payment gateway settlement via race',
+          mechanism: 'Concurrent replay requests reuse same idempotency token and invoke ChargeGateway twice',
+          axis_category: 'AUTH_SECURITY_INJECTION',
+          source_ref: `${payFile}:4`,
+          severity: 0.85,
+          perspective: 'CHAOS_CONCURRENCY',
+          failure_chain: {
+            t0_trigger: 'Retry storm delivers overlapping capture token requests',
+            t1_fault_state: 'Both requests observe pre-commit state simultaneously',
+            t2_cascading_impact: 'Double ChargeGateway debit for single order'
+          }
+        }
+      ]
+    });
+    ok(
+      !brChain.warnings.some((w) => w.warning === 'MISSING_FAILURE_CHAIN_T0_T1_T2') &&
+      brChain.merged_count === 1 &&
+      brChain.merged[0]?.cross_lens_convergence === true &&
+      brChain.merged[0]?.converging_perspectives?.includes('ATTACKER') &&
+      brChain.merged[0]?.converging_perspectives?.includes('CHAOS_CONCURRENCY') &&
+      brChain.perspective_summary?.cross_lens_convergences === 1,
+      'T25b-2 distinct perspectives converging boost canonical priority and emit zero chain warnings'
+    );
+
+    // T25c: challenge(prepare) strips _perspective from blind envelope and returns skeptic_dispatch_prompt
+    const prep = t25Engine.challenge({ session_id: perspSurf.session_id, action: 'prepare', node_ids: ['t25-n1'] });
+    const env = prep.blind_envelopes?.[0];
+    ok(
+      env &&
+      env.variables?._perspective === undefined &&
+      env.failure_chain?.t0_trigger?.includes('Replaying') &&
+      typeof prep.skeptic_dispatch_prompt === 'string' &&
+      prep.skeptic_dispatch_prompt.includes('SKEPTIC') &&
+      !prep.skeptic_dispatch_prompt.includes('priority_score'),
+      'T25c-1 prepare strips _perspective metadata, surfaces failure_chain, and builds isolated skeptic_dispatch_prompt'
+    );
+
+    const verd = t25Engine.challenge({
+      session_id: perspSurf.session_id,
+      action: 'verdict',
+      verdicts: [
+        {
+          node_id: brMissingChain.accepted[0].node_id,
+          verdict: 'FALSIFIED',
+          broken_link: 't1_fault_state',
+          counterexample: 'Gateway deduplicates idempotency key atomically inside DB constraint',
+          evidence_ref: `${payFile}:4`
+        }
+      ]
+    });
+    ok(verd.updated[0]?.lifecycle === 'FALSIFIED', 'T25c-2 verdict records FALSIFIED with broken_link');
+
+    // T25d: testplan weaves T0->T1->T2 into trigger, act, red signal, and skeleton header
+    const plan = t25Engine.testplan({ session_id: perspSurf.session_id, framework: 'xunit', format: 'json' });
+    const n1Plan = plan.test_cases.find((tc) => tc.node_id === 't25-n1');
+    ok(
+      n1Plan &&
+      n1Plan.failure_chain?.t0_trigger &&
+      n1Plan.failure_trigger.includes('Replaying the same capture token') &&
+      n1Plan.act.includes('Both requests pass token check') &&
+      n1Plan.expected_red_signal.includes('Customer is billed twice') &&
+      n1Plan.skeleton.includes('// Chain:'),
+      'T25d compiled test plan preserves T0->T1->T2 causal chain in trigger, act, red signal, and skeleton'
+    );
+  } finally {
+    t25Engine.close();
+    fs.rmSync(t25Dir, { recursive: true, force: true });
+  }
+
   console.log('\nall z-probe tests passed!');
 } finally {
   if (oldDbEnv === undefined) delete process.env.ZPROBE_DB_PATH;

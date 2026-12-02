@@ -19,6 +19,7 @@ import {
   SEVERITY_FLOOR
 } from './epistemic.mjs';
 import { compileTestPlan, formatTestPlanMarkdown } from './test-compiler.mjs';
+import { buildPerspectiveBriefs, buildSkepticDispatchPrompt } from './perspectives.mjs';
 
 function parseSourceRef(sourceRef) {
   const raw = String(sourceRef || '').trim().replace(/\\/g, '/');
@@ -123,12 +124,16 @@ export function createProbeEngine(options = {}) {
 
     sessionSecondaryCache.set(session.id, scan.secondary_frameworks || []);
 
-    return {
+    const response = {
       session_id: session.id,
       db_path: activeStore.dbPath,
       snapshot_hash: session.snapshot_hash,
       ...scan
     };
+    if (args.perspectives) {
+      response.perspective_briefs = buildPerspectiveBriefs({ scan, sessionId: session.id });
+    }
+    return response;
   }
 
   function branch(args = {}) {
@@ -145,11 +150,16 @@ export function createProbeEngine(options = {}) {
     const accepted = [];
     const merged = [];
     const warnings = [];
+    const byPerspective = {};
+    let crossLensConvergences = 0;
 
     for (const raw of hypotheses) {
       const contract = enforceEpistemicContract(raw);
       for (const w of contract.warnings) {
         warnings.push({ title: raw.title, warning: w });
+      }
+      if (contract.perspective) {
+        byPerspective[contract.perspective] = (byPerspective[contract.perspective] || 0) + 1;
       }
 
       const sourceVerified = contract.source_ref
@@ -172,6 +182,14 @@ export function createProbeEngine(options = {}) {
       const axis = raw.axis_category || 'DATA_BOUNDARY_PRECISION';
       const calWeight = calStats[axis]?.precision_weight ?? 1.0;
 
+      const vars = { ...(raw.variables && typeof raw.variables === 'object' ? raw.variables : {}) };
+      if (contract.perspective) {
+        vars._perspective = contract.perspective;
+      }
+      if (contract.failure_chain) {
+        vars._failure_chain = contract.failure_chain;
+      }
+
       const candidateRecord = {
         id: raw.id,
         session_id: sessionId,
@@ -183,7 +201,7 @@ export function createProbeEngine(options = {}) {
         producer_type: contract.producer_type,
         source_ref: contract.source_ref,
         assumptions: contract.assumptions,
-        variables: raw.variables || {},
+        variables: vars,
         falsification_criterion: contract.falsification_criterion,
         severity: contract.severity,
         novelty,
@@ -198,17 +216,53 @@ export function createProbeEngine(options = {}) {
       existingNodes.push(saved);
 
       if (dupCheck.isDuplicate && dupCheck.canonicalNodeId) {
+        const canonical = existingNodes.find((n) => n.id === dupCheck.canonicalNodeId)
+          || activeStore.getNode(dupCheck.canonicalNodeId);
+        const canonicalPerspective = canonical?.variables?._perspective || null;
+        const candidatePerspective = contract.perspective || null;
+        const isCrossLens = Boolean(
+          canonical &&
+          candidatePerspective &&
+          canonicalPerspective &&
+          candidatePerspective !== canonicalPerspective
+        );
+
+        let boostedPriorityScore = canonical?.priority_score ?? null;
+        let convergingPerspectives = null;
+        if (isCrossLens) {
+          crossLensConvergences += 1;
+          const seen = new Set(canonical._convergingPerspectives || [canonicalPerspective]);
+          seen.add(candidatePerspective);
+          canonical._convergingPerspectives = [...seen];
+          convergingPerspectives = canonical._convergingPerspectives;
+          boostedPriorityScore = Math.min(1, Number((Number(canonical.priority_score || 0) + 0.15).toFixed(4)));
+          activeStore.updateNodeLifecycle(canonical.id, canonical.lifecycle, boostedPriorityScore);
+          canonical.priority_score = boostedPriorityScore;
+        }
+
+        const rationaleBase = `Dedup similarity=${dupCheck.similarity}`;
+        const rationale = isCrossLens
+          ? `${rationaleBase} [cross_lens_convergence: ${convergingPerspectives.join('+')}]`
+          : rationaleBase;
+
         activeStore.insertEdge({
           session_id: sessionId,
           source_id: saved.id,
           target_id: dupCheck.canonicalNodeId,
           relation: 'MERGES_WITH',
-          rationale: `Dedup similarity=${dupCheck.similarity}`
+          rationale
         });
         merged.push({
           node_id: saved.id,
           merged_into: dupCheck.canonicalNodeId,
-          similarity: dupCheck.similarity
+          similarity: dupCheck.similarity,
+          ...(isCrossLens
+            ? {
+                cross_lens_convergence: true,
+                converging_perspectives: convergingPerspectives,
+                boosted_canonical_priority: boostedPriorityScore
+              }
+            : {})
         });
       } else {
         if (saved.parent_ids.length >= 2) {
@@ -233,6 +287,8 @@ export function createProbeEngine(options = {}) {
         accepted.push({
           node_id: saved.id,
           title: saved.title,
+          ...(contract.perspective ? { perspective: contract.perspective } : {}),
+          ...(contract.failure_chain ? { failure_chain_complete: contract.failure_chain_complete } : {}),
           epistemic_class: saved.epistemic_class,
           severity: saved.severity,
           tail_risk_protected: saved.severity >= SEVERITY_FLOOR,
@@ -245,7 +301,7 @@ export function createProbeEngine(options = {}) {
     }
 
     const updatedSession = activeStore.getSession(sessionId);
-    return {
+    const result = {
       session_id: sessionId,
       snapshot_hash: updatedSession.snapshot_hash,
       accepted_count: accepted.length,
@@ -254,6 +310,13 @@ export function createProbeEngine(options = {}) {
       merged,
       warnings
     };
+    if (Object.keys(byPerspective).length > 0) {
+      result.perspective_summary = {
+        by_perspective: byPerspective,
+        cross_lens_convergences: crossLensConvergences
+      };
+    }
+    return result;
   }
 
   function challenge(args = {}) {
@@ -286,7 +349,8 @@ export function createProbeEngine(options = {}) {
         action: 'prepare',
         skeptic_isolation_hint: 'Delegate blind_envelopes to an isolated subagent (reviewer/investigator) rather than self-grading in the proposer context.',
         envelope_count: envelopes.length,
-        blind_envelopes: envelopes
+        blind_envelopes: envelopes,
+        skeptic_dispatch_prompt: buildSkepticDispatchPrompt({ sessionId, blindEnvelopes: envelopes })
       };
     }
 
@@ -314,9 +378,11 @@ export function createProbeEngine(options = {}) {
         }
 
         const baseNotes = String(v.skeptic_notes || '').trim();
-        const combinedNotes = v.evidence_ref
-          ? [baseNotes, `[evidence: ${String(v.evidence_ref).trim()}]`].filter(Boolean).join(' ')
-          : baseNotes;
+        const combinedNotes = [
+          baseNotes,
+          v.broken_link ? `[broken_link: ${String(v.broken_link).trim()}]` : '',
+          v.evidence_ref ? `[evidence: ${String(v.evidence_ref).trim()}]` : ''
+        ].filter(Boolean).join(' ');
 
         const envelope = buildBlindEnvelope(node);
         activeStore.insertChallenge({

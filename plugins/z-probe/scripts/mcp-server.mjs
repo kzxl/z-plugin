@@ -36,6 +36,7 @@ const TOOLS = [
         title: { type: 'string', description: 'Optional session title' },
         framework: { type: 'string', enum: [...SUPPORTED_FRAMEWORKS], description: 'Override detected test framework' },
         deep: { type: 'boolean', description: 'Run opt-in native compiler/analyzer and native AST checks (Roslyn/SARIF, tsc, ruff, Python AST, go vet)' },
+        perspectives: { type: 'boolean', description: 'Return structured multi-perspective investigator briefs (ATTACKER, CHAOS_CONCURRENCY, DOMAIN_AUDITOR) and SKEPTIC protocol' },
         cwd: { type: 'string', description: 'Workspace directory (defaults to Z_PLUGIN_WORKSPACE or process.cwd())' }
       }
     }
@@ -74,6 +75,15 @@ const TOOLS = [
               source_ref: { type: 'string' },
               assumptions: { type: 'array', items: { type: 'string' } },
               variables: { type: 'object' },
+              perspective: { type: 'string', enum: ['ATTACKER', 'CHAOS_CONCURRENCY', 'DOMAIN_AUDITOR', 'SKEPTIC'] },
+              failure_chain: {
+                type: 'object',
+                properties: {
+                  t0_trigger: { type: 'string' },
+                  t1_fault_state: { type: 'string' },
+                  t2_cascading_impact: { type: 'string' }
+                }
+              },
               falsification_criterion: { type: 'string' },
               severity: { type: 'number', minimum: 0, maximum: 1 }
             },
@@ -100,6 +110,7 @@ const TOOLS = [
             properties: {
               node_id: { type: 'string' },
               verdict: { type: 'string', enum: ['SUPPORTED', 'CONTESTED', 'FALSIFIED'] },
+              broken_link: { type: 'string', enum: ['t0_trigger', 't1_fault_state', 't2_cascading_impact', 'unstated_assumption'] },
               hidden_assumption: { type: 'string' },
               counterexample: { type: 'string' },
               skeptic_notes: { type: 'string' },

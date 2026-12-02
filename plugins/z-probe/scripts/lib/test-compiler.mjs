@@ -78,6 +78,7 @@ export function extractTargetSignature(workspace, sourceRef) {
 
 function defaultTrigger(node, testKind) {
   if (node.falsification_criterion) return node.falsification_criterion;
+  if (node.variables?._failure_chain?.t0_trigger) return node.variables._failure_chain.t0_trigger;
   const defaults = {
     CONCURRENCY_RACE: 'Spawn >= 2 concurrent tasks racing on the same target key/lock with barrier synchronization.',
     BOUNDARY_PROPERTY: 'Pass 0, negative, empty collection, null/whitespace, or decimal precision boundary inputs.',
@@ -104,6 +105,10 @@ function defaultRedSignal(node, testKind) {
   };
   const axisSignal = defaults[testKind] || `Test fails reproducing: ${node.title}`;
   const mech = String(node.mechanism || '').trim();
+  const chainImpact = String(node.variables?._failure_chain?.t2_cascading_impact || '').trim();
+  if (chainImpact) {
+    return mech ? `${chainImpact} — ${mech}` : chainImpact;
+  }
   return mech ? `${mech} — ${axisSignal}` : axisSignal;
 }
 
@@ -111,8 +116,18 @@ function buildSkeleton({ framework, testName, node, trigger, redSignal, targetSi
   const escapedTitle = String(node.title || testName).replace(/["'`]/g, '');
   const refNote = node.source_ref ? ` // Anchor: ${node.source_ref}` : '';
   const sigComment = targetSignature ? `Target: ${targetSignature}` : null;
+  const chain = node.variables?._failure_chain || null;
+  const chainText = chain
+    ? `Chain: ${chain.t0_trigger || '?'} -> ${chain.t1_fault_state || '?'} -> ${chain.t2_cascading_impact || '?'}`
+    : null;
+  const withChainHeader = (code) => {
+    if (!chainText || framework === 'z-vision') return code;
+    const prefix = framework === 'pytest' || framework === 'unittest' ? `# ${chainText}` : `// ${chainText}`;
+    return `${prefix}\n${code}`;
+  };
 
-  switch (framework) {
+  const body = (() => {
+    switch (framework) {
     case 'xunit':
       return [
         `[Fact]${refNote}`,
@@ -261,6 +276,7 @@ function buildSkeleton({ framework, testName, node, trigger, redSignal, targetSi
         tool: 'zvision_plan',
         description: `Falsification UI check: ${escapedTitle}`,
         ...(targetSignature ? { target_signature: targetSignature } : {}),
+        ...(chain ? { failure_chain: chain } : {}),
         plan_batch: [
           { action: 'click', name: '<target-control>', expect_change: true },
           { assert_ocr: '<expected-error-or-state>', timeout_ms: 2000 }
@@ -275,7 +291,9 @@ function buildSkeleton({ framework, testName, node, trigger, redSignal, targetSi
         `// ExpectedRedSignal: ${redSignal}`,
         `assert.fail('Implement falsification test for ${escapedTitle}');`
       ].join('\n');
-  }
+    }
+  })();
+  return withChainHeader(body);
 }
 
 /**
@@ -343,8 +361,14 @@ export function compileTestPlan({
     const failureTrigger = defaultTrigger(node, testKind);
     const expectedRedSignal = defaultRedSignal(node, testKind);
     const testName = sanitizeIdent(node.title);
-    const varSummary = node.variables && Object.keys(node.variables).length > 0
-      ? `; variables=${JSON.stringify(node.variables)}`
+    const rawVars = node.variables && typeof node.variables === 'object' ? node.variables : {};
+    const chain = rawVars._failure_chain || null;
+    const perspective = rawVars._perspective || null;
+    const cleanVars = Object.fromEntries(
+      Object.entries(rawVars).filter(([k]) => k !== '_perspective' && k !== '_failure_chain')
+    );
+    const varSummary = Object.keys(cleanVars).length > 0
+      ? `; variables=${JSON.stringify(cleanVars)}`
       : '';
 
     return {
@@ -353,6 +377,8 @@ export function compileTestPlan({
       risk_axis: node.axis_category,
       epistemic_class: node.epistemic_class,
       lifecycle: node.lifecycle,
+      ...(perspective ? { perspective } : {}),
+      ...(chain ? { failure_chain: chain } : {}),
       severity: Number(node.severity),
       tail_risk_protected: Number(node.severity) >= SEVERITY_FLOOR,
       test_kind: testKind,
@@ -362,7 +388,9 @@ export function compileTestPlan({
       ...(targetSignature ? { target_signature: targetSignature } : {}),
       failure_trigger: failureTrigger,
       arrange: `Preconditions from ${node.source_ref || 'session target'}${targetSignature ? ` (${targetSignature})` : ''}; assumptions=${(node.assumptions || []).join('; ') || 'none'}${varSummary}`,
-      act: `Invoke ${targetSignature || 'target operation'} triggering ${testKind}`,
+      act: chain?.t1_fault_state
+        ? `Invoke ${targetSignature || 'target operation'} -> ${chain.t1_fault_state}`
+        : `Invoke ${targetSignature || 'target operation'} triggering ${testKind}`,
       expected_red_signal: expectedRedSignal,
       skeleton: buildSkeleton({
         framework: specFramework,
@@ -407,6 +435,9 @@ export function formatTestPlanMarkdown(plan) {
     lines.push(`- **TestKind**: \`${tc.test_kind}\` | **Framework**: \`${tc.framework}\` | **Coverage**: \`${tc.coverage_status}\` | **Target File**: \`${tc.target_test_file}\``);
     if (tc.target_signature) {
       lines.push(`- **TargetSignature**: \`${tc.target_signature}\``);
+    }
+    if (tc.failure_chain) {
+      lines.push(`- **Chain**: \`${tc.failure_chain.t0_trigger}\` -> \`${tc.failure_chain.t1_fault_state || '?'}\` -> \`${tc.failure_chain.t2_cascading_impact || '?'}\``);
     }
     lines.push(`- **FailureTrigger**: ${tc.failure_trigger}`);
     lines.push(`- **ExpectedRedSignal**: ${tc.expected_red_signal}`);

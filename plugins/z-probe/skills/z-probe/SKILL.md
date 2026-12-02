@@ -10,17 +10,19 @@ Use `zprobe_*` MCP tools to convert code or unified diffs into a structured, gro
 ## 5-Step Workflow
 
 1. **Extract Grounded Failure Surface (`zprobe_surface`)**:
-   - Pass `files`, `diff`, or `use_git_diff: true` (add `deep: true` on complex/risky changes to also ingest Roslyn/SARIF, `tsc`, `ruff`, `go vet`, or native Python/TS AST findings).
+   - Pass `files`, `diff`, or `use_git_diff: true` (add `deep: true` on complex/risky changes to also ingest Roslyn/SARIF, `tsc`, `ruff`, `go vet`, or native Python/TS AST findings; add `perspectives: true` on high-stakes multi-module changes to generate role-based exploration briefs for `ATTACKER`, `CHAOS_CONCURRENCY`, and `DOMAIN_AUDITOR` plus the `SKEPTIC` protocol).
    - Combines 3 layers: (1) 7-axis regex/structural heuristics + cross-file `z-token` call-graph taint (`TAINT_DATAFLOW_SINK`) & caller-guard suppression, (2) real LCOV/Cobertura/Istanbul coverage reports + git bugfix churn, and (3) opt-in compiler/AST diagnostics.
    - Inspect returned `FACT` anchors, `structural_findings`, `graph_context`, `coverage_gaps`, `hotspots`, co-located/`call-path:` `compound_pairs`, `framework`, and optional `z-brain` historical gotchas.
 2. **Branch & Deduplicate Risks (`zprobe_branch`)**:
    - Propose concrete risk branches across uncovered axes, assumption inversions, and 2-factor compound failures (`parent_ids` with >= 2 parents create `CONJUNCTION_OF` edges).
+   - Tag hypotheses with `perspective` (`ATTACKER`, `CHAOS_CONCURRENCY`, `DOMAIN_AUDITOR`) and attach a 3-link causal `failure_chain` (`t0_trigger` -> `t1_fault_state` -> `t2_cascading_impact`). Catastrophic (`severity >= 0.75`) or compound risks without a complete `failure_chain` emit `MISSING_FAILURE_CHAIN_T0_T1_T2`.
+   - When multiple distinct perspectives converge on the same canonical risk via trigram/structural dedup, `priority_score` receives a `+0.15` cross-lens convergence boost.
    - Never mint `FACT` from speculation; LLM inputs attempting `epistemic_class: "FACT"` are downgraded to `HYPOTHESIS`. Provided `source_ref` locations are verified against workspace files.
    - Catastrophic risks (`severity >= 0.75`: data loss, financial corruption, deadlock, auth bypass) receive a priority floor and are protected from pruning until falsified.
 3. **Blind Adversarial Challenge (`zprobe_challenge`)**:
-   - Call `action: "prepare"` to obtain stripped blind envelopes (hiding producer identity and priority scores while attaching a grounded `code_excerpt`).
-   - Prefer delegating `blind_envelopes` to an isolated Skeptic subagent (`reviewer` or `investigator`) rather than self-grading inside the proposer context.
-   - Surface the strongest hidden assumption, a concrete counterexample (with `evidence_ref`), or a contradiction (`contradicts_node_id`), then commit `action: "verdict"` (`SUPPORTED`, `CONTESTED`, or `FALSIFIED`).
+   - Call `action: "prepare"` to obtain stripped blind envelopes (hiding producer identity, perspective label, and priority scores while keeping `failure_chain` and `code_excerpt`) plus a ready-to-dispatch `skeptic_dispatch_prompt`.
+   - Delegate `skeptic_dispatch_prompt` to an isolated `SKEPTIC` subagent (`reviewer`, `investigator`, or `research`) rather than self-grading inside the proposer context.
+   - Surface the strongest hidden assumption, `broken_link` (`t0_trigger` | `t1_fault_state` | `t2_cascading_impact` | `unstated_assumption`), a concrete counterexample (with `evidence_ref`), or a contradiction (`contradicts_node_id`), then commit `action: "verdict"` (`SUPPORTED`, `CONTESTED`, or `FALSIFIED`).
 4. **Compile Falsification-First Test Plan (`zprobe_testplan`)**:
    - Compiles non-falsified, non-duplicate surviving risks into prioritized, signature-anchored test specs (`xunit`, `nunit`, `mstest`, `vitest`, `jest`, `node-test`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`, `node-assert`, or `z-vision` UI E2E assertion batches).
    - Every test spec pairs a `FailureTrigger` with an `ExpectedRedSignal` (`R_TDD`: prove the test fails before fixing or fails under fault injection).

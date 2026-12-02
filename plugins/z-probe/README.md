@@ -18,19 +18,20 @@
 - **No global hooks**: Contains no `hooks.json`; never blocks or intercepts `PreToolUse` / `PostToolUse`.
 - **Framework detection (`framework-detector.mjs`)**: Target-first ancestor walk supporting `xunit`, `nunit`, `mstest`, `dotnet-custom`, `vitest`, `jest`, `node-test`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`, `node-assert`, and `z-vision`.
 - **One-way optional integration**: Reads `z-token` symbol helpers and `z-brain` gotchas via guarded dynamic imports and degrades cleanly when absent.
+- **Multi-Perspective Adversarial Reasoning (`perspectives.mjs`)**: Supports 4 lenses (`ATTACKER`, `CHAOS_CONCURRENCY`, `DOMAIN_AUDITOR`, `SKEPTIC`) via `perspectives: true` (`--perspectives` on CLI), structured `T0 -> T1 -> T2` `failure_chain` validation, `+0.15` cross-lens convergence priority boost on canonical risks, and zero-leakage `skeptic_dispatch_prompt` generation for isolated subagent falsification.
 
 ## MCP Tools
 
-1. `zprobe_surface` — Runs Layer 1 + Layer 2 (plus Layer 3 when `deep: true`), detects frameworks and coverage gaps, pairs co-located or call-path anchors, and opens a SQLite session.
-2. `zprobe_branch` — Saves risk hypotheses to SQLite with trigram dedup, `source_ref` path/line checks, and severity floor protection (`severity >= 0.75`).
-3. `zprobe_challenge` — Emits metadata-stripped review envelopes with code excerpts (`prepare`) and records Skeptic verdicts (`SUPPORTED`, `CONTESTED`, `FALSIFIED`) (`verdict`).
-4. `zprobe_testplan` — Compiles surviving risks into prioritized test stub templates (`xunit`, `nunit`, `mstest`, `dotnet-custom`, `vitest`, `jest`, `node-test`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`, `node-assert`, `z-vision`).
+1. `zprobe_surface` — Runs Layer 1 + Layer 2 (plus Layer 3 when `deep: true`, and role-based exploration briefs when `perspectives: true`), detects frameworks and coverage gaps, pairs co-located or call-path anchors, and opens a SQLite session.
+2. `zprobe_branch` — Saves risk hypotheses (`perspective`, `T0 -> T1 -> T2` `failure_chain`) to SQLite with trigram dedup, cross-lens convergence priority boost (`+0.15`), `source_ref` path/line checks, and severity floor protection (`severity >= 0.75`).
+3. `zprobe_challenge` — Emits metadata-stripped review envelopes (hiding `_perspective` and priority scores while exposing `failure_chain` and code excerpts) plus `skeptic_dispatch_prompt` (`prepare`), and records Skeptic verdicts (`SUPPORTED`, `CONTESTED`, `FALSIFIED`) with `broken_link` notes (`verdict`).
+4. `zprobe_testplan` — Compiles surviving risks (weaving `T0 -> T1 -> T2` triggers, fault states, and red signals) into prioritized test stub templates (`xunit`, `nunit`, `mstest`, `dotnet-custom`, `vitest`, `jest`, `node-test`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`, `node-assert`, `z-vision`).
 5. `zprobe_record` — Logs execution outcomes (`CAUGHT_BUG`, `PASSED`, `FALSE_POSITIVE`) to adjust per-category precision weights.
 
 ## Standalone CLI
 
 ```bash
-node plugins/z-probe/scripts/cli.mjs surface src/OrderService.cs --deep
+node plugins/z-probe/scripts/cli.mjs surface src/OrderService.cs --deep --perspectives
 node plugins/z-probe/scripts/cli.mjs status
 node plugins/z-probe/scripts/cli.mjs testplan <session_id> --format markdown
 ```
