@@ -317,34 +317,10 @@ export function collectRealCoverage(cwd, targetFiles = []) {
 
 const BUGFIX_MSG_RE = /\b(fix|bug|race|deadlock|hotfix|revert|crash|leak|corrupt)\b/i;
 
-/**
- * Collects recent git commit churn and bugfix counts for targetFiles (timeout-bounded).
- * @param {string} cwd
- * @param {string[]} targetFiles
- */
-export function collectGitChurn(cwd, targetFiles = []) {
+function parseGitLogChurn(raw) {
   const out = {};
-  if (!cwd || targetFiles.length === 0 || !fs.existsSync(path.join(cwd, '.git'))) {
-    return out;
-  }
-
-  const relTargets = targetFiles
-    .map((f) => f.replace(/\\/g, '/').replace(/^\.\//, ''))
-    .slice(0, 20);
-
-  let raw = '';
-  try {
-    raw = cp.execFileSync(
-      'git',
-      ['log', '-n', '60', '--format=__COMMIT__\t%s', '--name-only', '--', ...relTargets],
-      { cwd, encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] }
-    );
-  } catch {
-    return out;
-  }
-
   let currentIsBugfix = false;
-  for (const rawLine of raw.split(/\r?\n/)) {
+  for (const rawLine of String(raw || '').split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
     if (line.startsWith('__COMMIT__\t')) {
@@ -357,4 +333,54 @@ export function collectGitChurn(cwd, targetFiles = []) {
     if (currentIsBugfix) out[norm].bugfix_commits += 1;
   }
   return out;
+}
+
+/**
+ * Collects recent git commit churn and bugfix counts for targetFiles (sync, timeout-bounded).
+ * @param {string} cwd
+ * @param {string[]} targetFiles
+ */
+export function collectGitChurn(cwd, targetFiles = []) {
+  if (!cwd || targetFiles.length === 0 || !fs.existsSync(path.join(cwd, '.git'))) {
+    return {};
+  }
+  const relTargets = targetFiles
+    .map((f) => f.replace(/\\/g, '/').replace(/^\.\//, ''))
+    .slice(0, 20);
+  try {
+    const raw = cp.execFileSync(
+      'git',
+      ['log', '-n', '60', '--format=__COMMIT__\t%s', '--name-only', '--', ...relTargets],
+      { cwd, encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    return parseGitLogChurn(raw);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Collects recent git commit churn asynchronously so it can run in parallel with static & graph analysis.
+ * @param {string} cwd
+ * @param {string[]} targetFiles
+ * @returns {Promise<Record<string, { commits: number, bugfix_commits: number }>>}
+ */
+export function collectGitChurnAsync(cwd, targetFiles = []) {
+  if (!cwd || targetFiles.length === 0 || !fs.existsSync(path.join(cwd, '.git'))) {
+    return Promise.resolve({});
+  }
+  const relTargets = targetFiles
+    .map((f) => f.replace(/\\/g, '/').replace(/^\.\//, ''))
+    .slice(0, 20);
+  return new Promise((resolve) => {
+    cp.execFile(
+      'git',
+      ['log', '-n', '60', '--format=__COMMIT__\t%s', '--name-only', '--', ...relTargets],
+      { cwd, encoding: 'utf8', timeout: 1500, windowsHide: true },
+      (err, stdout) => {
+        if (err || !stdout) return resolve({});
+        resolve(parseGitLogChurn(stdout));
+      }
+    );
+  });
 }

@@ -84,6 +84,50 @@ function readSymbolBody(cwd, fileLinesCache, relFile, startLine, endLine) {
   return lines.slice(lo, hi).join('\n');
 }
 
+function buildDiskCallerIndex(diskCacheDir, symbolsByFile, symbolsByName, addToMap) {
+  const diskCallersByTarget = new Map();
+  let bucketFiles = [];
+  try {
+    bucketFiles = fs.readdirSync(diskCacheDir).filter((f) => f.endsWith('.json'));
+  } catch {
+    return { bucketCount: 0, diskCallersByTarget };
+  }
+
+  for (const bf of bucketFiles) {
+    let bucket;
+    try {
+      bucket = JSON.parse(fs.readFileSync(path.join(diskCacheDir, bf), 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!bucket?.symbols) continue;
+    for (const entries of Object.values(bucket.symbols)) {
+      if (!Array.isArray(entries)) continue;
+      for (const entry of entries) {
+        const normFile = String(entry.file || '').replace(/\\/g, '/');
+        if (!symbolsByFile.has(normFile)) {
+          addToMap(symbolsByName, entry.name, { ...entry, file: normFile });
+        }
+        if (!Array.isArray(entry.calls) || entry.calls.length === 0) continue;
+        const callerRecord = {
+          caller: entry.name,
+          file: normFile,
+          line: entry.line,
+          endLine: entry.endLine || (entry.line + 40),
+          kind: entry.kind
+        };
+        for (const c of entry.calls) {
+          for (const base of getCalleeBaseNames(c)) {
+            if (!diskCallersByTarget.has(base)) diskCallersByTarget.set(base, []);
+            diskCallersByTarget.get(base).push(callerRecord);
+          }
+        }
+      }
+    }
+  }
+  return { bucketCount: bucketFiles.length, diskCallersByTarget };
+}
+
 /**
  * Builds an in-memory cross-file call graph and analyzes inter-procedural taint,
  * caller-side atomic guards, blast radius, and cross-file call edges.
@@ -131,19 +175,27 @@ export async function analyzeCallGraph({ cwd = process.cwd(), targetFiles = [], 
     }
   }
 
-  // Gather nearby code files in memory (up to 60 files) without writing cache to disk
-  const nearbyFiles = walkFiles(cwd, 60, [], {
-    maxDepth: 6,
-    filter: (_full, name) => CODE_FILE_RE.test(name)
-  });
-  for (const abs of nearbyFiles) {
-    const rel = normalizeRel(cwd, abs);
-    if (fileContents.has(rel)) continue;
-    try {
-      const text = fs.readFileSync(abs, 'utf8').slice(0, 128 * 1024);
-      fileLinesCache.set(rel, text.split(/\r?\n/));
-      fileContents.set(rel, text);
-    } catch {}
+  const diskCacheDir = path.join(cwd, '.z-plugin', 'cache', 'symbols');
+  let hasDiskCache = false;
+  try {
+    hasDiskCache = fs.existsSync(diskCacheDir) && fs.readdirSync(diskCacheDir).some((f) => f.endsWith('.json'));
+  } catch {}
+
+  // Only walk 60 nearby code files in memory when no pre-built z-token disk symbol cache exists
+  if (!hasDiskCache) {
+    const nearbyFiles = walkFiles(cwd, 60, [], {
+      maxDepth: 6,
+      filter: (_full, name) => CODE_FILE_RE.test(name)
+    });
+    for (const abs of nearbyFiles) {
+      const rel = normalizeRel(cwd, abs);
+      if (fileContents.has(rel)) continue;
+      try {
+        const text = fs.readFileSync(abs, 'utf8').slice(0, 128 * 1024);
+        fileLinesCache.set(rel, text.split(/\r?\n/));
+        fileContents.set(rel, text);
+      } catch {}
+    }
   }
 
   const symbolsByName = new Map();
@@ -179,18 +231,27 @@ export async function analyzeCallGraph({ cwd = process.cwd(), targetFiles = [], 
     }
   }
 
-  // Merge existing disk z-token cache callers if present (read-only)
-  const diskCacheDir = path.join(cwd, '.z-plugin', 'cache', 'symbols');
-  const hasDiskCache = fs.existsSync(diskCacheDir) && typeof symMod.getCallers === 'function';
+  // Single-pass disk cache index read (O(buckets) once instead of O(buckets * symbols))
+  const diskIndex = hasDiskCache
+    ? buildDiskCallerIndex(diskCacheDir, symbolsByFile, symbolsByName, addToMap)
+    : { bucketCount: 0, diskCallersByTarget: new Map() };
 
   function resolveCallersForSymbol(symbolName, targetRelFile = null) {
     const clean = String(symbolName || '').trim();
     const shortName = clean.includes('.') ? clean.split('.').pop() : clean;
     if (!shortName) return [];
+    const shortLower = shortName.toLowerCase();
+    const lookupKeys = [shortLower];
+    if (shortName.startsWith('I') && shortName.length > 2 && /^[A-Z]/.test(shortName[1])) {
+      lookupKeys.push(shortName.slice(1).toLowerCase());
+    } else {
+      lookupKeys.push(`i${shortLower}`);
+    }
+
     const seen = new Set();
     const out = [];
 
-    const memCallers = callersByName.get(shortName.toLowerCase()) || [];
+    const memCallers = callersByName.get(shortLower) || [];
     for (const c of memCallers) {
       if (targetRelFile && c.file === targetRelFile && c.name === shortName) continue;
       const key = `${c.file}:${c.name}:${c.line}`;
@@ -200,17 +261,17 @@ export async function analyzeCallGraph({ cwd = process.cwd(), targetFiles = [], 
       }
     }
 
-    if (hasDiskCache) {
-      try {
-        for (const dc of symMod.getCallers(cwd, shortName) || []) {
-          const normFile = String(dc.file || '').replace(/\\/g, '/');
-          const key = `${normFile}:${dc.caller}:${dc.line}`;
+    if (diskIndex.bucketCount > 0) {
+      for (const lk of lookupKeys) {
+        for (const dc of diskIndex.diskCallersByTarget.get(lk) || []) {
+          if (targetRelFile && dc.file === targetRelFile && dc.caller === shortName) continue;
+          const key = `${dc.file}:${dc.caller}:${dc.line}`;
           if (!seen.has(key)) {
             seen.add(key);
-            out.push({ caller: dc.caller, file: normFile, line: dc.line, endLine: dc.line + 40, kind: dc.kind });
+            out.push(dc);
           }
         }
-      } catch {}
+      }
     }
     return out;
   }

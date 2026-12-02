@@ -17,7 +17,7 @@ import {
   detectTestFramework
 } from './framework-detector.mjs';
 import { analyzeCallGraph } from './graph-analyzer.mjs';
-import { collectRealCoverage, collectGitChurn } from './evidence-collector.mjs';
+import { collectRealCoverage, collectGitChurnAsync } from './evidence-collector.mjs';
 import { runDeepAnalysis } from './deep-analyzer.mjs';
 
 export { detectTestFramework };
@@ -976,6 +976,7 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
   }
 
   const targetFiles = Array.from(fileLineMap.keys());
+  const gitChurnPromise = collectGitChurnAsync(cwd, targetFiles);
   const lineAnchors = [];
   const structuralFindings = [];
   const anchorsByAxis = {};
@@ -1106,11 +1107,11 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
     }
   }
 
-  // Layer 2: Real Coverage Reports (LCOV / Cobertura / Istanbul) + Git Churn
+  // Layer 2: Real Coverage Reports (LCOV / Cobertura / Istanbul) + Git Churn (already running in parallel)
   const detected = detectTestFramework(cwd, targetFiles);
   const coverage = findRelatedTestFiles(cwd, targetFiles, fullContextMap.size > 0 ? fullContextMap : fileLineMap);
   const realCoverage = collectRealCoverage(cwd, targetFiles);
-  const gitChurn = collectGitChurn(cwd, targetFiles);
+  const gitChurn = await gitChurnPromise;
 
   for (const [file, rc] of Object.entries(realCoverage)) {
     if (coverage[file]) {
