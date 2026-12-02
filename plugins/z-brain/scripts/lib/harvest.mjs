@@ -1,4 +1,4 @@
-import { getDb, insertAtom, updateAtom } from './db.mjs';
+import { getDb, insertAtom, updateAtom, transact } from './db.mjs';
 
 function extractTokens(str) {
   return new Set(
@@ -158,53 +158,54 @@ function harvestSingle(db, { input, project, tags, trust_level, evidence, files_
 
   const normProject = (project || 'global').toLowerCase();
 
-  // Smart Deduplication check
-  const existing = findSimilarAtom(db, question, normProject);
-  if (existing) {
-    updateAtom(db, existing.id, {
-      trust_level,
+  return transact(db, () => {
+    const existing = findSimilarAtom(db, question, normProject);
+    if (existing) {
+      updateAtom(db, existing.id, {
+        trust_level,
+        gotcha_fix: gotchaFix,
+        tags: tagList,
+        evidence: evidenceList,
+        files_touched: fileList
+      });
+      return {
+        success: true,
+        id: existing.id,
+        deduplicated: true,
+        project: normProject,
+        trust_level: (trust_level === 'verified_fact' || existing.trust_level === 'verified_fact') ? 'verified_fact' : (trust_level || existing.trust_level),
+        tags: tagList,
+        files_touched: fileList,
+        message: `Updated existing atom #${existing.id} with new evidence and tags (deduplicated).`
+      };
+    }
+
+    const atom = {
+      project_id: normProject,
+      scope: normProject === 'global' ? 'global' : 'project',
+      trust_level: trust_level || 'observation',
+      question,
+      answer,
       gotcha_fix: gotchaFix,
       tags: tagList,
       evidence: evidenceList,
-      files_touched: fileList
-    });
+      files_touched: fileList,
+      category: 'engineering_lesson',
+      confidence: trust_level === 'verified_fact' ? 0.95 : 0.7
+    };
+
+    const id = insertAtom(db, atom);
+
     return {
       success: true,
-      id: existing.id,
-      deduplicated: true,
-      project: normProject,
-      trust_level: (trust_level === 'verified_fact' || existing.trust_level === 'verified_fact') ? 'verified_fact' : (trust_level || existing.trust_level),
+      id,
+      atom: { id, ...atom },
+      project: atom.project_id,
+      trust_level: atom.trust_level,
       tags: tagList,
-      files_touched: fileList,
-      message: `Updated existing atom #${existing.id} with new evidence and tags (deduplicated).`
+      message: `Harvested atom #${id} successfully into Z-Brain SQLite.`
     };
-  }
-
-  const atom = {
-    project_id: normProject,
-    scope: normProject === 'global' ? 'global' : 'project',
-    trust_level: trust_level || 'observation',
-    question,
-    answer,
-    gotcha_fix: gotchaFix,
-    tags: tagList,
-    evidence: evidenceList,
-    files_touched: fileList,
-    category: 'engineering_lesson',
-    confidence: trust_level === 'verified_fact' ? 0.95 : 0.7
-  };
-
-  const id = insertAtom(db, atom);
-
-  return {
-    success: true,
-    id,
-    atom: { id, ...atom },
-    project: atom.project_id,
-    trust_level: atom.trust_level,
-    tags: tagList,
-    message: `Harvested atom #${id} successfully into Z-Brain SQLite.`
-  };
+  });
 }
 
 export { AsyncHarvestQueue, defaultHarvestQueue, enqueueHarvest } from './harvest-queue.mjs';

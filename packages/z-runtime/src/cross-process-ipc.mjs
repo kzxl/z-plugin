@@ -69,9 +69,7 @@ export class LocalIpcBridge {
       if (!fs.existsSync(this.lockDir)) {
         fs.mkdirSync(this.lockDir, { recursive: true });
       }
-      if (!fs.existsSync(this.eventStreamPath)) {
-        fs.writeFileSync(this.eventStreamPath, '', 'utf8');
-      }
+      fs.closeSync(fs.openSync(this.eventStreamPath, 'a'));
     } catch {}
   }
 

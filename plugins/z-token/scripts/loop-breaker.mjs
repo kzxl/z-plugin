@@ -11,6 +11,16 @@ import { loadConfig } from "./lib/config.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
+function writeJsonAtomic(filePath, obj) {
+  const tmp = `${filePath}.${process.pid}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(obj));
+    fs.renameSync(tmp, filePath);
+  } catch {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+  }
+}
+
 function readStdin() {
   return new Promise((resolve) => {
     let raw = "";
@@ -75,7 +85,7 @@ async function main() {
 
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(state));
+    writeJsonAtomic(file, state);
   } catch {}
 
   if (isAntigravity) {
@@ -86,7 +96,7 @@ async function main() {
   if (entry.count === threshold && !entry.warned) {
     entry.warned = true;
     try {
-      fs.writeFileSync(file, JSON.stringify(state));
+      writeJsonAtomic(file, state);
     } catch {}
     process.stdout.write(
       JSON.stringify({

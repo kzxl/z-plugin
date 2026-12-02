@@ -6,6 +6,17 @@
 import fs from "node:fs";
 import path from "node:path";
 
+function assertInsideWorkspace(cwd, relOrAbs) {
+  const root = path.resolve(cwd);
+  const resolved = path.isAbsolute(relOrAbs) ? path.resolve(relOrAbs) : path.resolve(root, relOrAbs);
+  const normRoot = process.platform === "win32" ? root.toLowerCase() : root;
+  const normTarget = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  if (normTarget !== normRoot && !normTarget.startsWith(normRoot + path.sep)) {
+    throw new Error(`Path traversal blocked: '${relOrAbs}' escapes workspace root.`);
+  }
+  return resolved;
+}
+
 function getSnapshotsDir(cwd) {
   const dir = path.join(cwd, ".zero-craft", "snapshots");
   if (!fs.existsSync(dir)) {
@@ -24,7 +35,7 @@ export function createCheckpoint(cwd, name = "checkpoint", filePaths = []) {
 
   const filesData = [];
   for (const relPath of filePaths) {
-    const fullPath = path.isAbsolute(relPath) ? relPath : path.join(cwd, relPath);
+    const fullPath = assertInsideWorkspace(cwd, relPath);
     if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
       filesData.push({
         path: path.relative(cwd, fullPath).replace(/\\/g, "/"),
@@ -92,7 +103,7 @@ export function restoreCheckpoint(cwd, idOrName) {
 
   const restoredFiles = [];
   for (const item of data.files) {
-    const targetPath = path.join(cwd, item.path);
+    const targetPath = assertInsideWorkspace(cwd, item.path);
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
     fs.writeFileSync(targetPath, item.content, "utf8");
     restoredFiles.push(item.path);

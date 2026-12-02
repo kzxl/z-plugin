@@ -26,18 +26,20 @@ try {
   assert.equal(manifest.name, 'z-plugin');
   assert.equal(manifest.version, meta.version);
   const config = JSON.parse(fs.readFileSync(path.join(unpacked, '.mcp.json'), 'utf8'));
-  assert.equal(Object.keys(config.mcpServers).length, 5);
-  assert.equal(fs.readdirSync(path.join(unpacked, 'skills')).length, 9);
+  assert.equal(Object.keys(config.mcpServers).length, 6);
+  assert.equal(fs.readdirSync(path.join(unpacked, 'skills')).length, 10);
   const files = fs.readdirSync(unpacked, { recursive: true }).filter(file => fs.statSync(path.join(unpacked, file)).isFile());
   assert(!files.some(file => /\.(sqlite|db|log)(?:$|-)|node_modules|hooks\.json|settings\.json/.test(file)));
   assert(files.includes(path.join('plugins', 'z-brain', 'scripts', 'lib', 'preflight.mjs')), 'z-brain preflight runtime is packaged');
   assert(files.includes(path.join('plugins', 'z-brain', 'scripts', 'lib', 'db-admin.mjs')), 'z-brain db admin runtime is packaged');
+  assert(files.includes(path.join('plugins', 'z-brain', 'scripts', 'lib', 'compaction.mjs')), 'z-brain compaction runtime is packaged');
+  assert(files.includes(path.join('plugins', 'z-probe', 'scripts', 'lib', 'probe-engine.mjs')), 'z-probe engine runtime is packaged');
   for (const file of files.filter(file => file.endsWith('.mjs'))) execFileSync(process.execPath, ['--check', path.join(unpacked, file)]);
   for (const [name, server] of Object.entries(config.mcpServers)) {
     assert.equal(server.command, 'node');
     assert.equal(server.cwd, undefined);
     const args = server.args.map(arg => arg.replace('${QODER_PLUGIN_ROOT}', unpacked));
-    const child = spawn(process.execPath, args, { cwd: temp, env: { ...process.env, HOME: temp, USERPROFILE: temp, Z_PLUGIN_WORKSPACE: workspace, ZBRAIN_DB_PATH: path.join(temp, 'brain.sqlite'), ZBRAIN_SYNONYMS_PATH: path.join(unpacked, 'plugins/z-brain/data/synonyms.json'), ZERO_TOKEN_CONFIG: path.join(temp, 'config.json'), TOKEN_DIET_CONFIG: path.join(temp, 'config.json'), ZERO_TOKEN_DATA: path.join(temp, 'ledger'), TOKEN_DIET_DATA: path.join(temp, 'ledger') }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, args, { cwd: temp, env: { ...process.env, HOME: temp, USERPROFILE: temp, Z_PLUGIN_WORKSPACE: workspace, ZBRAIN_DB_PATH: path.join(temp, 'brain.sqlite'), ZBRAIN_SYNONYMS_PATH: path.join(unpacked, 'plugins/z-brain/data/synonyms.json'), ZPROBE_DB_PATH: path.join(temp, 'probe.sqlite'), ZERO_TOKEN_CONFIG: path.join(temp, 'config.json'), TOKEN_DIET_CONFIG: path.join(temp, 'config.json'), ZERO_TOKEN_DATA: path.join(temp, 'ledger'), TOKEN_DIET_DATA: path.join(temp, 'ledger') }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stderr = '';
     child.stderr.on('data', data => { stderr += data; });
     const pending = new Map();
@@ -65,8 +67,9 @@ try {
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
       const list = await rpc('tools/list', {});
       assert(list.result?.tools?.length > 0);
-      const tool = name === 'z-token' ? 'outline' : { 'z-brain': 'zbrain_status', 'z-mind': 'zmind_status', 'z-gate': 'zgate_status', 'z-craft': 'zcraft_status' }[name];
-      const result = await rpc('tools/call', { name: tool, arguments: name === 'z-token' ? { path: '.' } : {} });
+      const tool = name === 'z-token' ? 'outline' : { 'z-brain': 'zbrain_status', 'z-mind': 'zmind_status', 'z-gate': 'zgate_status', 'z-craft': 'zcraft_status', 'z-probe': 'zprobe_surface' }[name];
+      const toolArgs = name === 'z-token' ? { path: '.' } : (name === 'z-probe' ? { files: ['sample.mjs'] } : {});
+      const result = await rpc('tools/call', { name: tool, arguments: toolArgs });
       assert(!result.error && !result.result?.isError, JSON.stringify(result));
       if (name === 'z-token') assert(JSON.stringify(result).includes('qoderFixture'), 'Workspace override was not used');
       if (name === 'z-brain') {
@@ -85,5 +88,5 @@ try {
   }
   console.log('Qoder ZIP structure, runtime syntax, isolated MCP startup and workspace override passed.');
 } finally {
-  fs.rmSync(temp, { recursive: true, force: true });
+  fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }

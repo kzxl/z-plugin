@@ -298,17 +298,7 @@ function clusterProjectAtoms(features, minClusterSize, similarityThreshold) {
  * synthesize consolidated canonical `verified_fact` atoms (`category: 'canonical_block'`),
  * and mark source atoms with `superseded_by = canonicalId` and `compacted_into = canonicalId`.
  */
-export function compactKnowledge({
-  db: customDb = null,
-  project = null,
-  minClusterSize = 3,
-  dryRun = false,
-  similarityThreshold = 0.45
-} = {}) {
-  const db = customDb || getDb();
-  const normProject = project && project !== 'all' ? String(project).trim().toLowerCase() : null;
-  const clusterFloor = Math.max(2, Number(minClusterSize) || 3);
-
+function runCompactionBody(db, normProject, clusterFloor, similarityThreshold, dryRun) {
   let sql = `
     SELECT * FROM knowledge_atoms
     WHERE superseded_by IS NULL
@@ -343,21 +333,18 @@ export function compactKnowledge({
 
       if (!dryRun) {
         const now = new Date().toISOString();
-        canonicalId = transact(db, () => {
-          const newId = insertAtom(db, canonicalAtom);
-          const updateStmt = db.prepare(`
-            UPDATE knowledge_atoms
-            SET superseded_by = ?,
-                compacted_into = ?,
-                valid_to = COALESCE(valid_to, ?),
-                updated_at = ?
-            WHERE id = ?
-          `);
-          for (const srcId of sourceIds) {
-            updateStmt.run(newId, newId, now, now, srcId);
-          }
-          return newId;
-        });
+        canonicalId = insertAtom(db, canonicalAtom);
+        const updateStmt = db.prepare(`
+          UPDATE knowledge_atoms
+          SET superseded_by = ?,
+              compacted_into = ?,
+              valid_to = COALESCE(valid_to, ?),
+              updated_at = ?
+          WHERE id = ?
+        `);
+        for (const srcId of sourceIds) {
+          updateStmt.run(canonicalId, canonicalId, now, now, srcId);
+        }
         canonicalCreated++;
       }
 
@@ -384,4 +371,21 @@ export function compactKnowledge({
     canonicalCreated,
     clusters: results
   };
+}
+
+export function compactKnowledge({
+  db: customDb = null,
+  project = null,
+  minClusterSize = 3,
+  dryRun = false,
+  similarityThreshold = 0.45
+} = {}) {
+  const db = customDb || getDb();
+  const normProject = project && project !== 'all' ? String(project).trim().toLowerCase() : null;
+  const clusterFloor = Math.max(2, Number(minClusterSize) || 3);
+
+  if (dryRun) {
+    return runCompactionBody(db, normProject, clusterFloor, similarityThreshold, true);
+  }
+  return transact(db, () => runCompactionBody(db, normProject, clusterFloor, similarityThreshold, false));
 }

@@ -319,6 +319,20 @@ ok(list.length >= 1 && list[0].name === 'v1_initial', 'listed correct checkpoint
 const restoreRes = restoreCheckpoint(tmpDir, 'v1_initial');
 ok(restoreRes.success && fs.readFileSync(testFile, 'utf8') === 'export const V1 = 1;', 'file successfully reverted to V1');
 
+const escapeSnapshotDir = path.join(tmpDir, '.zero-craft', 'snapshots');
+fs.writeFileSync(
+  path.join(escapeSnapshotDir, 'evil.json'),
+  JSON.stringify({ id: 'evil', name: 'evil', createdAt: new Date().toISOString(), files: [{ path: '../outside-escape.txt', content: 'pwn' }] }),
+  'utf8'
+);
+let traversalBlocked = false;
+try {
+  restoreCheckpoint(tmpDir, 'evil');
+} catch (err) {
+  traversalBlocked = /Path traversal blocked/i.test(err.message);
+}
+ok(traversalBlocked && !fs.existsSync(path.resolve(tmpDir, '../outside-escape.txt')), 'restoreCheckpoint blocks path traversal outside workspace');
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
 
 console.log('\nall z-craft canonical tests passed!');
