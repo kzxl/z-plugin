@@ -26,6 +26,13 @@ const FALLBACK_SINKS = {
 };
 
 const SANITIZER_NAME_RE = /(validate|sanitize|clean|escape|parse|tryparse|parameterize|encode|allowlist|whitelist|guard|check)/i;
+const BUILTIN_RECEIVER_RE = /^(?:process|console|math|json|object|array|number|string|boolean|date|promise|reflect|buffer|fs|path|os|crypto|url|util|assert|child_process)\./i;
+const AMBIGUOUS_METHOD_NAMES = new Set([
+  'write', 'read', 'log', 'error', 'warn', 'info', 'debug', 'get', 'set',
+  'add', 'has', 'delete', 'push', 'pop', 'map', 'filter', 'join', 'split',
+  'trim', 'slice', 'test', 'match', 'replace', 'close', 'open', 'send',
+  'emit', 'on', 'off', 'end', 'run', 'start', 'stop'
+]);
 
 let cachedSymbolMod;
 
@@ -276,16 +283,20 @@ export async function analyzeCallGraph({ cwd = process.cwd(), targetFiles = [], 
     return out;
   }
 
-  function lookupCandidates(name) {
+  function lookupCandidates(name, callerFile = null) {
     const clean = String(name || '').trim();
-    if (!clean) return [];
+    if (!clean || BUILTIN_RECEIVER_RE.test(clean)) return [];
     const shortName = clean.includes('.') ? clean.split('.').pop() : clean;
-    const out = [...(symbolsByName.get(shortName.toLowerCase()) || [])];
+    const shortLower = shortName.toLowerCase();
+    const out = [...(symbolsByName.get(shortLower) || [])];
     if (shortName.startsWith('I') && shortName.length > 2 && /^[A-Z]/.test(shortName[1])) {
       out.push(...(symbolsByName.get(shortName.slice(1).toLowerCase()) || []));
     }
     if (/(?:Command|Event|Notification)$/.test(shortName)) {
       out.push(...(symbolsByName.get(`${shortName}handler`.toLowerCase()) || []));
+    }
+    if (callerFile && AMBIGUOUS_METHOD_NAMES.has(shortLower)) {
+      return out.filter((s) => s.file === callerFile);
     }
     return out;
   }
@@ -310,6 +321,7 @@ export async function analyzeCallGraph({ cwd = process.cwd(), targetFiles = [], 
         const sanitizedHere = cur.sanitized || Boolean(cur.sym.hasGuard);
 
         for (const callee of cur.sym.calls || []) {
+          if (BUILTIN_RECEIVER_RE.test(String(callee || '').trim())) continue;
           const bases = getCalleeBaseNames(callee);
           const isSanitizer = bases.some((b) => SANITIZER_NAME_RE.test(b));
           const nextSanitized = sanitizedHere || isSanitizer;
@@ -332,7 +344,7 @@ export async function analyzeCallGraph({ cwd = process.cwd(), targetFiles = [], 
           }
 
           for (const base of bases) {
-            for (const nextSym of lookupCandidates(base)) {
+            for (const nextSym of lookupCandidates(base, cur.sym.file)) {
               if (nextSym.kind !== 'func' && nextSym.kind !== 'method') continue;
               const vKey = `${nextSym.file}:${nextSym.name.toLowerCase()}`;
               if (visited.has(vKey)) continue;
@@ -375,7 +387,7 @@ export async function analyzeCallGraph({ cwd = process.cwd(), targetFiles = [], 
         const direct = (st.calls || []).flatMap(getCalleeBaseNames);
         if (direct.includes(toShort.toLowerCase())) return `${fromShort}->${toShort}`;
         for (const mid of direct) {
-          for (const midSym of lookupCandidates(mid)) {
+          for (const midSym of lookupCandidates(mid, st.file)) {
             const hop2 = (midSym.calls || []).flatMap(getCalleeBaseNames);
             if (hop2.includes(toShort.toLowerCase())) {
               return `${fromShort}->${midSym.name}->${toShort}`;

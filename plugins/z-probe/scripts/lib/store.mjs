@@ -173,6 +173,7 @@ export function openStore(cwd = process.cwd()) {
   }
 
   let txDepth = 0;
+  let isClosed = false;
   const dirtySnapshots = new Set();
 
   function touchSessionSnapshot(sessionId) {
@@ -188,13 +189,13 @@ export function openStore(cwd = process.cwd()) {
 
   function transact(fn) {
     const isOuter = txDepth === 0;
+    let committed = false;
     if (isOuter) {
       db.exec('BEGIN IMMEDIATE;');
     }
     txDepth += 1;
     try {
       const result = fn();
-      txDepth -= 1;
       if (isOuter) {
         const ts = nowIso();
         for (const sid of dirtySnapshots) {
@@ -204,17 +205,23 @@ export function openStore(cwd = process.cwd()) {
         }
         dirtySnapshots.clear();
         db.exec('COMMIT;');
+        committed = true;
       }
       return result;
     } catch (err) {
-      txDepth -= 1;
-      if (isOuter) {
+      if (isOuter && !committed) {
         dirtySnapshots.clear();
         try {
           db.exec('ROLLBACK;');
-        } catch {}
+        } catch (rbErr) {
+          if (!/no transaction is active/i.test(String(rbErr?.message || ''))) {
+            throw rbErr;
+          }
+        }
       }
       throw err;
+    } finally {
+      txDepth = Math.max(0, txDepth - 1);
     }
   }
 
@@ -411,9 +418,11 @@ export function openStore(cwd = process.cwd()) {
   }
 
   function close() {
-    try {
+    if (isClosed) return;
+    isClosed = true;
+    if (db.isOpen !== false) {
       db.close();
-    } catch {}
+    }
   }
 
   return {

@@ -1499,6 +1499,101 @@ try {
     fs.rmSync(t25Dir, { recursive: true, force: true });
   }
 
+  // T27: txDepth rollback recovery, priority-first testplan sort, and built-in receiver taint suppression
+  const t27Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t27-'));
+  const t27Store = openStore(t27Dir);
+  const t27Engine = createProbeEngine({ cwd: t27Dir });
+  try {
+    // T27a: Store transact() recovers cleanly after a thrown error so subsequent transactions still commit
+    const sessRow = t27Store.createSession({ id: 't27-sess', workspace: t27Dir, title: 'T27 TX Recovery' });
+    assert.throws(() => {
+      t27Store.transact(() => {
+        t27Store.insertNode({
+          id: 't27-rolledback',
+          session_id: sessRow.id,
+          title: 'Should roll back',
+          mechanism: 'Failed tx',
+          axis_category: 'CONCURRENCY_LOCK',
+          epistemic_class: 'HYPOTHESIS',
+          producer_type: 'LLM_OPERATOR'
+        });
+        throw new Error('simulated tx failure');
+      });
+    }, /simulated tx failure/);
+    t27Store.transact(() => {
+      t27Store.insertNode({
+        id: 't27-committed',
+        session_id: sessRow.id,
+        title: 'Must commit after failed tx',
+        mechanism: 'Recovered tx',
+        axis_category: 'CONCURRENCY_LOCK',
+        epistemic_class: 'HYPOTHESIS',
+        producer_type: 'LLM_OPERATOR'
+      });
+    });
+    ok(
+      t27Store.getNode('t27-rolledback') === null && t27Store.getNode('t27-committed') !== null,
+      'T27a store.transact() rolls back cleanly and restores txDepth for subsequent transactions'
+    );
+
+    // T27b: compileTestPlan ranks converged priority_score ahead of slightly higher single-lens severity
+    fs.mkdirSync(path.join(t27Dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(t27Dir, 'src/Order.cs'), 'public class Order { public void Submit() {} }\n', 'utf8');
+    const s27 = await t27Engine.surface({ cwd: t27Dir, files: ['src/Order.cs'] });
+    t27Engine.branch({
+      session_id: s27.session_id,
+      hypotheses: [
+        {
+          id: 't27-single',
+          title: 'Single lens catastrophic risk',
+          mechanism: 'Single point validation gap during submission',
+          axis_category: 'DATA_BOUNDARY_PRECISION',
+          source_ref: 'src/Order.cs:1',
+          severity: 0.88,
+          perspective: 'DOMAIN_AUDITOR',
+          failure_chain: { t0_trigger: 'T0', t1_fault_state: 'T1', t2_cascading_impact: 'T2' }
+        },
+        {
+          id: 't27-conv',
+          title: 'Converged race condition during order submission',
+          mechanism: 'Concurrent calls bypass submission lock guard',
+          axis_category: 'CONCURRENCY_LOCK',
+          source_ref: 'src/Order.cs:1',
+          severity: 0.85,
+          perspective: 'ATTACKER',
+          failure_chain: { t0_trigger: 'T0', t1_fault_state: 'T1', t2_cascading_impact: 'T2' }
+        },
+        {
+          id: 't27-conv-2',
+          title: 'Converged race condition during order submission retry',
+          mechanism: 'Concurrent calls bypass submission lock guard',
+          axis_category: 'CONCURRENCY_LOCK',
+          source_ref: 'src/Order.cs:1',
+          severity: 0.85,
+          perspective: 'CHAOS_CONCURRENCY',
+          failure_chain: { t0_trigger: 'T0', t1_fault_state: 'T1', t2_cascading_impact: 'T2' }
+        }
+      ]
+    });
+    const t27Plan = t27Engine.testplan({ session_id: s27.session_id, framework: 'xunit', format: 'json' });
+    ok(
+      t27Plan.test_cases[0]?.node_id === 't27-conv' && t27Plan.test_cases[1]?.node_id === 't27-single',
+      'T27b compileTestPlan ranks converged priority_score before slightly higher single-lens severity'
+    );
+
+    // T27c: Built-in receivers (process.stdout.write, console.error) do not trigger false cross-file TAINT_DATAFLOW_SINK
+    const mcpScan = await scanSurface({ cwd: root, files: ['plugins/z-probe/scripts/mcp-server.mjs'] });
+    ok(
+      !mcpScan.structural_findings.some((f) => f.pattern_id === 'TAINT_DATAFLOW_SINK'),
+      'T27c mcp-server.mjs produces zero false TAINT_DATAFLOW_SINK via process.stdout.write or console.error'
+    );
+  } finally {
+    t27Engine.close();
+    t27Store.close();
+    t27Store.close(); // Verify idempotent double-close without empty catch
+    fs.rmSync(t27Dir, { recursive: true, force: true });
+  }
+
   console.log('\nall z-probe tests passed!');
 } finally {
   if (oldDbEnv === undefined) delete process.env.ZPROBE_DB_PATH;

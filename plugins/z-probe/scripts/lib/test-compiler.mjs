@@ -318,6 +318,25 @@ export function compileTestPlan({
     edges.filter((e) => e.relation === 'CONJUNCTION_OF').map((e) => e.target_id)
   );
 
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const perspSets = new Map();
+  for (const n of nodes) {
+    const set = new Set();
+    if (n.variables?._perspective) set.add(n.variables._perspective);
+    perspSets.set(n.id, set);
+  }
+  for (const e of edges) {
+    if (e.relation !== 'MERGES_WITH') continue;
+    const targetSet = perspSets.get(e.target_id);
+    const srcPersp = nodeById.get(e.source_id)?.variables?._perspective;
+    if (targetSet && srcPersp) targetSet.add(srcPersp);
+  }
+  const effectiveImpact = (n) => {
+    const convBonus = Math.min(0.30, Math.max(0, (perspSets.get(n.id)?.size || 0) - 1) * 0.15);
+    const isComp = conjunctionTargets.has(n.id) || (n.parent_ids && n.parent_ids.length >= 2);
+    return Number((Number(n.severity || 0) + convBonus + (isComp ? 0.05 : 0)).toFixed(6));
+  };
+
   const lifecycleWeight = {
     SUPPORTED: 3,
     CONTESTED: 2,
@@ -334,9 +353,8 @@ export function compileTestPlan({
       const aLife = lifecycleWeight[a.lifecycle] || 0;
       const bLife = lifecycleWeight[b.lifecycle] || 0;
       if (aLife !== bLife) return bLife - aLife;
-      if (Number(b.severity) !== Number(a.severity)) {
-        return Number(b.severity) - Number(a.severity);
-      }
+      const impactDiff = effectiveImpact(b) - effectiveImpact(a);
+      if (impactDiff !== 0) return impactDiff;
       return Number(b.priority_score) - Number(a.priority_score);
     });
 

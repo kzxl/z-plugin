@@ -506,12 +506,14 @@ export function createProbeEngine(options = {}) {
       secondaryFrameworks
     });
 
-    for (const tc of plan.test_cases) {
-      activeStore.upsertTestCase({
-        session_id: sessionId,
-        ...tc
-      });
-    }
+    activeStore.transact(() => {
+      for (const tc of plan.test_cases) {
+        activeStore.upsertTestCase({
+          session_id: sessionId,
+          ...tc
+        });
+      }
+    });
 
     if (args.format === 'markdown') {
       return {
