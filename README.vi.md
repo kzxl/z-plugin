@@ -4,7 +4,7 @@
 [![Môi trường](https://img.shields.io/badge/Runtime-Node.js%2022+-339933?logo=node.js)](https://nodejs.org)
 [![Nền tảng](https://img.shields.io/badge/N%E1%BB%81n%20t%E1%BA%A3ng-Cursor%20%7C%20Claude%20Code%20%7C%20Antigravity%20%7C%20ZCode%20%7C%20Qoder%20%7C%20Windsurf-FF6F00)](https://github.com/kzxl/z-plugin)
 [![Giao thức](https://img.shields.io/badge/Giao%20th%E1%BB%A9c-MCP%20JSON--RPC%202.0-8A2BE2)](https://modelcontextprotocol.io)
-[![Kiểm thử](https://img.shields.io/badge/Tests-32%20b%E1%BB%99%20test%20%7C%20790%2B%20assertions-brightgreen)](package.json)
+[![Kiểm thử](https://img.shields.io/badge/Tests-33%20b%E1%BB%99%20test%20%7C%20840%2B%20assertions-brightgreen)](package.json)
 [![Giấy phép](https://img.shields.io/badge/Gi%E1%BA%A5y%20ph%C3%A9p-MIT-blue.svg)](LICENSE)
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [Lộ trình phát triển](ROADMAP.md) · [Lịch sử cập nhật](CHANGELOG.md)
@@ -33,6 +33,9 @@ npx @kzxl/z-plugin route "Sửa lỗi deadlock đồng bộ tồn kho" --file sr
 
 # Review diff bảo mật, NEV, Anti-Slop chuẩn hóa và bài học cũ
 npx @kzxl/z-plugin review
+
+# Quét bề mặt rủi ro & lỗ hổng độ phủ test (Falsification-First)
+npx @kzxl/z-plugin probe src/OrderService.cs
 
 # Quét Anti-Slop theo git diff hoặc đo tương phản token CSS chuẩn WCAG 2.1 AA
 npx @kzxl/z-plugin lint --diff
@@ -68,10 +71,11 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 | **AI "mất trí nhớ" (Amnesia):** Cứ mở phiên chat mới là agent lại quên hết kinh nghiệm xử lý lỗi, lặp lại cùng một sai lầm cũ. | **Bộ nhớ dài hạn (`z-brain`):** Lưu trữ SQLite WAL cục bộ với tìm kiếm lai BM25 + Trigram để gọi lại bài học cũ tức thì. | **Học liên tục** |
 | **Code rác & AI Slop:** Agent tự ý chèn màu gradient tím neon, shadow quá khổ, tạo nút bấm chết (`onClick={() => {}}`). | **Anti-Slop AST Linter (`z-craft`):** Bắt buộc tuân thủ token màu của dự án và ma trận 4 trạng thái giao diện (4-State UX). | **Điểm chuẩn $\ge$ 90/100** |
 | **Tự động hóa Desktop bị mù giao diện:** Agent click lệch DPI, chiếm dụng chuột người dùng hoặc bó tay trước control không có nhãn UIA. | **Cánh tay Desktop Độc lập (`z-vision`):** Host C# 5 tự biên dịch kèm `dhash`, định vị UIA/OCR/SoM, `mode: "auto"` (`virtual`/`pen`/`physical`) và HUD khóa vùng nhập. | **Batch 200 bước 1-RPC** |
+| **Test chỉ phủ Happy-Path & Điểm mù:** Agent sinh test dễ dãi luôn pass, bỏ sót race condition TOCTOU hoặc lỗi tương tác kép. | **Khám phá Rủi ro & Ma trận Test (`z-probe`):** Quét Zwicky 7 trục, phản biện mù, bảo vệ rủi ro thảm họa và đặc tả test bác bỏ lỗi. | **Falsification-First** |
 
 ---
 
-## 🧩 6 Siêu năng lực cốt lõi
+## 🧩 7 Siêu năng lực cốt lõi
 
 ```
                     ┌──────────────────────────────────────────────┐
@@ -87,10 +91,10 @@ powershell -ExecutionPolicy Bypass -File install.ps1
              │ Tiết kiệm    │   │ Bộ nhớ dài hạn│ │   │ Diệt AI Slop │
              │ token & AST  │   │ SQLite FTS5  │ │    │ 4-State UX   │
              └──────────────┘   └──────────────┘ │    └──────────────┘
-                    ┌────────────────────────────▼───────┬────────────────┐
-                    │        z-mind  &  z-gate           │    z-vision    │
-                    │ Chuẩn mực kỹ thuật & Kiểm soát     │ Thị giác Win32 │
-                    └────────────────────────────────────┴────────────────┘
+             ┌─────────────────────────┬─────────▼──────────┬────────────────┐
+             │     z-mind & z-gate     │      z-probe       │    z-vision    │
+             │ Chuẩn mực & Kiểm soát   │ Rủi ro & Test Gen  │ Thị giác Win32 │
+             └─────────────────────────┴────────────────────┴────────────────┘
 ```
 
 ### 1. 🛡️ `z-token` — Tường lửa Token & Phân tích Call-Graph
@@ -134,6 +138,11 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 - **Batch 200 bước 1-RPC, Rẽ nhánh & Macro (`zvision_plan`):** Thực thi `plan_batch` kèm `retry` từng bước, bộ chờ UIA/OCR/pixel/template, rẽ nhánh điều kiện `if_*`, kiểm chứng E2E `assert_*`, và phát lại macro tham số hóa tốn 0 token (`macro_action`).
 - **Phân tích Trực quan & Audit Log Đã che Bí mật (`zvision_analyze`):** Đọc bảng phân trang (`extract_table` + `auto_scroll`), đọc/ghi `clipboard` (`text`/`image`/`files`), so khớp mẫu đa tỉ lệ (`match_template`), vector hóa ảnh raster, và ghi nhật ký JSONL đã che thông tin nhạy cảm.
 
+### 7. 🔬 `z-probe` — Khám phá Rủi ro Đối nghịch & Ma trận Test Bác bỏ Lỗi
+- **Quét Zwicky 7 trục & Phát hiện Lỗi Cấu trúc:** Trích xuất neo `FACT` theo `file:line`, bắt thiếu `try/finally` (`MISSING_FINALLY_GUARD`), race check-then-act (`TOCTOU_CHECK_THEN_ACT`), và phát hiện bộ test chỉ phủ happy-path hoặc mock chết.
+- **Chống Tự huyễn & Bảo vệ Tail-Risk:** Khóa 6 lớp nhận thức luận (cấm LLM tự phong `FACT`), gộp trùng trigram cosine, tổng hợp lỗi kép (`CONJUNCTION_OF`), và giữ ngưỡng thảm họa (`severity >= 0.75`).
+- **Phản biện Mù & Đặc tả Test (`zprobe_challenge`, `zprobe_testplan`, `zprobe_record`):** Tạo phong bì mù cho Skeptic phản biện, biên dịch skeleton test (`FailureTrigger` + `ExpectedRedSignal`) cho `xunit`/`nunit`/`vitest`/`jest`/`pytest`/`z-vision`, và hiệu chuẩn độ chính xác theo trục.
+
 ---
 
 ## 📦 Các module & Extension trong Monorepo
@@ -147,6 +156,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 | [**`z-gate`**](plugins/z-gate) | **Plugin** | `1.12.0` | **Cổng an toàn & Review:** Phân tích luồng Taint, Tận dụng helper có sẵn (`R_REUSE`), Audit diff trước khi commit, Git PreToolUse hook. |
 | [**`z-craft`**](plugins/z-craft) | **Plugin** | `1.12.0` | **Tay nghề phần mềm (Craftsmanship):** Linter diệt AI slop, Sinh đặc tả UX 4 trạng thái, Canvas topology đồ thị lực SVG, Snapshot giao diện. |
 | [**`z-vision`**](plugins/z-vision) | **Plugin** | `1.12.0` | **Thị giác Desktop & Cánh tay Tác vụ:** Host C# 0 dependency, dHash/UIA/WinRT OCR/SoM, điều khiển auto/virtual/pen/physical, HUD khóa vùng nhập, batch 200 bước kèm macro/assertion và audit log đã che bí mật. |
+| [**`z-probe`**](plugins/z-probe) | **Plugin** | `1.12.0` | **Khám phá Rủi ro & Ma trận Test:** Đồ thị PDAG SQLite cục bộ theo workspace, quét 7 trục + TOCTOU/`finally`, phản biện mù, đặc tả test bác bỏ lỗi và hiệu chuẩn bắt bug. |
 | [**`dlc-erp`**](extensions/dlc-erp) | **DLC** | `1.12.0` | **Phần mở rộng ERP:** Kiểm toán số học tài chính (`decimal` vs `double`), Quy trình bàn giao kho WMS 2 bước, Khóa chống xung đột SQL `UPDLOCK`. |
 
 ---
@@ -164,7 +174,7 @@ npm run test:qoder
 
 Gói được tạo tại `dist/z-plugin-qoder-<phiên bản>.zip` (cũng được đính kèm trong mỗi GitHub Release), với `.qoder-plugin/plugin.json` ở gốc ZIP. Nhập ZIP bằng trình cài Plugin của Qoder; script đóng gói không cài đặt hoặc thay đổi cấu hình người dùng. Nếu ZIP đã tồn tại, script từ chối ghi đè: di chuyển bản cũ trước khi đóng gói lại.
 
-Gói gồm 5 MCP server và 9 Skill được điều chỉnh cho Qoder. MCP sử dụng `${QODER_PLUGIN_ROOT}`; mặc định công cụ làm việc trong thư mục hiện tại của tiến trình do host cung cấp. Nếu host không khởi chạy trong workspace dự án, đặt biến môi trường `Z_PLUGIN_WORKSPACE` thành đường dẫn dự án tuyệt đối trước khi khởi chạy Qoder. Giữ nguyên các biến cấu hình như `ZBRAIN_DB_PATH`, `ZERO_TOKEN_CONFIG` và `ZERO_TOKEN_DATA` khi cần vị trí dữ liệu riêng.
+Gói gồm 6 MCP server và 10 Skill được điều chỉnh cho Qoder. MCP sử dụng `${QODER_PLUGIN_ROOT}`; mặc định công cụ làm việc trong thư mục hiện tại của tiến trình do host cung cấp. Nếu host không khởi chạy trong workspace dự án, đặt biến môi trường `Z_PLUGIN_WORKSPACE` thành đường dẫn dự án tuyệt đối trước khi khởi chạy Qoder. Giữ nguyên các biến cấu hình như `ZBRAIN_DB_PATH`, `ZERO_TOKEN_CONFIG` và `ZERO_TOKEN_DATA` khi cần vị trí dữ liệu riêng.
 
 Gói không chứa hooks, agents, commands, UI registration, DLC ERP hoặc cấu hình riêng của máy; không tự tải extension từ thư mục Antigravity/ZCode. Không dùng `install.ps1` để cài Qoder. Skill không tự lưu memory, commit, cài Git hook hoặc khôi phục checkpoint. `zmind_init` vẫn dùng template host cũ nên không chạy tự động.
 
@@ -234,13 +244,13 @@ z-plugin dashboard --serve --open
 
 ## 🧪 Kiểm thử & Bằng chứng thực nghiệm (`R_PROOF`)
 
-Toàn bộ các gói và module đều được kiểm chứng độc lập bởi 32 bộ kiểm thử tự động đạt tiêu chuẩn Level 3+:
+Toàn bộ các gói và module đều được kiểm chứng độc lập bởi 33 bộ kiểm thử tự động đạt tiêu chuẩn Level 3+:
 
 ```bash
 # Kiểm tra cú pháp toàn bộ monorepo
 npm run check
 
-# Chạy toàn bộ 32 bộ test (hơn 790 assertions thành công)
+# Chạy toàn bộ 33 bộ test (hơn 840 assertions thành công)
 npm test
 
 # Đóng gói và kiểm tra ZIP plugin cho Qoder
