@@ -530,6 +530,419 @@ try {
     `T15b fixed compaction.mjs & harvest.mjs report 0 structural findings (got ${fixedBrainScan.structural_findings.length})`
   );
 
+  // T16: P0 Target-First Polyglot Framework Detection
+  const t16Root = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t16-'));
+  try {
+    // T16a: MSTest .csproj detects 'mstest' (not 'xunit') and compiles [TestMethod]
+    const msDir = path.join(t16Root, 'mstest-proj');
+    fs.mkdirSync(path.join(msDir, 'Tests'), { recursive: true });
+    fs.writeFileSync(
+      path.join(msDir, 'Tests', 'App.Tests.csproj'),
+      '<Project><ItemGroup><PackageReference Include="MSTest.TestFramework" Version="3.1.0" /></ItemGroup></Project>\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(msDir, 'OrderSvc.cs'), 'public class OrderSvc { public void Save() { var x = items[0]; } }\n', 'utf8');
+    const msEngine = createProbeEngine({ cwd: msDir });
+    try {
+      const msSurf = await msEngine.surface({ cwd: msDir, files: ['OrderSvc.cs'] });
+      ok(msSurf.framework === 'mstest', `T16a MSTest .csproj detects mstest (got ${msSurf.framework})`);
+      msEngine.branch({
+        session_id: msSurf.session_id,
+        hypotheses: [{
+          id: 'h_ms',
+          title: 'Empty items throws IndexOutOfRange',
+          mechanism: 'Direct items[0] access without length check',
+          axis_category: 'DATA_BOUNDARY_PRECISION',
+          source_ref: 'OrderSvc.cs:1',
+          severity: 0.80
+        }]
+      });
+      const msPlan = msEngine.testplan({ session_id: msSurf.session_id });
+      ok(msPlan.test_cases[0]?.skeleton.includes('[TestMethod]'), 'T16a-2 mstest compiles [TestMethod] skeleton');
+    } finally {
+      msEngine.close();
+    }
+
+    // T16b: Polyglot monorepo — scanning frontend/src/App.tsx picks vitest, not root xunit
+    const polyDir = path.join(t16Root, 'poly');
+    fs.mkdirSync(path.join(polyDir, 'frontend', 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(polyDir, 'Backend.Tests.csproj'),
+      '<Project><ItemGroup><PackageReference Include="xunit" Version="2.9.0" /></ItemGroup></Project>\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(polyDir, 'frontend', 'vitest.config.ts'), 'export default {};\n', 'utf8');
+    fs.writeFileSync(path.join(polyDir, 'frontend', 'src', 'App.tsx'), 'export function App() { useEffect(() => {}, []); }\n', 'utf8');
+    const polyScan = await scanSurface({ cwd: polyDir, files: ['frontend/src/App.tsx'] });
+    ok(polyScan.framework === 'vitest', `T16b polyglot frontend target detects vitest over root xunit (got ${polyScan.framework})`);
+
+    // T16c: C# file with production .csproj only falls back to xunit, not node-assert
+    const csNoTestDir = path.join(t16Root, 'cs-notest');
+    fs.mkdirSync(csNoTestDir, { recursive: true });
+    fs.writeFileSync(path.join(csNoTestDir, 'Core.csproj'), '<Project Sdk="Microsoft.NET.Sdk"></Project>\n', 'utf8');
+    fs.writeFileSync(path.join(csNoTestDir, 'Repo.cs'), 'public class Repo { public async Task Save() { await Task.Delay(1); } }\n', 'utf8');
+    const csNoTestScan = await scanSurface({ cwd: csNoTestDir, files: ['Repo.cs'] });
+    ok(csNoTestScan.framework === 'xunit', `T16c C# target without test csproj falls back to xunit (got ${csNoTestScan.framework})`);
+
+    // T16d: 450 noise files in .z-plugin/cache/ do not truncate NUnit test csproj detection
+    const noiseRepo = path.join(t16Root, 'noisy-nunit');
+    fs.mkdirSync(path.join(noiseRepo, '.z-plugin', 'cache'), { recursive: true });
+    fs.mkdirSync(path.join(noiseRepo, 'tests'), { recursive: true });
+    fs.mkdirSync(path.join(noiseRepo, 'src'), { recursive: true });
+    for (let i = 0; i < 450; i += 1) {
+      fs.writeFileSync(path.join(noiseRepo, '.z-plugin', 'cache', `c_${i}.json`), '{}', 'utf8');
+    }
+    fs.writeFileSync(
+      path.join(noiseRepo, 'tests', 'App.Tests.csproj'),
+      '<Project><ItemGroup><PackageReference Include="NUnit" Version="4.0.0" /></ItemGroup></Project>\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(noiseRepo, 'src', 'Worker.cs'), 'public class Worker { public void Run() { var a = x[0]; } }\n', 'utf8');
+    const nunitScan = await scanSurface({ cwd: noiseRepo, files: ['src/Worker.cs'] });
+    ok(nunitScan.framework === 'nunit', `T16d 450 cache files do not hide NUnit csproj (got ${nunitScan.framework})`);
+
+    // T16e: package.json scripts.test "node --test" -> node-test; Go + go.mod -> go-test
+    const nodeTestDir = path.join(t16Root, 'node-test-repo');
+    fs.mkdirSync(nodeTestDir, { recursive: true });
+    fs.writeFileSync(path.join(nodeTestDir, 'package.json'), JSON.stringify({ name: 'nt', scripts: { test: 'node --test' } }), 'utf8');
+    fs.writeFileSync(path.join(nodeTestDir, 'calc.mjs'), 'export function div(a, b) { return a / b; }\n', 'utf8');
+    const ntScan = await scanSurface({ cwd: nodeTestDir, files: ['calc.mjs'] });
+    ok(ntScan.framework === 'node-test', `T16e scripts.test "node --test" detects node-test (got ${ntScan.framework})`);
+
+    const goDir = path.join(t16Root, 'go-repo');
+    fs.mkdirSync(goDir, { recursive: true });
+    fs.writeFileSync(path.join(goDir, 'go.mod'), 'module example.com/app\n', 'utf8');
+    fs.writeFileSync(path.join(goDir, 'main.go'), 'package main\nfunc Div(a, b int) int { return a / b }\n', 'utf8');
+    const goScan = await scanSurface({ cwd: goDir, files: ['main.go'] });
+    ok(goScan.framework === 'go-test', `T16e-2 go.mod + .go detects go-test (got ${goScan.framework})`);
+
+    // T16f: WinForms Views/OrderForm.cs with NUnit activates z-vision and routes UI_INTERACTION_EDGE to z-vision
+    const wfDir = path.join(t16Root, 'winforms-nunit');
+    fs.mkdirSync(path.join(wfDir, 'Views'), { recursive: true });
+    fs.writeFileSync(
+      path.join(wfDir, 'App.Tests.csproj'),
+      '<Project><ItemGroup><PackageReference Include="NUnit" Version="4.0.0" /></ItemGroup></Project>\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(wfDir, 'Views', 'OrderForm.cs'),
+      'using System.Windows.Forms;\npublic partial class OrderForm : Form {\n  public OrderForm() { InitializeComponent(); btnSave.Click += OnSave; }\n  private void OnSave(object s, EventArgs e) { BeginInvoke(() => {}); }\n}\n',
+      'utf8'
+    );
+    const wfEngine = createProbeEngine({ cwd: wfDir });
+    try {
+      const wfSurf = await wfEngine.surface({ cwd: wfDir, files: ['Views/OrderForm.cs'] });
+      ok(
+        wfSurf.framework === 'nunit' && wfSurf.secondary_frameworks.includes('z-vision'),
+        `T16f WinForms .cs + NUnit enables z-vision secondary (fw=${wfSurf.framework}, sec=${wfSurf.secondary_frameworks})`
+      );
+      wfEngine.branch({
+        session_id: wfSurf.session_id,
+        hypotheses: [{
+          id: 'h_ui',
+          title: 'Double click save triggers duplicate submit',
+          mechanism: 'Save button lacks in-flight disable guard during async submit',
+          axis_category: 'UI_INTERACTION_EDGE',
+          source_ref: 'Views/OrderForm.cs:3',
+          severity: 0.78
+        }]
+      });
+      const wfPlan = wfEngine.testplan({ session_id: wfSurf.session_id });
+      ok(wfPlan.test_cases[0]?.framework === 'z-vision', `T16f-2 UI_INTERACTION_EDGE routes to z-vision (got ${wfPlan.test_cases[0]?.framework})`);
+    } finally {
+      wfEngine.close();
+    }
+  } finally {
+    fs.rmSync(t16Root, { recursive: true, force: true });
+  }
+
+  // T17: P1 Multi-axis matching, >500-line scanning, multiline empty catch, SemaphoreSlim/using guard, string stripping
+  const t17Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t17-'));
+  try {
+    const multiRel = 'src/multi.cs';
+    fs.mkdirSync(path.join(t17Dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(t17Dir, multiRel),
+      [
+        'public class MultiService {',
+        '  public async Task RunAsync(string id) {',
+        '    await db.ExecuteNonQueryAsync($"DELETE FROM Orders WHERE Id = {id}");',
+        '  }',
+        '}'
+      ].join('\n'),
+      'utf8'
+    );
+    const multiScan = await scanSurface({ cwd: t17Dir, files: [multiRel] });
+    const axesHit = new Set(multiScan.active_axes.map((a) => a.axis));
+    ok(
+      axesHit.has('CONCURRENCY_LOCK') &&
+      axesHit.has('DB_TRANSACTION_CONSISTENCY') &&
+      axesHit.has('AUTH_SECURITY_INJECTION'),
+      `T17a single line populates all 3 matching axes (${Array.from(axesHit).join(', ')})`
+    );
+
+    // T17b: 620-line file detects risk at line 605 without silent 500-line truncation
+    const longRel = 'src/long-file.mjs';
+    const longLines = Array.from({ length: 604 }, (_, i) => `export const c${i} = ${i};`);
+    longLines.push('export function tailDivide(a, b) { return a / b; }');
+    for (let i = 0; i < 15; i += 1) longLines.push(`export const pad${i} = ${i};`);
+    fs.writeFileSync(path.join(t17Dir, longRel), longLines.join('\n'), 'utf8');
+    const longScan = await scanSurface({ cwd: t17Dir, files: [longRel] });
+    ok(
+      longScan.anchors.some((a) => a.source_ref === `${longRel}:605`),
+      'T17b scans past line 500 and detects risk at line 605'
+    );
+
+    // T17c: Multi-line empty catch vs non-empty catch
+    const catchRel = 'src/catches.mjs';
+    fs.writeFileSync(
+      path.join(t17Dir, catchRel),
+      [
+        'export function badCatch() {',
+        '  try { risky(); } catch (err) {',
+        '    // swallowed silently',
+        '  }',
+        '}',
+        'export function safeCatch() {',
+        '  try { risky(); } catch { return []; }',
+        '}'
+      ].join('\n'),
+      'utf8'
+    );
+    const catchScan = await scanSurface({ cwd: t17Dir, files: [catchRel] });
+    const emptyCatches = catchScan.structural_findings.filter((f) => f.pattern_id === 'EMPTY_CATCH_SWALLOW');
+    ok(
+      emptyCatches.length === 1 && emptyCatches[0].source_ref === `${catchRel}:2`,
+      'T17c detects multi-line empty catch and ignores non-empty catch { return []; }'
+    );
+
+    // T17d: SemaphoreSlim.WaitAsync() without finally and inner using() not masking this.busy = true
+    const guardRel = 'src/guards.cs';
+    fs.writeFileSync(
+      path.join(t17Dir, guardRel),
+      [
+        'public class Guarded {',
+        '  private bool _busy;',
+        '  public async Task LockAsync() {',
+        '    await _gate.WaitAsync();',
+        '    await DoWorkAsync();',
+        '    _gate.Release();',
+        '  }',
+        '  public void RunWithInnerUsing() {',
+        '    this._busy = true;',
+        '    using (var cmd = new SqlCommand()) { Execute(); }',
+        '    this._busy = false;',
+        '  }',
+        '}'
+      ].join('\n'),
+      'utf8'
+    );
+    const guardScan = await scanSurface({ cwd: t17Dir, files: [guardRel] });
+    const guardHits = guardScan.structural_findings.filter((f) => f.pattern_id === 'MISSING_FINALLY_GUARD');
+    ok(
+      guardHits.some((f) => f.source_ref.endsWith(':4')) &&
+      guardHits.some((f) => f.source_ref.endsWith(':9')),
+      'T17d detects SemaphoreSlim.WaitAsync without finally and ignores unrelated inner using()'
+    );
+
+    // T17e: String/regex literals mentioning useEffect and INSERT INTO produce zero false-positive anchors
+    const litRel = 'src/literals.mjs';
+    fs.writeFileSync(
+      path.join(t17Dir, litRel),
+      [
+        "export const DOC = 'Remember useEffect cleanup and INSERT INTO logging';",
+        'export const RE = /\\b(useEffect|INSERT\\s+INTO)\\b/;'
+      ].join('\n'),
+      'utf8'
+    );
+    const litScan = await scanSurface({ cwd: t17Dir, files: [litRel] });
+    ok(litScan.active_axes.length === 0, `T17e string/regex literals produce 0 false-positive axes (got ${litScan.active_axes.length})`);
+  } finally {
+    fs.rmSync(t17Dir, { recursive: true, force: true });
+  }
+
+  // T18: P1 Diff-aware deleted-guard regression & full-function context recovery
+  const t18Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t18-'));
+  try {
+    const delDiff = [
+      '--- a/src/Locking.cs',
+      '+++ b/src/Locking.cs',
+      '@@ -10,5 +10,4 @@',
+      ' public void Save() {',
+      '-  lock (_gate) {',
+      '-    WriteRow();',
+      '-  }',
+      '+  WriteRow();',
+      ' }'
+    ].join('\n');
+    const delScan = await scanSurface({ cwd: t18Dir, diff: delDiff });
+    ok(
+      delScan.structural_findings.some((f) => f.pattern_id === 'DELETED_GUARD_REGRESSION'),
+      'T18a detects DELETED_GUARD_REGRESSION when diff removes lock(_gate)'
+    );
+
+    fs.mkdirSync(path.join(t18Dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(t18Dir, 'src', 'Worker.mjs'),
+      [
+        'export async function processJob(job) {',
+        '  this.busy = true;',
+        '  try {',
+        '    await stepOne(job);',
+        '    await stepTwo(job);',
+        '  } finally {',
+        '    this.busy = false;',
+        '  }',
+        '}'
+      ].join('\n'),
+      'utf8'
+    );
+    const ctxDiff = [
+      '--- a/src/Worker.mjs',
+      '+++ b/src/Worker.mjs',
+      '@@ -2,4 +2,5 @@',
+      '   this.busy = true;',
+      '   try {',
+      '     await stepOne(job);',
+      '+    await stepTwo(job);',
+      '   } finally {'
+    ].join('\n');
+    const ctxScan = await scanSurface({ cwd: t18Dir, diff: ctxDiff });
+    ok(
+      !ctxScan.structural_findings.some((f) => f.pattern_id === 'MISSING_FINALLY_GUARD'),
+      'T18b diff context recovery resolves enclosing try/finally on disk without false MISSING_FINALLY_GUARD'
+    );
+  } finally {
+    fs.rmSync(t18Dir, { recursive: true, force: true });
+  }
+
+  // T19: P2 Coverage & Dead-Mock accuracy
+  const t19Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t19-'));
+  try {
+    fs.mkdirSync(path.join(t19Dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(t19Dir, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(t19Dir, 'src', 'alpha.mjs'), 'export function computeAlpha(x) { return x + 1; }\n', 'utf8');
+    fs.writeFileSync(
+      path.join(t19Dir, 'tests', 'alpha.test.mjs'),
+      [
+        "import { computeAlpha } from '../src/alpha.mjs';",
+        "const fixture = 'class MockGhost {}';",
+        "if (computeAlpha(1) !== 2) throw new Error('fail');",
+        'void fixture;'
+      ].join('\n'),
+      'utf8'
+    );
+    const covA = await scanSurface({ cwd: t19Dir, files: ['src/alpha.mjs'] });
+    const covInfoA = covA.coverage['src/alpha.mjs'];
+    ok(covInfoA.suspicious_dead_mocks.length === 0, 'T19a ignores mock class inside string literal');
+    ok(covInfoA.tests_fault_paths === false, 'T19b throw new Error guard alone does not mark tests_fault_paths true');
+
+    fs.writeFileSync(
+      path.join(t19Dir, 'tests', 'alpha.test.mjs'),
+      [
+        "import assert from 'node:assert/strict';",
+        "import { computeAlpha } from '../src/alpha.mjs';",
+        'await assert.rejects(async () => computeAlpha(null), /invalid/);'
+      ].join('\n'),
+      'utf8'
+    );
+    const covB = await scanSurface({ cwd: t19Dir, files: ['src/alpha.mjs'] });
+    ok(covB.coverage['src/alpha.mjs'].tests_fault_paths === true, 'T19c assert.rejects marks tests_fault_paths true');
+  } finally {
+    fs.rmSync(t19Dir, { recursive: true, force: true });
+  }
+
+  // T20 & T21: Co-located compound pairs, source_ref verification, blind envelope excerpts, and context-aware test compiler
+  const t20Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zprobe-t20-'));
+  try {
+    fs.mkdirSync(path.join(t20Dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(t20Dir, 'App.csproj'),
+      '<Project><ItemGroup><PackageReference Include="MSTest.TestFramework" Version="3.1.0" /></ItemGroup></Project>\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(t20Dir, 'src', 'StockTransferService.cs'),
+      [
+        'public class StockTransferService {',
+        '  public async Task<decimal> TransferAsync(string idKho, double amount) {',
+        '    await SaveChangesAsync();',
+        '    return (decimal)amount;',
+        '  }',
+        '}'
+      ].join('\n'),
+      'utf8'
+    );
+
+    const eng20 = createProbeEngine({ cwd: t20Dir });
+    try {
+      const surf20 = await eng20.surface({ cwd: t20Dir, files: ['src/StockTransferService.cs'] });
+      ok(
+        surf20.compound_pairs.length >= 1 && String(surf20.compound_pairs[0].shared_scope || '').startsWith('symbol:'),
+        `T20a compound_pairs prioritize co-located same-symbol pairs (got ${surf20.compound_pairs[0]?.shared_scope})`
+      );
+
+      const br20 = eng20.branch({
+        session_id: surf20.session_id,
+        hypotheses: [
+          {
+            id: 'h_real',
+            title: 'SaveChangesAsync concurrent overwrite',
+            mechanism: 'Concurrent transfers overwrite stock balance without optimistic lock.',
+            axis_category: 'DB_TRANSACTION_CONSISTENCY',
+            source_ref: 'src\\StockTransferService.cs:3',
+            severity: 0.90
+          },
+          {
+            id: 'h_ghost',
+            title: 'Nonexistent line risk',
+            mechanism: 'Hypothetical bug at invalid line.',
+            axis_category: 'DATA_BOUNDARY_PRECISION',
+            source_ref: 'src/Ghost.cs:999',
+            severity: 0.60
+          }
+        ]
+      });
+      ok(
+        br20.warnings.some((w) => w.warning === 'UNVERIFIED_SOURCE_REF' && w.title === 'Nonexistent line risk'),
+        'T20b emits UNVERIFIED_SOURCE_REF warning for missing file/line'
+      );
+
+      const prep20 = eng20.challenge({ session_id: surf20.session_id, action: 'prepare' });
+      const envReal = prep20.blind_envelopes.find((e) => e.node_id === 'h_real');
+      ok(
+        Boolean(prep20.skeptic_isolation_hint) &&
+        Boolean(envReal?.code_excerpt?.includes('SaveChangesAsync')) &&
+        !('severity' in envReal) &&
+        !('producer_type' in envReal),
+        'T20c blind prepare attaches code_excerpt and skeptic_isolation_hint while preserving stripped fields'
+      );
+
+      const plan20 = eng20.testplan({ session_id: surf20.session_id });
+      const tcReal = plan20.test_cases.find((t) => t.node_id === 'h_real');
+      ok(
+        tcReal?.target_signature?.includes('TransferAsync') &&
+        tcReal?.expected_red_signal?.includes('Concurrent transfers overwrite stock balance'),
+        'T21a testplan embeds target_signature (TransferAsync) and node.mechanism in expected_red_signal'
+      );
+      ok(
+        tcReal?.coverage_status === 'UNCOVERED' && tcReal?.skeleton.includes('[TestMethod]'),
+        'T21b/c backslash source_ref normalizes cleanly and compiles mstest [TestMethod] skeleton'
+      );
+      const ntPlan = eng20.testplan({ session_id: surf20.session_id, framework: 'node-test' });
+      const goPlan = eng20.testplan({ session_id: surf20.session_id, framework: 'go-test' });
+      ok(
+        ntPlan.test_cases[0]?.skeleton.includes('assert.fail(') &&
+        goPlan.test_cases[0]?.skeleton.includes('func Test'),
+        'T21c-2 compiles node-test and go-test skeletons cleanly'
+      );
+    } finally {
+      eng20.close();
+    }
+  } finally {
+    fs.rmSync(t20Dir, { recursive: true, force: true });
+  }
+
   console.log('\nall z-probe tests passed!');
 } finally {
   if (oldDbEnv === undefined) delete process.env.ZPROBE_DB_PATH;

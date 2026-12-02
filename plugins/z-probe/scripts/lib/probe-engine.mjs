@@ -4,8 +4,11 @@
  * falsification-first test plan compilation, and calibration recording.
  */
 
-import { openStore } from './store.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { openStore, resolveDbPath } from './store.mjs';
 import { scanSurface, findRelatedTestFiles } from './surface-scanner.mjs';
+import { detectTestFramework } from './framework-detector.mjs';
 import {
   buildTrigrams,
   structuralSignature,
@@ -17,16 +20,90 @@ import {
 } from './epistemic.mjs';
 import { compileTestPlan, formatTestPlanMarkdown } from './test-compiler.mjs';
 
+function parseSourceRef(sourceRef) {
+  const raw = String(sourceRef || '').trim().replace(/\\/g, '/');
+  if (!raw) return null;
+  const m = raw.match(/^(.+?):(\d+)(?:-(\d+))?$/);
+  if (m) {
+    return {
+      file: m[1],
+      line: Number(m[2]),
+      endLine: m[3] ? Number(m[3]) : Number(m[2])
+    };
+  }
+  return { file: raw, line: null, endLine: null };
+}
+
+function verifySourceRef(workspace, sourceRef) {
+  const parsed = parseSourceRef(sourceRef);
+  if (!parsed) return null;
+  const absPath = path.isAbsolute(parsed.file) ? parsed.file : path.resolve(workspace, parsed.file);
+  if (!fs.existsSync(absPath)) return false;
+  if (parsed.line === null) return true;
+  if (!Number.isFinite(parsed.line) || parsed.line < 1) return false;
+  try {
+    const lineCount = fs.readFileSync(absPath, 'utf8').split(/\r?\n/).length;
+    return parsed.line <= lineCount;
+  } catch {
+    return false;
+  }
+}
+
+function extractCodeExcerpt(workspace, sourceRef) {
+  const parsed = parseSourceRef(sourceRef);
+  if (!parsed || !workspace) return null;
+  const absPath = path.isAbsolute(parsed.file) ? parsed.file : path.resolve(workspace, parsed.file);
+  if (!fs.existsSync(absPath)) return null;
+  try {
+    const lines = fs.readFileSync(absPath, 'utf8').split(/\r?\n/);
+    const center = parsed.line ? Math.max(1, Math.min(lines.length, parsed.line)) : 1;
+    const from = Math.max(1, center - 3);
+    const to = Math.min(lines.length, center + 3);
+    const excerpt = lines
+      .slice(from - 1, to)
+      .map((txt, idx) => `${from + idx}: ${txt}`)
+      .join('\n');
+    return excerpt.slice(0, 400);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Creates a workspace-scoped Z-Probe engine instance.
  * @param {{ cwd?: string }} options
  */
 export function createProbeEngine(options = {}) {
   const cwd = options.cwd || process.cwd();
-  const store = openStore(cwd);
+  const stores = new Map();
+  const sessionSecondaryCache = new Map();
+
+  const defaultStore = openStore(cwd);
+  stores.set(defaultStore.dbPath, defaultStore);
+
+  function getStoreForCwd(targetCwd) {
+    const resolvedDir = targetCwd || cwd;
+    const dbPath = resolveDbPath(resolvedDir);
+    if (stores.has(dbPath)) return stores.get(dbPath);
+    const st = openStore(resolvedDir);
+    stores.set(dbPath, st);
+    return st;
+  }
+
+  function findStoreForSession(sessionId) {
+    const defSess = defaultStore.getSession(sessionId);
+    if (defSess) return { store: defaultStore, session: defSess };
+    for (const st of stores.values()) {
+      if (st === defaultStore) continue;
+      const sess = st.getSession(sessionId);
+      if (sess) return { store: st, session: sess };
+    }
+    return { store: null, session: null };
+  }
 
   async function surface(args = {}) {
     const targetCwd = args.cwd || cwd;
+    const activeStore = getStoreForCwd(targetCwd);
     const scan = await scanSurface({
       cwd: targetCwd,
       files: args.files || [],
@@ -35,7 +112,7 @@ export function createProbeEngine(options = {}) {
       prompt: args.prompt || ''
     });
 
-    const session = store.createSession({
+    const session = activeStore.createSession({
       id: args.session_id,
       workspace: targetCwd,
       title: args.title || args.prompt || `Probe: ${scan.target_files.join(', ') || 'workspace'}`,
@@ -43,9 +120,11 @@ export function createProbeEngine(options = {}) {
       framework: args.framework || scan.framework
     });
 
+    sessionSecondaryCache.set(session.id, scan.secondary_frameworks || []);
+
     return {
       session_id: session.id,
-      db_path: store.dbPath,
+      db_path: activeStore.dbPath,
       snapshot_hash: session.snapshot_hash,
       ...scan
     };
@@ -53,14 +132,14 @@ export function createProbeEngine(options = {}) {
 
   function branch(args = {}) {
     const sessionId = args.session_id;
-    const session = store.getSession(sessionId);
-    if (!session) {
+    const { store: activeStore, session } = findStoreForSession(sessionId);
+    if (!session || !activeStore) {
       throw new Error(`Unknown session_id: ${sessionId}`);
     }
 
     const hypotheses = Array.isArray(args.hypotheses) ? args.hypotheses : [];
-    const existingNodes = store.listNodes(sessionId);
-    const calStats = store.getCalibrationStats();
+    const existingNodes = activeStore.listNodes(sessionId);
+    const calStats = activeStore.getCalibrationStats();
 
     const accepted = [];
     const merged = [];
@@ -70,6 +149,13 @@ export function createProbeEngine(options = {}) {
       const contract = enforceEpistemicContract(raw);
       for (const w of contract.warnings) {
         warnings.push({ title: raw.title, warning: w });
+      }
+
+      const sourceVerified = contract.source_ref
+        ? verifySourceRef(session.workspace || cwd, contract.source_ref)
+        : null;
+      if (sourceVerified === false) {
+        warnings.push({ title: raw.title, warning: 'UNVERIFIED_SOURCE_REF' });
       }
 
       const textForSim = `${raw.title || ''} ${raw.mechanism || ''} ${raw.axis_category || ''}`;
@@ -107,11 +193,11 @@ export function createProbeEngine(options = {}) {
       };
       candidateRecord.priority_score = computePriorityScore(candidateRecord, calWeight);
 
-      const saved = store.insertNode(candidateRecord);
+      const saved = activeStore.insertNode(candidateRecord);
       existingNodes.push(saved);
 
       if (dupCheck.isDuplicate && dupCheck.canonicalNodeId) {
-        store.insertEdge({
+        activeStore.insertEdge({
           session_id: sessionId,
           source_id: saved.id,
           target_id: dupCheck.canonicalNodeId,
@@ -126,7 +212,7 @@ export function createProbeEngine(options = {}) {
       } else {
         if (saved.parent_ids.length >= 2) {
           for (const pid of saved.parent_ids) {
-            store.insertEdge({
+            activeStore.insertEdge({
               session_id: sessionId,
               source_id: pid,
               target_id: saved.id,
@@ -135,7 +221,7 @@ export function createProbeEngine(options = {}) {
             });
           }
         } else if (saved.parent_ids.length === 1) {
-          store.insertEdge({
+          activeStore.insertEdge({
             session_id: sessionId,
             source_id: saved.parent_ids[0],
             target_id: saved.id,
@@ -151,12 +237,13 @@ export function createProbeEngine(options = {}) {
           tail_risk_protected: saved.severity >= SEVERITY_FLOOR,
           novelty: saved.novelty,
           priority_score: saved.priority_score,
-          uncertainty_band: saved.uncertainty_band
+          uncertainty_band: saved.uncertainty_band,
+          ...(sourceVerified !== null ? { source_verified: sourceVerified } : {})
         });
       }
     }
 
-    const updatedSession = store.getSession(sessionId);
+    const updatedSession = activeStore.getSession(sessionId);
     return {
       session_id: sessionId,
       snapshot_hash: updatedSession.snapshot_hash,
@@ -171,13 +258,13 @@ export function createProbeEngine(options = {}) {
   function challenge(args = {}) {
     const action = args.action || 'prepare';
     const sessionId = args.session_id;
-    const session = store.getSession(sessionId);
-    if (!session) {
+    const { store: activeStore, session } = findStoreForSession(sessionId);
+    if (!session || !activeStore) {
       throw new Error(`Unknown session_id: ${sessionId}`);
     }
 
     if (action === 'prepare') {
-      const nodes = store.listNodes(sessionId);
+      const nodes = activeStore.listNodes(sessionId);
       const targets = args.node_ids?.length
         ? nodes.filter((n) => args.node_ids.includes(n.id))
         : nodes.filter((n) => n.lifecycle === 'PROPOSED' || n.lifecycle === 'CONTESTED');
@@ -185,12 +272,18 @@ export function createProbeEngine(options = {}) {
       const envelopes = [];
       for (const n of targets) {
         if (n.lifecycle === 'DEDUP_MERGED') continue;
-        store.updateNodeLifecycle(n.id, 'UNDER_BLIND_REVIEW');
-        envelopes.push(buildBlindEnvelope(n));
+        activeStore.updateNodeLifecycle(n.id, 'UNDER_BLIND_REVIEW');
+        const env = buildBlindEnvelope(n);
+        const excerpt = extractCodeExcerpt(session.workspace || cwd, n.source_ref);
+        if (excerpt) {
+          env.code_excerpt = excerpt;
+        }
+        envelopes.push(env);
       }
       return {
         session_id: sessionId,
         action: 'prepare',
+        skeptic_isolation_hint: 'Delegate blind_envelopes to an isolated subagent (reviewer/investigator) rather than self-grading in the proposer context.',
         envelope_count: envelopes.length,
         blind_envelopes: envelopes
       };
@@ -198,11 +291,12 @@ export function createProbeEngine(options = {}) {
 
     if (action === 'verdict') {
       const verdicts = Array.isArray(args.verdicts) ? args.verdicts : [];
-      const calStats = store.getCalibrationStats();
+      const calStats = activeStore.getCalibrationStats();
       const results = [];
+      const warnings = [];
 
       for (const v of verdicts) {
-        const node = store.getNode(v.node_id);
+        const node = activeStore.getNode(v.node_id);
         if (!node) {
           results.push({ node_id: v.node_id, error: 'NODE_NOT_FOUND' });
           continue;
@@ -211,28 +305,40 @@ export function createProbeEngine(options = {}) {
           ? v.verdict
           : 'CONTESTED';
 
+        if (node.lifecycle === 'PROPOSED') {
+          warnings.push({ node_id: node.id, warning: 'SKIPPED_BLIND_PREPARE' });
+        }
+        if (status === 'FALSIFIED' && !String(v.counterexample || '').trim()) {
+          warnings.push({ node_id: node.id, warning: 'MISSING_FALSIFICATION_COUNTEREXAMPLE' });
+        }
+
+        const baseNotes = String(v.skeptic_notes || '').trim();
+        const combinedNotes = v.evidence_ref
+          ? [baseNotes, `[evidence: ${String(v.evidence_ref).trim()}]`].filter(Boolean).join(' ')
+          : baseNotes;
+
         const envelope = buildBlindEnvelope(node);
-        store.insertChallenge({
+        activeStore.insertChallenge({
           session_id: sessionId,
           node_id: node.id,
           blind_envelope: envelope,
           hidden_assumption: v.hidden_assumption || '',
           counterexample: v.counterexample || '',
-          skeptic_notes: v.skeptic_notes || '',
+          skeptic_notes: combinedNotes,
           verdict: status
         });
 
         const calWeight = calStats[node.axis_category]?.precision_weight ?? 1.0;
         const newScore = computePriorityScore({ ...node, lifecycle: status }, calWeight);
-        const updated = store.updateNodeLifecycle(node.id, status, newScore);
+        const updated = activeStore.updateNodeLifecycle(node.id, status, newScore);
 
-        if (v.contradicts_node_id && store.getNode(v.contradicts_node_id)) {
-          store.insertEdge({
+        if (v.contradicts_node_id && activeStore.getNode(v.contradicts_node_id)) {
+          activeStore.insertEdge({
             session_id: sessionId,
             source_id: node.id,
             target_id: v.contradicts_node_id,
             relation: 'CONTRADICTS',
-            rationale: v.counterexample || v.skeptic_notes || 'Contradiction surfaced during blind challenge'
+            rationale: v.counterexample || combinedNotes || 'Contradiction surfaced during blind challenge'
           });
         }
 
@@ -244,12 +350,16 @@ export function createProbeEngine(options = {}) {
         });
       }
 
-      return {
+      const payload = {
         session_id: sessionId,
         action: 'verdict',
-        snapshot_hash: store.getSession(sessionId).snapshot_hash,
+        snapshot_hash: activeStore.getSession(sessionId).snapshot_hash,
         updated: results
       };
+      if (warnings.length > 0) {
+        payload.warnings = warnings;
+      }
+      return payload;
     }
 
     throw new Error(`Unsupported challenge action: ${action}`);
@@ -257,24 +367,29 @@ export function createProbeEngine(options = {}) {
 
   function testplan(args = {}) {
     const sessionId = args.session_id;
-    const session = store.getSession(sessionId);
-    if (!session) {
+    const { store: activeStore, session } = findStoreForSession(sessionId);
+    if (!session || !activeStore) {
       throw new Error(`Unknown session_id: ${sessionId}`);
     }
 
-    const nodes = store.listNodes(sessionId);
-    const edges = store.listEdges(sessionId);
-    const coverageMap = findRelatedTestFiles(session.workspace || cwd, session.target_files || []);
+    const nodes = activeStore.listNodes(sessionId);
+    const edges = activeStore.listEdges(sessionId);
+    const workspace = session.workspace || cwd;
+    const coverageMap = findRelatedTestFiles(workspace, session.target_files || []);
+    const secondaryFrameworks = sessionSecondaryCache.get(sessionId)
+      || detectTestFramework(workspace, session.target_files || []).secondary_frameworks;
+
     const plan = compileTestPlan({
       session,
       nodes,
       edges,
       frameworkOverride: args.framework || null,
-      coverageMap
+      coverageMap,
+      secondaryFrameworks
     });
 
     for (const tc of plan.test_cases) {
-      store.upsertTestCase({
+      activeStore.upsertTestCase({
         session_id: sessionId,
         ...tc
       });
@@ -291,12 +406,12 @@ export function createProbeEngine(options = {}) {
 
   function record(args = {}) {
     const sessionId = args.session_id;
-    const session = store.getSession(sessionId);
-    if (!session) {
+    const { store: activeStore, session } = findStoreForSession(sessionId);
+    if (!session || !activeStore) {
       throw new Error(`Unknown session_id: ${sessionId}`);
     }
 
-    const node = store.getNode(args.node_id);
+    const node = activeStore.getNode(args.node_id);
     if (!node) {
       throw new Error(`Unknown node_id: ${args.node_id}`);
     }
@@ -305,7 +420,7 @@ export function createProbeEngine(options = {}) {
       ? args.outcome
       : 'PASSED';
 
-    const entry = store.recordCalibration({
+    const entry = activeStore.recordCalibration({
       session_id: sessionId,
       node_id: node.id,
       axis_category: node.axis_category,
@@ -313,7 +428,7 @@ export function createProbeEngine(options = {}) {
       notes: args.notes || ''
     });
 
-    const stats = store.getCalibrationStats();
+    const stats = activeStore.getCalibrationStats();
     return {
       recorded: entry,
       axis_calibration: stats[node.axis_category] || null,
@@ -323,14 +438,17 @@ export function createProbeEngine(options = {}) {
 
   function status() {
     return {
-      db_path: store.dbPath,
-      sessions: store.listSessions(10),
-      calibration: store.getCalibrationStats()
+      db_path: defaultStore.dbPath,
+      sessions: defaultStore.listSessions(10),
+      calibration: defaultStore.getCalibrationStats()
     };
   }
 
   function close() {
-    store.close();
+    for (const st of stores.values()) {
+      st.close();
+    }
+    stores.clear();
   }
 
   return {

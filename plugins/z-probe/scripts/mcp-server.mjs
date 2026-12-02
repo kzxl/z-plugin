@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createProbeEngine } from './lib/probe-engine.mjs';
+import { SUPPORTED_FRAMEWORKS } from './lib/framework-detector.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -33,7 +34,7 @@ const TOOLS = [
         use_git_diff: { type: 'boolean', description: 'If true, reads staged/unstaged git diff automatically' },
         prompt: { type: 'string', description: 'Optional task/change description for gotcha lookup' },
         title: { type: 'string', description: 'Optional session title' },
-        framework: { type: 'string', enum: ['xunit', 'nunit', 'vitest', 'jest', 'pytest', 'node-assert', 'z-vision'], description: 'Override detected test framework' },
+        framework: { type: 'string', enum: [...SUPPORTED_FRAMEWORKS], description: 'Override detected test framework' },
         cwd: { type: 'string', description: 'Workspace directory (defaults to Z_PLUGIN_WORKSPACE or process.cwd())' }
       }
     }
@@ -101,6 +102,7 @@ const TOOLS = [
               hidden_assumption: { type: 'string' },
               counterexample: { type: 'string' },
               skeptic_notes: { type: 'string' },
+              evidence_ref: { type: 'string' },
               contradicts_node_id: { type: 'string' }
             },
             required: ['node_id', 'verdict']
@@ -117,7 +119,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         session_id: { type: 'string', description: 'Probe session ID' },
-        framework: { type: 'string', enum: ['xunit', 'nunit', 'vitest', 'jest', 'pytest', 'node-assert', 'z-vision'] },
+        framework: { type: 'string', enum: [...SUPPORTED_FRAMEWORKS] },
         format: { type: 'string', enum: ['json', 'markdown'], description: 'Output format (default: json)' }
       },
       required: ['session_id']

@@ -1,18 +1,27 @@
 /**
- * Z-Probe Static Surface Scanner (v0.2)
- * Extracts line-anchored FACT failure surfaces across 7 Zwicky risk axes,
- * runs structural TOCTOU & missing-finally detectors, performs behavioral
- * test-coverage & dead-mock analysis, synthesizes compound failure pairs,
- * and optionally pulls historical gotchas from z-brain (read-only).
+ * Z-Probe Static Surface Scanner (v0.4)
+ * Extracts line-anchored & symbol-scoped FACT failure surfaces across 7 Zwicky risk axes,
+ * runs structural TOCTOU, missing-finally, multi-line empty-catch, and deleted-guard detectors,
+ * supports diff-aware enclosing-function recovery, accurate behavioral test-coverage & dead-mock
+ * analysis, co-located compound failure pairs, and optional z-brain gotcha retrieval.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import cp from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  IGNORE_DIRS,
+  walkFiles,
+  detectLanguageFromPath,
+  detectTestFramework
+} from './framework-detector.mjs';
+
+export { detectTestFramework };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MAX_LINES_PER_FILE = 500;
+const MAX_LINES_PER_FILE = 2000;
+const MAX_COMPACT_ANCHORS = 6;
 
 /**
  * Returns true for blank lines, comments, and import/using boilerplate that should not trigger line rules.
@@ -30,16 +39,26 @@ export function isNoiseLine(rawLine) {
 }
 
 /**
- * Strips inline comments and string/regex literals before arithmetic division checks.
+ * Strips inline comments and string/regex literals before non-string pattern & arithmetic checks.
+ * Preserves regex literal safety so division (a / b) is not stripped.
  * @param {string} line
  * @returns {string}
  */
 export function stripStringsAndComments(line) {
   return String(line || '')
-    .replace(/`[^`]*`|'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"/g, '""')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/\/\/.*$/, '')
-    .replace(/\/(?![/*])(?:\\.|[^/\\\r\n])+\/[gimsuy]*/g, ' ');
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|`(?:\\[\s\S]|[^`\\])*`|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"/g, (m) => (m.startsWith('/') ? ' ' : '""'))
+    .replace(/(?:^|[=(,[!:&|?{;])\s*\/(?![/*])(?:\\.|[^/\\\r\n])+\/[gimsuy]*/g, ' ');
+}
+
+/**
+ * Strips block/line comments, string literals, and JS regex literals across multi-line code in single-pass order.
+ * @param {string} code
+ * @returns {string}
+ */
+export function stripCommentsAndStrings(code) {
+  return String(code || '')
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|`(?:\\[\s\S]|[^`\\])*`|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"/g, (m) => (m.startsWith('/') ? ' ' : '""'))
+    .replace(/(?:^|[=(,[!:&|?{;])\s*\/(?![/*])(?:\\.|[^/\\\r\n])+\/[gimsuy]*/gm, ' ');
 }
 
 function stripBlockAndLineComments(code) {
@@ -71,10 +90,9 @@ export const RISK_AXES = [
       /\b(DateTime\.Now|DateTime\.UtcNow|Date\.now|new Date|TimeZone|windows-1258|Encoding\.)\b/i,
       /\.(Split|Substring|slice|splice)\s*\(/
     ],
-    checkLine(line) {
-      if (this.patterns.some((re) => re.test(line))) return true;
-      const cleaned = stripStringsAndComments(line);
-      return /[a-zA-Z0-9_)\]]\s*\/\s*[a-zA-Z_][a-zA-Z0-9_.]*/.test(cleaned);
+    checkLine(cleanedLine) {
+      if (this.patterns.some((re) => re.test(cleanedLine))) return true;
+      return /[a-zA-Z0-9_)\]]\s*\/\s*[a-zA-Z_][a-zA-Z0-9_.]*/.test(cleanedLine);
     },
     prompt: 'Zero/empty/division-by-zero boundary, floating-point drift, timezone, or truncation edge'
   },
@@ -82,10 +100,16 @@ export const RISK_AXES = [
     id: 'DB_TRANSACTION_CONSISTENCY',
     label: 'Database Transactions & Cross-Table Invariants',
     defaultSeverity: 0.88,
+    rawPatterns: [
+      /\bINSERT\s+INTO\s+[A-Za-z_[\].`]+\s*(?:\(|VALUES\b|SELECT\b)/i,
+      /\bUPDATE\s+[A-Za-z_[\].`]+\s+SET\s+[A-Za-z_[\].`]+\s*=/i,
+      /\bDELETE\s+FROM\s+[A-Za-z_[\].`]+(?:\s+WHERE\b|\s*[;"'`])/i,
+      /\bMERGE\s+INTO\s+[A-Za-z_[\].`]+\s+(?:USING|AS)\b/i
+    ],
     patterns: [
-      /\b(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|MERGE\s+INTO)\b/i,
-      /\b(SaveChanges|SaveChangesAsync|ExecuteNonQuery|ExecuteNonQueryAsync|SqlCommand|BeginTransaction|COMMIT|ROLLBACK)\b/i,
-      /\b(idKho|LocationCode|Stock|Balance)\b/
+      /\b(SaveChanges|SaveChangesAsync|ExecuteNonQuery|ExecuteNonQueryAsync|ExecuteAsync|QueryAsync|SqlCommand|BeginTransaction|BeginTransactionAsync|TransactionScope|COMMIT|ROLLBACK|db\.prepare)\b/i,
+      /\bprisma\.\w+\.(create|update|delete|upsert)\b/i,
+      /\.transaction\s*\(/i
     ],
     prompt: 'Partial commit / missing rollback or shared key race across sibling workflows'
   },
@@ -103,13 +127,17 @@ export const RISK_AXES = [
     id: 'AUTH_SECURITY_INJECTION',
     label: 'Security, AuthZ & Untrusted Input Sinks',
     defaultSeverity: 0.92,
-    patterns: [
+    rawPatterns: [
       /`[^`]*\b(SELECT|INSERT|UPDATE|DELETE|WHERE|FROM|EXEC|DROP)\b[^`]*\$\{[^}]+\}[^`]*`/i,
       /(\$"|["'])\s*(SELECT|INSERT|UPDATE|DELETE|WHERE)\b.*(\{|\+\s*[a-zA-Z_])/i,
-      /\b(eval|new Function|innerHTML|dangerouslySetInnerHTML|SqlRaw|FromSqlRaw|execSync)\b/,
-      /\b(Authorize|CheckPermission|HasRole|IsAdmin|VerifyToken)\b/i
+      /\b(child_process\.)?exec\s*\(\s*`[^`]*\$\{[^}]+\}[^`]*`/
     ],
-    prompt: 'Unsanitized input reaching SQL/shell/HTML sinks or missing authorization guard'
+    patterns: [
+      /\b(eval|new Function|innerHTML|dangerouslySetInnerHTML|SqlRaw|FromSqlRaw|execSync)\b/,
+      /\b(Authorize|CheckPermission|HasRole|IsAdmin|VerifyToken)\b/i,
+      /\bpath\.(join|resolve)\s*\([^)]*(req\.|params\.|query\.|body\.|userInput)/i
+    ],
+    prompt: 'Unsanitized input reaching SQL/shell/HTML/path sinks or missing authorization guard'
   },
   {
     id: 'STATE_LIFECYCLE_RESOURCE',
@@ -126,7 +154,8 @@ export const RISK_AXES = [
     label: 'UI Async Dispatch, 4-State Matrix & Double Submit',
     defaultSeverity: 0.65,
     patterns: [
-      /\b(useEffect|useState|Dispatcher|InvokeAsync|BeginInvoke|onClick|onSubmit)\b/
+      /\b(useEffect|useState|Dispatcher|InvokeAsync|BeginInvoke|onClick|onSubmit)\b/,
+      /\.(Click|CellValueChanged|SelectedIndexChanged)\s*\+=/
     ],
     prompt: 'Rapid double-submit, stale async response overwrite, or missing Loading/Empty/Error state'
   }
@@ -136,78 +165,200 @@ const TEST_FILE_RE = new RegExp(
   '(^|[\\\\/])(__tests__|tests?|specs?|bench)([\\\\/]|$)' +
   '|[._-](test|spec)\\.[a-z0-9]+$' +
   '|(Test|Tests|Spec)\\.(cs|java|kt|fs)$' +
-  '|(^|[\\\\/])test_[^\\\\/]+\\.py$',
+  '|(^|[\\\\/])test_[^\\\\/]+\\.py$' +
+  '|_test\\.go$',
   'i'
 );
 
-const IGNORE_DIRS = new Set(['node_modules', '.git', 'bin', 'obj', 'dist', 'build', '.z-probe', '.vs']);
+const SYMBOL_DECL_PATTERNS = [
+  /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([a-zA-Z_]\w*)\s*\(/,
+  /^\s*(?:export\s+)?(?:const|let|var)\s+([a-zA-Z_]\w*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[a-zA-Z_]\w*)\s*=>/,
+  /^\s*(?:public|private|protected|internal)\s+(?:(?:static|virtual|override|sealed|async|partial|extern|new)\s+)*[\w<>?[\],.\s]+\s+([a-zA-Z_]\w*)\s*\(/,
+  /^\s*(?:async\s+)?def\s+([a-zA-Z_]\w*)\s*\(/,
+  /^\s*func\s+(?:\([^)]+\)\s*)?([a-zA-Z_]\w*)\s*\(/,
+  /^\s*(?:pub\s+)?(?:async\s+)?fn\s+([a-zA-Z_]\w*)\s*\(/,
+  /^\s*(?!(?:if|for|while|switch|catch|with|else|try|finally|using)\b)(?:async\s+)?([a-zA-Z_]\w*)\s*\([^;{]*\)\s*\{/
+];
 
-function walkFiles(dir, maxFiles = 600, out = []) {
-  if (!fs.existsSync(dir) || out.length >= maxFiles) return out;
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const ent of entries) {
-    if (out.length >= maxFiles) break;
-    if (ent.isDirectory()) {
-      if (!IGNORE_DIRS.has(ent.name)) {
-        walkFiles(path.join(dir, ent.name), maxFiles, out);
+const CLASS_DECL_RE = /^\s*(?:export\s+(?:default\s+)?)?(?:public|private|internal|protected|abstract|sealed|static|partial|\s)*class\s+([A-Za-z_]\w*)/;
+
+/**
+ * Extracts enclosing symbol spans for lines so anchors and diffs resolve to full functions.
+ * @param {Array<{ line: number, text: string }>} lines
+ * @param {string} lang
+ * @returns {Array<{ symbol: string, startIdx: number, endIdx: number, startLine: number, endLine: number }>}
+ */
+export function extractEnclosingSymbols(lines, lang = 'unknown') {
+  const spans = [];
+  if (!Array.isArray(lines) || lines.length === 0) return spans;
+
+  let currentClass = null;
+  let classDepth = -1;
+  let braceDepth = 0;
+  const activeFns = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i].text;
+    const cleaned = stripStringsAndComments(raw);
+    if (!isNoiseLine(raw)) {
+      const clsMatch = cleaned.match(CLASS_DECL_RE);
+      if (clsMatch) {
+        currentClass = clsMatch[1];
+        classDepth = braceDepth;
       }
-    } else if (ent.isFile()) {
-      out.push(path.join(dir, ent.name));
+
+      if (lang === 'python') {
+        const pyMatch = cleaned.match(/^(\s*)(?:async\s+)?def\s+([a-zA-Z_]\w*)\s*\(/);
+        if (pyMatch) {
+          const indent = pyMatch[1].length;
+          while (activeFns.length > 0 && activeFns[activeFns.length - 1].indent >= indent) {
+            const closed = activeFns.pop();
+            closed.endIdx = i - 1;
+            closed.endLine = lines[closed.endIdx].line;
+            spans.push(closed);
+          }
+          activeFns.push({
+            symbol: currentClass ? `${currentClass}.${pyMatch[2]}` : pyMatch[2],
+            startIdx: i,
+            startLine: lines[i].line,
+            endIdx: lines.length - 1,
+            endLine: lines[lines.length - 1].line,
+            indent
+          });
+        }
+      } else {
+        for (const re of SYMBOL_DECL_PATTERNS) {
+          const m = cleaned.match(re);
+          if (m && m[1]) {
+            const symName = currentClass && !cleaned.includes('function ')
+              ? `${currentClass}.${m[1]}`
+              : m[1];
+            activeFns.push({
+              symbol: symName,
+              startIdx: i,
+              startLine: lines[i].line,
+              endIdx: lines.length - 1,
+              endLine: lines[lines.length - 1].line,
+              enterDepth: braceDepth
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    if (lang !== 'python') {
+      for (const ch of cleaned) {
+        if (ch === '{') braceDepth += 1;
+        else if (ch === '}') {
+          braceDepth = Math.max(0, braceDepth - 1);
+          while (activeFns.length > 0 && braceDepth <= activeFns[activeFns.length - 1].enterDepth) {
+            const closed = activeFns.pop();
+            closed.endIdx = i;
+            closed.endLine = lines[i].line;
+            spans.push(closed);
+          }
+          if (currentClass && braceDepth <= classDepth) {
+            currentClass = null;
+            classDepth = -1;
+          }
+        }
+      }
     }
   }
-  return out;
+
+  while (activeFns.length > 0) {
+    const remaining = activeFns.pop();
+    remaining.endIdx = lines.length - 1;
+    remaining.endLine = lines[lines.length - 1].line;
+    spans.push(remaining);
+  }
+
+  return spans.sort((a, b) => a.startLine - b.startLine);
+}
+
+function findSymbolAtLine(spans, lineNo) {
+  let best = null;
+  for (const s of spans) {
+    if (lineNo >= s.startLine && lineNo <= s.endLine) {
+      if (!best || (s.endLine - s.startLine) <= (best.endLine - best.startLine)) {
+        best = s;
+      }
+    }
+  }
+  return best ? best.symbol : null;
 }
 
 /**
- * Structural Detector 1: Finds busy/processing/BeginUpdate guards set without an enclosing finally cleanup.
+ * Structural Detector 1: Finds busy/BeginUpdate/Semaphore/Monitor/Transaction guards without try/finally cleanup.
+ * Ignores unrelated inner using() statements on subsequent lines.
  * @param {string} filePath
  * @param {Array<{ line: number, text: string }>} lines
  */
 export function detectMissingFinallyGuard(filePath, lines) {
   const findings = [];
-  const guardRe = /(this\.\w*(processing|busy|running|locked|inFlight|updating)\w*\s*=\s*true|\bBeginUpdate\s*\()/i;
+  const guardRe = /((?:this\.|_)[a-zA-Z0-9_]*(?:processing|busy|running|locked|inFlight|updating|submitting)\w*\s*=\s*true|\bBeginUpdate\s*\(|\b(?:SemaphoreSlim|semaphore|\w*Lock|\w*Gate)\w*\.Wait(?:Async)?\s*\(|\bMonitor\.Enter\s*\(|\bBeginTransaction(?:Async)?\s*\()/i;
 
   for (let i = 0; i < lines.length; i += 1) {
     const entry = lines[i];
     const codeOnly = stripStringsAndComments(entry.text);
     if (isNoiseLine(entry.text) || !guardRe.test(codeOnly)) continue;
 
+    // Auto-disposed on the exact acquisition line (e.g. `using var tx = conn.BeginTransaction();`)
+    if (/^\s*(?:await\s+)?using\b/.test(codeOnly)) continue;
+
+    const isSemaphore = /\.(Wait|WaitAsync)\s*\(/i.test(codeOnly);
+    const isMonitor = /\bMonitor\.Enter\s*\(/i.test(codeOnly);
+    const isTx = /\bBeginTransaction(?:Async)?\s*\(/i.test(codeOnly);
+
     const windowEnd = Math.min(lines.length, i + 120);
     let hasFinally = false;
+    let hasUsingGuard = false;
     let braceDepth = 0;
+
     for (let j = i; j < windowEnd; j += 1) {
       const txt = stripStringsAndComments(lines[j].text);
-      if (/\bfinally\b/.test(txt) || /\busing\s*\(/.test(txt)) {
+      if (/\bfinally\b/.test(txt)) {
         hasFinally = true;
         break;
       }
-      for (const ch of txt) {
-        if (ch === '{') braceDepth += 1;
-        else if (ch === '}') braceDepth -= 1;
+      // Only treat using() as protection for BeginTransaction if it wraps the transaction variable on the same line or directly before
+      if (isTx && j === i && /\busing\s*\(/.test(txt)) {
+        hasUsingGuard = true;
+        break;
       }
-      if (j > i && braceDepth < 0) break;
+      if (j > i) {
+        for (const ch of txt) {
+          if (ch === '{') braceDepth += 1;
+          else if (ch === '}') braceDepth -= 1;
+        }
+        if (braceDepth < 0) break;
+      }
     }
 
-    if (!hasFinally) {
+    if (!hasFinally && !hasUsingGuard) {
+      const kind = isSemaphore
+        ? 'Semaphore wait without try/finally Release()'
+        : isMonitor
+          ? 'Monitor.Enter without try/finally Monitor.Exit()'
+          : isTx
+            ? 'BeginTransaction without using/try-finally cleanup'
+            : 'Guard set without try/finally cleanup; exception/throwing callback can wedge state.';
+
       findings.push({
         epistemic_class: 'FACT',
-        axis_category: 'STATE_LIFECYCLE_RESOURCE',
+        axis_category: isSemaphore || isMonitor ? 'CONCURRENCY_LOCK' : 'STATE_LIFECYCLE_RESOURCE',
         pattern_id: 'MISSING_FINALLY_GUARD',
         severity_hint: 0.88,
         source_ref: `${filePath}:${entry.line}`,
-        detail: 'Guard set without try/finally cleanup; exception/throwing callback can wedge state.'
+        detail: kind
       });
     }
   }
   return findings;
 }
 
-const FN_START_RE = /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s+\w+\s*\(|(?:public|private|protected|internal)\s+(?:async\s+)?[\w<>?[\]]+\s+\w+\s*\(|(?!(?:if|for|while|switch|catch|with)\b)[a-zA-Z_]\w*\s*\([^;{]*\)\s*\{)/;
+const FN_START_RE = /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s+\w+\s*\(|(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:\([^)]*\)|[a-zA-Z_]\w*)\s*=>|(?:public|private|protected|internal)\s+(?:(?:static|virtual|override|async|sealed)\s+)*[\w<>?[\]]+\s+\w+\s*\(|def\s+\w+\s*\(|func\s+(?:\([^)]+\)\s*)?\w+\s*\(|(?!(?:if|for|while|switch|catch|with|else|try|finally|using)\b)[a-zA-Z_]\w*\s*\([^;{]*\)\s*\{)/;
 const READ_CALL_RE = /\b(getMeta|leaseStatus|get[A-Z]\w*|read[A-Z]\w*|find[A-Z]\w*|exists\w*|Select\w*|FirstOrDefault)\s*\(/;
 const WRITE_CALL_RE = /\b(setMeta|set[A-Z]\w*|writeFile\w*|appendFile\w*|save[A-Z]\w*|SaveChanges\w*|ExecuteNonQuery\w*|update[A-Z]\w*|insert[A-Z]\w*|delete[A-Z]\w*)\s*\(/;
 const ATOMIC_GUARD_RE = /\b(BEGIN\s+IMMEDIATE|BEGIN\s+TRAN|BeginTransaction|TransactionScope|with\w*Transaction|transact\s*\(|UPDLOCK|HOLDLOCK|lock\s*\(|SemaphoreSlim|Mutex|Atomics\.)\b/i;
@@ -231,18 +382,18 @@ export function detectCheckThenActToctou(filePath, lines) {
   for (let b = 0; b < blockStarts.length; b += 1) {
     const startIdx = blockStarts[b];
     const nextStart = b + 1 < blockStarts.length ? blockStarts[b + 1] : lines.length;
-    const endIdx = Math.min(nextStart, startIdx + 60);
+    const endIdx = Math.min(nextStart, startIdx + 160);
 
     let readLine = null;
     let ifLine = null;
     let writeLine = null;
-    let writeSnippet = '';
     let hasAtomicGuard = false;
 
     for (let i = startIdx; i < endIdx; i += 1) {
-      const text = lines[i].text;
-      if (isNoiseLine(text)) continue;
-      if (readLine === null && ATOMIC_GUARD_RE.test(text)) {
+      const rawText = lines[i].text;
+      if (isNoiseLine(rawText)) continue;
+      const text = stripStringsAndComments(rawText);
+      if (ATOMIC_GUARD_RE.test(text)) {
         hasAtomicGuard = true;
         break;
       }
@@ -252,7 +403,6 @@ export function detectCheckThenActToctou(filePath, lines) {
         ifLine = lines[i].line;
       } else if (ifLine !== null && writeLine === null && WRITE_CALL_RE.test(text)) {
         writeLine = lines[i].line;
-        writeSnippet = text.trim().slice(0, 140);
       }
     }
 
@@ -265,6 +415,151 @@ export function detectCheckThenActToctou(filePath, lines) {
         source_ref: `${filePath}:${readLine}-${writeLine}`,
         detail: 'Non-atomic read -> if -> write without transaction/lock; vulnerable to TOCTOU race.'
       });
+    }
+  }
+  return findings;
+}
+
+/**
+ * Structural Detector 3: Finds single-line and multi-line empty catch / Python except-pass blocks.
+ * Does NOT flag non-empty catches (e.g. `catch { return []; }`).
+ * @param {string} filePath
+ * @param {Array<{ line: number, text: string }>} lines
+ */
+export function detectMultilineEmptyCatch(filePath, lines) {
+  const findings = [];
+  const lang = detectLanguageFromPath(filePath);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i].text;
+    const cleaned = stripStringsAndComments(raw);
+    if (isNoiseLine(raw)) continue;
+
+    if (lang === 'python') {
+      const pyExcept = cleaned.match(/^(\s*)except\b.*:\s*(#.*)?$/);
+      if (pyExcept) {
+        let j = i + 1;
+        while (j < lines.length && isNoiseLine(lines[j].text)) j += 1;
+        if (j < lines.length && /^\s*pass\s*(#.*)?$/.test(lines[j].text)) {
+          findings.push({
+            epistemic_class: 'FACT',
+            axis_category: 'STATE_LIFECYCLE_RESOURCE',
+            pattern_id: 'EMPTY_CATCH_SWALLOW',
+            severity_hint: 0.84,
+            source_ref: `${filePath}:${lines[i].line}`,
+            detail: 'Python except block contains only pass; silently swallows exceptions.'
+          });
+        }
+      }
+      continue;
+    }
+
+    const catchMatch = cleaned.match(/\bcatch\b(?:\s*\([^)]*\))?\s*\{(.*)$/);
+    if (!catchMatch) continue;
+    // Skip intentional one-line best-effort cleanup guards like `try { db.close(); } catch {}`
+    if (/\btry\s*\{[^}]+\}\s*catch\b(?:\s*\([^)]*\))?\s*\{\s*\}/.test(cleaned)) continue;
+
+    let body = '';
+    let depth = 1;
+    let closedAt = -1;
+    const afterOpen = catchMatch[1] || '';
+
+    for (let k = 0; k < afterOpen.length; k += 1) {
+      const ch = afterOpen[k];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          closedAt = lines[i].line;
+          break;
+        }
+      }
+      if (depth > 0) body += ch;
+    }
+
+    if (closedAt === -1) {
+      const maxLook = Math.min(lines.length, i + 25);
+      for (let j = i + 1; j < maxLook; j += 1) {
+        const lineCleaned = stripStringsAndComments(lines[j].text);
+        if (isNoiseLine(lines[j].text)) continue;
+        for (const ch of lineCleaned) {
+          if (ch === '{') depth += 1;
+          else if (ch === '}') {
+            depth -= 1;
+            if (depth === 0) {
+              closedAt = lines[j].line;
+              break;
+            }
+          }
+          if (depth > 0) body += ch;
+        }
+        if (closedAt !== -1) break;
+      }
+    }
+
+    if (closedAt !== -1) {
+      const meaningful = body.replace(/[\s;]/g, '');
+      if (meaningful.length === 0) {
+        findings.push({
+          epistemic_class: 'FACT',
+          axis_category: 'STATE_LIFECYCLE_RESOURCE',
+          pattern_id: 'EMPTY_CATCH_SWALLOW',
+          severity_hint: 0.84,
+          source_ref: `${filePath}:${lines[i].line}`,
+          detail: 'Empty catch block silently swallows exceptions without logging, rollback, or rethrow.'
+        });
+      }
+    }
+  }
+
+  return findings;
+}
+
+const DELETED_GUARD_RULES = [
+  {
+    name: 'concurrency-guard',
+    axis: 'CONCURRENCY_LOCK',
+    re: /\b(lock\s*\(|BEGIN\s+IMMEDIATE|BeginTransaction(?:Async)?|UPDLOCK|HOLDLOCK|SemaphoreSlim|\.Wait(?:Async)?\s*\(|CancellationToken)\b/i
+  },
+  {
+    name: 'auth-guard',
+    axis: 'AUTH_SECURITY_INJECTION',
+    re: /(\[Authorize\b|\bCheckPermission\b|\bHasRole\b|\bIsAdmin\b|\bVerifyToken\b)/i
+  },
+  {
+    name: 'finally-guard',
+    axis: 'STATE_LIFECYCLE_RESOURCE',
+    re: /\bfinally\b/
+  }
+];
+
+/**
+ * Structural Detector 4: Detects critical synchronization/auth/finally guards deleted in a diff hunk
+ * without a replacement guard in the added lines.
+ * @param {string} filePath
+ * @param {Array<{ newStart: number, added: Array<{ line: number, text: string }>, deleted: Array<{ line: number, text: string }> }>} hunks
+ */
+export function detectDeletedGuardRegression(filePath, hunks = []) {
+  const findings = [];
+  for (const hunk of hunks) {
+    const addedText = (hunk.added || []).map((l) => stripStringsAndComments(l.text)).join('\n');
+    for (const del of hunk.deleted || []) {
+      if (isNoiseLine(del.text)) continue;
+      const cleanedDel = stripStringsAndComments(del.text);
+      for (const rule of DELETED_GUARD_RULES) {
+        if (rule.re.test(cleanedDel) && !rule.re.test(addedText)) {
+          const anchorLine = hunk.added?.[0]?.line || hunk.newStart || del.line;
+          findings.push({
+            epistemic_class: 'FACT',
+            axis_category: rule.axis,
+            pattern_id: 'DELETED_GUARD_REGRESSION',
+            severity_hint: 0.90,
+            source_ref: `${filePath}:${anchorLine}`,
+            detail: `Diff removed ${rule.name} (${cleanedDel.trim().slice(0, 60)}) without replacement in hunk.`
+          });
+          break;
+        }
+      }
     }
   }
   return findings;
@@ -290,8 +585,11 @@ function extractPublicMethods(absPath, cachedLines = null) {
   const skip = new Set(['constructor', 'if', 'for', 'while', 'switch', 'catch', 'return', 'new', 'typeof']);
   const patterns = [
     /export\s+(?:async\s+)?function\s+([a-zA-Z_]\w*)\s*\(/g,
+    /export\s+(?:const|let)\s+([a-zA-Z_]\w*)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>/g,
     /^\s*(?:async\s+)?([a-zA-Z][a-zA-Z0-9_]*)\s*\([^)]*\)\s*\{/gm,
-    /\bpublic\s+(?:async\s+)?[\w<>?[\]]+\s+([A-Z]\w*)\s*\(/g
+    /\bpublic\s+(?:(?:static|virtual|override|async)\s+)*[\w<>?[\]]+\s+([A-Z]\w*)\s*\(/g,
+    /^\s*(?:async\s+)?def\s+([a-zA-Z][a-zA-Z0-9_]*)\s*\(/gm,
+    /^\s*func\s+(?:\([^)]+\)\s*)?([A-Z][a-zA-Z0-9_]*)\s*\(/gm
   ];
   for (const re of patterns) {
     let m;
@@ -306,69 +604,20 @@ function extractPublicMethods(absPath, cachedLines = null) {
 }
 
 /**
- * Detects the repository's primary test framework and optional secondary UI verification tools.
- * @param {string} cwd
- * @param {string[]} targetFiles
- */
-export function detectTestFramework(cwd, targetFiles = []) {
-  const allFiles = walkFiles(cwd, 400);
-  const relNames = allFiles.map((f) => path.relative(cwd, f).replace(/\\/g, '/'));
-
-  let framework = 'node-assert';
-  const secondary = [];
-
-  const csprojFiles = allFiles.filter((f) => f.endsWith('.csproj'));
-  for (const proj of csprojFiles) {
-    try {
-      const txt = fs.readFileSync(proj, 'utf8');
-      if (/xunit/i.test(txt)) { framework = 'xunit'; break; }
-      if (/nunit/i.test(txt)) { framework = 'nunit'; break; }
-      if (/MSTest/i.test(txt)) { framework = 'xunit'; break; }
-    } catch {}
-  }
-
-  if (framework === 'node-assert') {
-    if (relNames.some((n) => /^vitest\.config\./i.test(path.basename(n)))) {
-      framework = 'vitest';
-    } else if (relNames.some((n) => /^jest\.config\./i.test(path.basename(n)))) {
-      framework = 'jest';
-    } else if (relNames.some((n) => /^(pytest\.ini|pyproject\.toml|conftest\.py)$/i.test(path.basename(n)))) {
-      framework = 'pytest';
-    } else {
-      const pkgPath = path.join(cwd, 'package.json');
-      if (fs.existsSync(pkgPath)) {
-        try {
-          const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-          const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-          if (deps.vitest) framework = 'vitest';
-          else if (deps.jest) framework = 'jest';
-        } catch {}
-      }
-    }
-  }
-
-  const hasDesktopUi = targetFiles.some((f) => /\.(xaml|Designer\.cs)$/i.test(f));
-  if (hasDesktopUi) secondary.push('z-vision');
-
-  return { framework, secondary_frameworks: secondary };
-}
-
-/**
  * Finds related test files and evaluates behavioral coverage (fault paths, concurrency, dead mocks, untested methods).
  * @param {string} cwd
  * @param {string[]} targetFiles
  * @param {Map<string, Array<{ line: number, text: string }>>|null} fileLineMap
  */
 export function findRelatedTestFiles(cwd, targetFiles, fileLineMap = null) {
-  const allFiles = walkFiles(cwd, 600);
+  const allFiles = walkFiles(cwd, 2500);
   const testFiles = allFiles.filter((f) => TEST_FILE_RE.test(f));
   const coverage = {};
 
   for (const tf of targetFiles) {
-    const cleanRel = tf.replace(/\\/g, '/');
+    const cleanRel = tf.replace(/\\/g, '/').replace(/^\.\//, '');
     const base = path.basename(cleanRel).replace(/\.[a-z0-9]+$/i, '').toLowerCase();
     const matched = [];
-    const matchedContents = [];
 
     for (const candidate of testFiles) {
       const cRel = path.relative(cwd, candidate).replace(/\\/g, '/');
@@ -377,14 +626,25 @@ export function findRelatedTestFiles(cwd, targetFiles, fileLineMap = null) {
       }
       let rawText = '';
       try {
-        rawText = fs.readFileSync(candidate, 'utf8').slice(0, 32768);
+        rawText = fs.readFileSync(candidate, 'utf8').slice(0, 65536);
       } catch {
         continue;
       }
-      if (cRel.toLowerCase().includes(base) || (base.length >= 4 && rawText.toLowerCase().includes(base))) {
-        matched.push({ rel: cRel, text: rawText });
+      const lowerRel = cRel.toLowerCase();
+      const lowerText = rawText.toLowerCase();
+      const hasImportMatch = base.length >= 3 && (
+        new RegExp(`['"\`][^'"\`]*/${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\.[a-z0-9]+)?['"\`]`).test(lowerText) ||
+        new RegExp(`\\busing\\s+[^;]*\\.${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(lowerText)
+      );
+      const hasFilenameMatch = base.length >= 3 && lowerRel.includes(base);
+      const hasTextFallback = base.length >= 6 && lowerText.includes(base);
+
+      if (hasImportMatch || hasFilenameMatch || hasTextFallback) {
+        matched.push({ rel: cRel, text: rawText, score: hasImportMatch ? 3 : hasFilenameMatch ? 2 : 1 });
       }
     }
+
+    matched.sort((a, b) => b.score - a.score);
 
     if (matched.length === 0) {
       coverage[cleanRel] = {
@@ -399,23 +659,27 @@ export function findRelatedTestFiles(cwd, targetFiles, fileLineMap = null) {
     }
 
     const combinedRaw = matched.map((m) => m.text).join('\n');
-    const combinedStripped = stripBlockAndLineComments(combinedRaw);
-    const faultTestRe = /\b(assert\.(rejects|throws)|expect\([^)]+\)\.(rejects|toThrow)|ThrowsAsync|Assert\.Throws|new\s+Error\s*\(|catch\s*\(|false_positive)\b/i;
-    const testsFaultPaths = faultTestRe.test(combinedStripped);
-    const testsConcurrency = /\b(Promise\.all|Task\.WhenAll|Parallel\.For|SemaphoreSlim|concurrent)\b/i.test(combinedStripped);
+    const combinedStrippedComments = stripBlockAndLineComments(combinedRaw);
+    const combinedCodeOnly = stripCommentsAndStrings(combinedRaw);
+
+    const faultTestRe = /\b(assert\.(rejects|throws)|expect\([^)]+\)\.(rejects|toThrow)|ThrowsAsync|Assert\.Throws(?:Exception)?|pytest\.raises|Should\(\)\.Throw|mockRejectedValue|Throws\s*\(|false_positive)\b/i;
+    const testsFaultPaths = faultTestRe.test(combinedStrippedComments);
+    const testsConcurrency = /\b(Promise\.all|Task\.WhenAll|Parallel\.For|SemaphoreSlim|concurrent)\b/i.test(combinedStrippedComments);
 
     const absTarget = path.isAbsolute(cleanRel) ? cleanRel : path.resolve(cwd, cleanRel);
     const publicMethods = extractPublicMethods(absTarget, fileLineMap?.get(cleanRel) || null);
-    const untestedMethods = publicMethods.filter((name) => !new RegExp(`\\b${name}\\s*\\(`).test(combinedStripped));
+    const untestedMethods = publicMethods.filter((name) => !new RegExp(`\\b${name}\\s*\\(`).test(combinedCodeOnly));
 
     const deadMocks = [];
     for (const m of matched) {
-      const stripped = stripBlockAndLineComments(m.text);
+      const codeOnly = stripCommentsAndStrings(m.text);
       const mockClassRe = /\bclass\s+((?:Mock|Fake|Stub)[A-Za-z0-9_]*)\b/g;
       let cm;
-      while ((cm = mockClassRe.exec(stripped)) !== null) {
+      while ((cm = mockClassRe.exec(codeOnly)) !== null) {
         const cls = cm[1];
-        if (!new RegExp(`\\bnew\\s+${cls}\\b`).test(stripped)) {
+        const usedAsNew = new RegExp(`\\bnew\\s+${cls}\\b`).test(codeOnly);
+        const usedAsGeneric = new RegExp(`<[^>]*\\b${cls}\\b[^>]*>`).test(codeOnly);
+        if (!usedAsNew && !usedAsGeneric) {
           deadMocks.push(cls);
         }
       }
@@ -436,30 +700,50 @@ export function findRelatedTestFiles(cwd, targetFiles, fileLineMap = null) {
 }
 
 /**
- * Parses unified diff text into per-file added/context lines with target line numbers.
+ * Parses unified diff text into per-file added lines, deleted lines, and hunk metadata.
  * @param {string} diffText
+ * @returns {Map<string, { addedLines: Array<{ line: number, text: string }>, deletedLines: Array<{ line: number, text: string }>, hunks: Array<{ newStart: number, added: Array<{ line: number, text: string }>, deleted: Array<{ line: number, text: string }> }> }>}
  */
-export function parseUnifiedDiffLines(diffText) {
+export function parseUnifiedDiff(diffText) {
   const files = new Map();
   let currentFile = null;
+  let currentHunk = null;
   let newLineNo = 0;
+  let oldLineNo = 0;
 
   for (const rawLine of String(diffText || '').split(/\r?\n/)) {
     if (rawLine.startsWith('+++ b/')) {
-      currentFile = rawLine.slice(6).trim();
-      if (!files.has(currentFile)) files.set(currentFile, []);
+      currentFile = rawLine.slice(6).trim().replace(/\\/g, '/');
+      if (!files.has(currentFile)) {
+        files.set(currentFile, { addedLines: [], deletedLines: [], hunks: [] });
+      }
+      currentHunk = null;
       continue;
     }
     if (rawLine.startsWith('@@')) {
-      const m = rawLine.match(/\+(\d+)/);
-      newLineNo = m ? Number(m[1]) : 1;
+      const m = rawLine.match(/@@\s*-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s*@@/);
+      oldLineNo = m ? Number(m[1]) : 1;
+      newLineNo = m ? Number(m[2]) : 1;
+      if (currentFile) {
+        currentHunk = { newStart: newLineNo, added: [], deleted: [] };
+        files.get(currentFile).hunks.push(currentHunk);
+      }
       continue;
     }
     if (!currentFile) continue;
+    const entry = files.get(currentFile);
     if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
-      files.get(currentFile).push({ line: newLineNo, text: rawLine.slice(1) });
+      const item = { line: newLineNo, text: rawLine.slice(1) };
+      entry.addedLines.push(item);
+      if (currentHunk) currentHunk.added.push(item);
       newLineNo += 1;
-    } else if (!rawLine.startsWith('-')) {
+    } else if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
+      const item = { line: oldLineNo, text: rawLine.slice(1) };
+      entry.deletedLines.push(item);
+      if (currentHunk) currentHunk.deleted.push(item);
+      oldLineNo += 1;
+    } else {
+      oldLineNo += 1;
       newLineNo += 1;
     }
   }
@@ -467,7 +751,25 @@ export function parseUnifiedDiffLines(diffText) {
 }
 
 /**
- * Synthesizes 2-factor compound failure pair prompts, prioritizing structural findings.
+ * Parses unified diff text into per-file added lines with target line numbers (backwards-compatible wrapper).
+ * @param {string} diffText
+ */
+export function parseUnifiedDiffLines(diffText) {
+  const parsed = parseUnifiedDiff(diffText);
+  const out = new Map();
+  for (const [file, info] of parsed.entries()) {
+    out.set(file, info.addedLines);
+  }
+  return out;
+}
+
+function getFileFromRef(sourceRef) {
+  return String(sourceRef || '').replace(/\\/g, '/').replace(/:\d+(?:-\d+)?$/, '');
+}
+
+/**
+ * Synthesizes 2-factor compound failure pair prompts, prioritizing co-located anchors
+ * (same enclosing symbol -> same file -> structural findings).
  * @param {Record<string, Array<object>>} anchorsByAxis
  */
 export function synthesizeCompoundPairs(anchorsByAxis) {
@@ -488,13 +790,34 @@ export function synthesizeCompoundPairs(anchorsByAxis) {
       const key = pairSorted.join('+');
       const list1 = anchorsByAxis[pairSorted[0]];
       const list2 = anchorsByAxis[pairSorted[1]];
-      const a1 = list1.find((x) => x.pattern_id) || list1[0];
-      const a2 = list2.find((x) => x.pattern_id) || list2[0];
-      const priority = (a1.pattern_id || a2.pattern_id ? 2 : 0) + (HIGH_VALUE_PAIRS.has(key) ? 1 : 0);
+
+      let bestPair = null;
+      let bestScopeScore = -1;
+      let sharedScope = 'cross-file';
+
+      for (const x1 of list1) {
+        const f1 = getFileFromRef(x1.source_ref);
+        for (const x2 of list2) {
+          const f2 = getFileFromRef(x2.source_ref);
+          const sameSym = x1.symbol && x2.symbol && x1.symbol === x2.symbol && f1 === f2;
+          const sameFile = f1 && f1 === f2;
+          const structBonus = (x1.pattern_id ? 0.5 : 0) + (x2.pattern_id ? 0.5 : 0);
+          const scopeScore = (sameSym ? 6 : sameFile ? 3 : 0) + structBonus;
+          if (scopeScore > bestScopeScore) {
+            bestScopeScore = scopeScore;
+            bestPair = [x1, x2];
+            sharedScope = sameSym ? `symbol:${x1.symbol}` : sameFile ? `file:${f1}` : 'cross-file';
+          }
+        }
+      }
+
+      const [a1, a2] = bestPair || [list1[0], list2[0]];
+      const priority = bestScopeScore + (HIGH_VALUE_PAIRS.has(key) ? 1 : 0);
       pairs.push({
         priority,
         axes: pairSorted,
         relation: 'CONJUNCTION_OF',
+        shared_scope: sharedScope,
         anchor_refs: [a1.source_ref, a2.source_ref]
       });
     }
@@ -528,6 +851,66 @@ export async function fetchOptionalBrainGotchas(cwd, query) {
   return [];
 }
 
+function readCappedFileLines(absPath, relPath, truncatedFiles) {
+  const content = fs.readFileSync(absPath, 'utf8');
+  const allRawLines = content.split(/\r?\n/);
+  if (allRawLines.length > MAX_LINES_PER_FILE) {
+    truncatedFiles.push({
+      file: relPath,
+      total_lines: allRawLines.length,
+      scanned_lines: MAX_LINES_PER_FILE
+    });
+  }
+  return allRawLines.slice(0, MAX_LINES_PER_FILE).map((text, idx) => ({
+    line: idx + 1,
+    text
+  }));
+}
+
+function selectRankedAnchors(structuralFindings, lineAnchors, activeAxes, coverage) {
+  const axisWeight = new Map(RISK_AXES.map((a) => [a.id, a.defaultSeverity]));
+  const pool = lineAnchors.length >= 4 ? lineAnchors : [...structuralFindings, ...lineAnchors];
+  const combined = pool.map((item) => {
+    const file = getFileFromRef(item.source_ref);
+    const covStatus = coverage[file]?.status;
+    const covBonus = covStatus === 'UNCOVERED' ? 0.15 : covStatus === 'HAPPY_PATH_ONLY' ? 0.08 : 0;
+    const baseSev = item.severity_hint ?? axisWeight.get(item.axis_category) ?? 0.5;
+    const structBonus = item.pattern_id ? 0.5 : 0;
+    return { item, rank: baseSev + structBonus + covBonus };
+  });
+
+  combined.sort((a, b) => b.rank - a.rank);
+
+  const selected = [];
+  const seenRefs = new Set();
+
+  // Round 1: pick top anchor from each active axis (sorted by axis severity descending)
+  const axesDesc = [...activeAxes].sort((a, b) => b.severity_hint - a.severity_hint);
+  for (const axisInfo of axesDesc) {
+    if (selected.length >= MAX_COMPACT_ANCHORS) break;
+    const best = combined.find((c) => {
+      if (c.item.axis_category !== axisInfo.axis) return false;
+      const key = `${c.item.axis_category}:${c.item.source_ref}`;
+      return !seenRefs.has(key);
+    });
+    if (best) {
+      seenRefs.add(`${best.item.axis_category}:${best.item.source_ref}`);
+      selected.push(best.item);
+    }
+  }
+
+  // Round 2: fill remaining slots with highest-ranked remaining anchors
+  for (const c of combined) {
+    if (selected.length >= MAX_COMPACT_ANCHORS) break;
+    const key = `${c.item.axis_category}:${c.item.source_ref}`;
+    if (seenRefs.has(key)) continue;
+    seenRefs.add(key);
+    selected.push(c.item);
+  }
+
+  return selected;
+}
+
 /**
  * Scans files or git diff across 7 Zwicky axes + structural detectors, returning compact FACT anchors and behavioral coverage gaps.
  */
@@ -545,9 +928,24 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
   }
 
   const fileLineMap = new Map();
+  const fullContextMap = new Map();
+  const diffHunkMap = new Map();
+  const diffTouchedLineSets = new Map();
+  const truncatedFiles = [];
+
   if (effectiveDiff && effectiveDiff.trim()) {
-    for (const [f, lines] of parseUnifiedDiffLines(effectiveDiff).entries()) {
-      fileLineMap.set(f, lines);
+    const parsed = parseUnifiedDiff(effectiveDiff);
+    for (const [f, info] of parsed.entries()) {
+      fileLineMap.set(f, info.addedLines);
+      diffHunkMap.set(f, info.hunks);
+      diffTouchedLineSets.set(f, new Set(info.addedLines.map((l) => l.line)));
+
+      const absPath = path.isAbsolute(f) ? f : path.resolve(cwd, f);
+      if (fs.existsSync(absPath)) {
+        try {
+          fullContextMap.set(f, readCappedFileLines(absPath, f, truncatedFiles));
+        } catch {}
+      }
     }
   }
 
@@ -556,12 +954,9 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
     const relPath = path.relative(cwd, absPath).replace(/\\/g, '/');
     if (fileLineMap.has(relPath) || !fs.existsSync(absPath)) continue;
     try {
-      const content = fs.readFileSync(absPath, 'utf8');
-      const lines = content.split(/\r?\n/).slice(0, MAX_LINES_PER_FILE).map((text, idx) => ({
-        line: idx + 1,
-        text
-      }));
+      const lines = readCappedFileLines(absPath, relPath, truncatedFiles);
       fileLineMap.set(relPath, lines);
+      fullContextMap.set(relPath, lines);
     } catch {}
   }
 
@@ -575,38 +970,80 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
   }
 
   for (const [filePath, lines] of fileLineMap.entries()) {
-    const missingFinally = detectMissingFinallyGuard(filePath, lines);
-    const toctou = detectCheckThenActToctou(filePath, lines);
-    for (const sf of [...missingFinally, ...toctou]) {
+    const lang = detectLanguageFromPath(filePath);
+    const fullLines = fullContextMap.get(filePath) || lines;
+    const symbols = extractEnclosingSymbols(fullLines, lang);
+    const touchedSet = diffTouchedLineSets.get(filePath) || null;
+
+    // For diffs with disk context, scope structural detection to enclosing functions overlapping touched lines
+    let structInputLines = fullLines;
+    let touchedRanges = null;
+    if (touchedSet && fullContextMap.has(filePath)) {
+      const overlappingSpans = symbols.filter((s) => {
+        for (const ln of touchedSet) {
+          if (ln >= s.startLine && ln <= s.endLine) return true;
+        }
+        return false;
+      });
+      if (overlappingSpans.length > 0) {
+        touchedRanges = overlappingSpans.map((s) => [s.startLine, s.endLine]);
+        const lineSet = new Set();
+        for (const s of overlappingSpans) {
+          for (let k = s.startIdx; k <= s.endIdx; k += 1) lineSet.add(k);
+        }
+        structInputLines = [...lineSet].sort((a, b) => a - b).map((idx) => fullLines[idx]);
+      } else {
+        structInputLines = lines;
+      }
+    }
+
+    const missingFinally = detectMissingFinallyGuard(filePath, structInputLines);
+    const toctou = detectCheckThenActToctou(filePath, structInputLines);
+    const emptyCatches = detectMultilineEmptyCatch(filePath, structInputLines);
+    const deletedGuards = detectDeletedGuardRegression(filePath, diffHunkMap.get(filePath) || []);
+
+    for (const sf of [...missingFinally, ...toctou, ...emptyCatches, ...deletedGuards]) {
+      const startLn = Number((sf.source_ref.split(':')[1] || '').split('-')[0]);
+      if (touchedRanges && sf.pattern_id !== 'DELETED_GUARD_REGRESSION' && Number.isFinite(startLn)) {
+        const insideTouched = touchedRanges.some(([lo, hi]) => startLn >= lo && startLn <= hi);
+        if (!insideTouched) continue;
+      }
+      const sym = Number.isFinite(startLn) ? findSymbolAtLine(symbols, startLn) : null;
+      if (sym) sf.symbol = sym;
       structuralFindings.push(sf);
       if (anchorsByAxis[sf.axis_category]) {
         anchorsByAxis[sf.axis_category].unshift(sf);
       }
     }
 
+    // Multi-axis line scan (NO break; so a line can contribute to all matching risk axes)
     for (const entry of lines) {
       if (isNoiseLine(entry.text)) continue;
+      const cleanedLine = stripStringsAndComments(entry.text);
+      const sym = findSymbolAtLine(symbols, entry.line);
+
       for (const axis of RISK_AXES) {
-        const matched = typeof axis.checkLine === 'function'
-          ? axis.checkLine(entry.text)
-          : axis.patterns.some((re) => re.test(entry.text));
-        if (matched) {
+        const matchedRaw = Array.isArray(axis.rawPatterns) && axis.rawPatterns.some((re) => re.test(entry.text));
+        const matchedClean = typeof axis.checkLine === 'function'
+          ? axis.checkLine(cleanedLine)
+          : axis.patterns.some((re) => re.test(cleanedLine));
+        if (matchedRaw || matchedClean) {
           const anchor = {
             epistemic_class: 'FACT',
             axis_category: axis.id,
             source_ref: `${filePath}:${entry.line}`,
+            ...(sym ? { symbol: sym } : {}),
             snippet: entry.text.trim().slice(0, 72)
           };
           lineAnchors.push(anchor);
           anchorsByAxis[axis.id].push(anchor);
-          break;
         }
       }
     }
   }
 
   const detected = detectTestFramework(cwd, targetFiles);
-  const coverage = findRelatedTestFiles(cwd, targetFiles, fileLineMap);
+  const coverage = findRelatedTestFiles(cwd, targetFiles, fullContextMap.size > 0 ? fullContextMap : fileLineMap);
   const coverageGaps = Object.entries(coverage)
     .filter(([, info]) => info.status === 'UNCOVERED' || info.status === 'HAPPY_PATH_ONLY')
     .map(([file]) => file);
@@ -621,24 +1058,14 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
       exploration_prompt: a.prompt
     }));
 
-  const seenRefs = new Set();
-  const compactAnchors = [];
-  const anchorPool = lineAnchors.length >= 4 ? lineAnchors : [...structuralFindings, ...lineAnchors];
-  for (const item of anchorPool) {
-    const key = `${item.axis_category}:${item.source_ref}`;
-    if (seenRefs.has(key)) continue;
-    seenRefs.add(key);
-    compactAnchors.push(item);
-    if (compactAnchors.length >= 5) break;
-  }
-
+  const compactAnchors = selectRankedAnchors(structuralFindings, lineAnchors, activeAxes, coverage);
   const compoundPairs = synthesizeCompoundPairs(anchorsByAxis);
   const baseKeywords = targetFiles.map((f) => path.basename(f).replace(/\.[a-z0-9]+$/i, ''));
   const patternKeywords = [...new Set(structuralFindings.map((s) => s.pattern_id.toLowerCase()))];
   const queryText = [prompt, ...baseKeywords, ...patternKeywords].filter(Boolean).join(' ').slice(0, 180);
   const relatedGotchas = await fetchOptionalBrainGotchas(cwd, queryText);
 
-  return {
+  const result = {
     target_files: targetFiles,
     framework: detected.framework,
     secondary_frameworks: detected.secondary_frameworks,
@@ -650,4 +1077,10 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
     coverage_gaps: coverageGaps,
     related_gotchas: relatedGotchas
   };
+
+  if (truncatedFiles.length > 0) {
+    result.truncated_files = truncatedFiles;
+  }
+
+  return result;
 }
