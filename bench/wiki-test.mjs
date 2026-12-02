@@ -68,7 +68,7 @@ fs.writeFileSync(path.join(repoDir, 'backend', 'OrderDomain.cs'), [
 ].join('\n'));
 
 const { buildRepoMap, generateMermaidGraph, formatRepoMapL0 } = await import('../plugins/z-token/scripts/lib/repo-map.mjs');
-const { getDb, closeDb, getWikiPage, listWikiPages, searchWikiPages, getWikiStats } = await import('../plugins/z-brain/scripts/lib/db.mjs');
+const { getDb, closeDb, getWikiPage, listWikiPages, searchWikiPages, getWikiStats, getWikiMeta, listWikiAudit } = await import('../plugins/z-brain/scripts/lib/db.mjs');
 const { recordEdit } = await import('../plugins/z-brain/scripts/lib/edit-observer.mjs');
 const { initWiki, checkWikiStale, upsertWikiSemantic, syncWikiMarkdown, getWikiL0Map, getWikiPageView, collectWikiViewerData } = await import('../plugins/z-brain/scripts/lib/wiki.mjs');
 const { renderWikiViewerHtml, writeWikiViewer, startWikiViewerServer } = await import('../plugins/z-brain/scripts/lib/wiki-viewer.mjs');
@@ -108,6 +108,7 @@ try {
   ok(initRes.totalPages >= 5, `initWiki created overview + modules (got ${initRes.totalPages})`);
   ok(fs.existsSync(path.join(repoDir, '.z-wiki', 'index.md')), 'exported .z-wiki/index.md');
   ok(fs.existsSync(path.join(repoDir, '.z-wiki', 'modules', 'src--orders.md')), 'exported .z-wiki/modules/src--orders.md');
+  ok(fs.existsSync(path.join(repoDir, '.z-wiki', 'cards', 'card--tech-stack.md')), 'exported .z-wiki/cards/card--tech-stack.md');
 
   const ftsHits = searchWikiPages(db, { query: 'submitOrder', workspace: repoDir });
   ok(ftsHits.some((h) => h.slug === 'src/orders'), 'wiki_fts finds module by exported symbol');
@@ -119,6 +120,8 @@ try {
     updated_by: 'agent',
   });
   ok(updated.updated_by === 'agent' && updated.stale === false, 'upsertWikiSemantic sets updated_by=agent and clears stale');
+  const audits = listWikiAudit(db, repoDir);
+  ok(audits.some((a) => a.operation === 'init') && audits.some((a) => a.operation === 'update'), 'wiki_audit records init and update');
 
   // Re-running initWiki must preserve agent prose while keeping fresh if content unchanged
   await initWiki(db, repoDir);
@@ -181,10 +184,16 @@ try {
   // ------------------------------------------------------------------ 5. Interactive SVG + Mermaid Viewer & Live Server
   console.log('z-brain: interactive SVG/Mermaid viewer & ephemeral HTTP server');
   const xssData = await collectWikiViewerData(db, repoDir);
+  ok(Array.isArray(xssData.cards) && xssData.cards.length === 4, `collectWikiViewerData returns 4 system cards (got ${xssData.cards?.length})`);
+  for (const cardSlug of ['card/tech-stack', 'card/build-setup', 'card/conventions', 'card/architecture-hubs']) {
+    ok(xssData.cards.some((c) => c.slug === cardSlug), `includes system card ${cardSlug}`);
+  }
   xssData.modules[0].summary_l0 = 'Test <script>alert(1)</script> summary';
   const html = renderWikiViewerHtml(xssData);
   ok(html.includes('id="diagramSvg"') && html.includes('id="mermaidSource"'), 'viewer contains inline SVG diagram and Mermaid panel');
   ok(html.includes('id="loadingOverlay"') && html.includes('id="emptyOverlay"') && html.includes('id="errorBanner"'), 'viewer implements 4-state UI containers');
+  ok(html.includes('layoutMode') && html.includes('btnRelayout') && html.includes('btnEdgeMode') && html.includes('groupsLayer'), 'viewer includes diagram rearrangement controls');
+  ok(html.includes('statBranchPill') && html.includes('tree-group') && html.includes('System Cards'), 'viewer includes tree sidebar, system cards, and branch pill');
   ok(html.includes('ui/notifications/tool-result') && html.includes('ui/notifications/host-context-changed') && html.includes('com.google.antigravity/toggle-aux-pane'), 'viewer implements Antigravity MCP App side-pane protocol');
   ok(!/<script[^>]+src=["']https?:/i.test(html), 'viewer loads zero external CDN scripts');
   ok(!html.includes('<script>alert(1)</script>'), 'viewer safely escapes embedded JSON payloads');
@@ -306,6 +315,32 @@ try {
     env: { ...process.env, Z_PLUGIN_WORKSPACE: repoDir, ZBRAIN_DB_PATH: dbPath, ZBRAIN_OBSERVER: '0' },
   });
   ok(cliRes.status === 0 && fs.existsSync(cliOut), `CLI z-plugin wiki view succeeded (${cliRes.stderr || 'ok'})`);
+
+  // ------------------------------------------------------------------ 8. Git-incremental staleness in isolated git repo
+  console.log('git: incremental stale detection against baseline_commit');
+  const gitRepoDir = path.join(tmpRoot, 'git-repo');
+  const gitDbPath = path.join(tmpRoot, 'data', 'git-brain.sqlite');
+  fs.mkdirSync(path.join(gitRepoDir, 'modA'), { recursive: true });
+  fs.mkdirSync(path.join(gitRepoDir, 'modB'), { recursive: true });
+  fs.writeFileSync(path.join(gitRepoDir, 'modA', 'a.mjs'), 'export function fnA() { return 1; }\n');
+  fs.writeFileSync(path.join(gitRepoDir, 'modB', 'b.mjs'), 'export function fnB() { return 2; }\n');
+  spawnSync('git', ['init'], { cwd: gitRepoDir, stdio: 'ignore' });
+  spawnSync('git', ['config', 'user.email', 'wiki-test@example.com'], { cwd: gitRepoDir, stdio: 'ignore' });
+  spawnSync('git', ['config', 'user.name', 'Wiki Test'], { cwd: gitRepoDir, stdio: 'ignore' });
+  spawnSync('git', ['add', '.'], { cwd: gitRepoDir, stdio: 'ignore' });
+  spawnSync('git', ['commit', '-m', 'init'], { cwd: gitRepoDir, stdio: 'ignore' });
+
+  const gitDb = getDb(gitDbPath);
+  const gitInit = await initWiki(gitDb, gitRepoDir);
+  ok(Boolean(gitInit.baselineCommit), 'git initWiki records baseline_commit');
+  ok(getWikiMeta(gitDb, gitRepoDir)?.baseline_commit === gitInit.baselineCommit, 'wiki_meta stores baseline_commit');
+
+  fs.writeFileSync(path.join(gitRepoDir, 'modA', 'a.mjs'), 'export function fnA() { return 42; }\n');
+  const gitStale = await checkWikiStale(gitDb, gitRepoDir);
+  ok(gitStale.mode === 'git_incremental', `checkWikiStale uses git_incremental mode (got ${gitStale.mode})`);
+  const gitStaleSlugs = gitStale.stalePages.map((p) => p.slug);
+  ok(gitStaleSlugs.includes('modA') && !gitStaleSlugs.includes('modB'), 'git_incremental marks only modified modA stale');
+  closeDb();
 
   console.log('\nall wiki tests passed!');
 } finally {

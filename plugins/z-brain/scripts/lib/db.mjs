@@ -367,6 +367,29 @@ export function initSchema(db) {
       INSERT INTO wiki_fts(rowid, slug, title, summary_l0, content_l1)
       VALUES (new.id, new.slug, new.title, new.summary_l0, new.content_l1);
     END;
+
+    CREATE TABLE IF NOT EXISTS wiki_meta (
+      workspace TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL DEFAULT 'global',
+      branch TEXT NOT NULL DEFAULT '',
+      baseline_commit TEXT NOT NULL DEFAULT '',
+      last_run_stage TEXT NOT NULL DEFAULT '',
+      last_run_state TEXT NOT NULL DEFAULT 'idle',
+      lease_id TEXT NOT NULL DEFAULT '',
+      lease_expires_at TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    ) WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS wiki_audit (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace TEXT NOT NULL,
+      operation TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      commit_sha TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wiki_audit_ws ON wiki_audit(workspace, seq DESC);
   `);
 
   // Non-destructive migration: Ensure files_touched and temporal validity columns exist on knowledge_atoms
@@ -386,6 +409,17 @@ export function initSchema(db) {
     }
     if (!cols.includes('compacted_into')) {
       db.exec("ALTER TABLE knowledge_atoms ADD COLUMN compacted_into INTEGER DEFAULT NULL;");
+    }
+  } catch {}
+
+  // Non-destructive migration: Ensure hierarchical columns exist on wiki_pages
+  try {
+    const wcols = db.prepare('PRAGMA table_info(wiki_pages);').all().map(c => c.name);
+    if (!wcols.includes('parent_slug')) {
+      db.exec("ALTER TABLE wiki_pages ADD COLUMN parent_slug TEXT NOT NULL DEFAULT '';");
+    }
+    if (!wcols.includes('ordinal')) {
+      db.exec("ALTER TABLE wiki_pages ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0;");
     }
   } catch {}
 }
@@ -1074,6 +1108,8 @@ function hydrateWikiRow(row) {
   if (!row) return null;
   return {
     ...row,
+    parent_slug: row.parent_slug || '',
+    ordinal: Number(row.ordinal || 0),
     stale: Boolean(row.stale),
     source_files: parseJsonSafe(row.source_files, []),
     citations: parseJsonSafe(row.citations, []),
@@ -1089,14 +1125,16 @@ export function upsertWikiPage(db, page) {
 
   db.prepare(`
     INSERT INTO wiki_pages (
-      project_id, workspace, slug, title, kind, summary_l0, content_l1,
+      project_id, workspace, slug, title, kind, parent_slug, ordinal, summary_l0, content_l1,
       mermaid, source_files, citations, dependencies, fingerprint,
       stale, stale_reason, updated_by, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(workspace, slug) DO UPDATE SET
       project_id = excluded.project_id,
       title = excluded.title,
       kind = excluded.kind,
+      parent_slug = excluded.parent_slug,
+      ordinal = excluded.ordinal,
       summary_l0 = excluded.summary_l0,
       content_l1 = excluded.content_l1,
       mermaid = excluded.mermaid,
@@ -1114,6 +1152,8 @@ export function upsertWikiPage(db, page) {
     page.slug,
     page.title || page.slug,
     page.kind || 'module',
+    page.parent_slug || '',
+    Number.isFinite(Number(page.ordinal)) ? Number(page.ordinal) : 0,
     page.summary_l0 || '',
     page.content_l1 || '',
     page.mermaid || '',
@@ -1152,7 +1192,7 @@ export function listWikiPages(db, { workspace = null, project = null, kind = nul
   if (staleOnly) {
     sql += ' AND stale = 1';
   }
-  sql += " ORDER BY CASE WHEN kind = 'overview' THEN 0 ELSE 1 END, slug ASC";
+  sql += " ORDER BY CASE kind WHEN 'overview' THEN 0 WHEN 'card' THEN 1 ELSE 2 END, ordinal ASC, slug ASC";
   return db.prepare(sql).all(...params).map(hydrateWikiRow);
 }
 
@@ -1234,28 +1274,122 @@ export function deleteWikiPage(db, workspace, slug) {
 
 export function getWikiStats(db, workspace) {
   if (!workspace) {
-    return { total: 0, stale: 0, fresh: 0, modules: 0, workflows: 0, hasOverview: false, lastUpdatedAt: null };
+    return { total: 0, stale: 0, fresh: 0, modules: 0, cards: 0, workflows: 0, hasOverview: false, lastUpdatedAt: null, branch: '', baselineCommit: '' };
   }
   const rows = db.prepare('SELECT slug, kind, stale, updated_at FROM wiki_pages WHERE workspace = ?').all(workspace);
   let stale = 0;
   let modules = 0;
+  let cards = 0;
   let workflows = 0;
   let hasOverview = false;
   let lastUpdatedAt = null;
   for (const r of rows) {
     if (r.stale) stale++;
     if (r.kind === 'overview' || r.slug === 'overview') hasOverview = true;
+    else if (r.kind === 'card') cards++;
     else if (r.kind === 'workflow') workflows++;
     else modules++;
     if (!lastUpdatedAt || r.updated_at > lastUpdatedAt) lastUpdatedAt = r.updated_at;
   }
+  const meta = getWikiMeta(db, workspace);
   return {
     total: rows.length,
     stale,
     fresh: rows.length - stale,
     modules,
+    cards,
     workflows,
     hasOverview,
     lastUpdatedAt,
+    branch: meta?.branch || '',
+    baselineCommit: meta?.baseline_commit || '',
   };
+}
+
+export function getWikiMeta(db, workspace) {
+  if (!workspace) return null;
+  return db.prepare('SELECT * FROM wiki_meta WHERE workspace = ?').get(workspace) || null;
+}
+
+export function upsertWikiMeta(db, workspace, patch = {}) {
+  if (!workspace) return null;
+  const existing = getWikiMeta(db, workspace);
+  const now = new Date().toISOString();
+  const next = {
+    workspace,
+    project_id: patch.project_id !== undefined ? patch.project_id : (existing?.project_id || 'global'),
+    branch: patch.branch !== undefined ? patch.branch : (existing?.branch || ''),
+    baseline_commit: patch.baseline_commit !== undefined ? patch.baseline_commit : (existing?.baseline_commit || ''),
+    last_run_stage: patch.last_run_stage !== undefined ? patch.last_run_stage : (existing?.last_run_stage || ''),
+    last_run_state: patch.last_run_state !== undefined ? patch.last_run_state : (existing?.last_run_state || 'idle'),
+    lease_id: patch.lease_id !== undefined ? patch.lease_id : (existing?.lease_id || ''),
+    lease_expires_at: patch.lease_expires_at !== undefined ? patch.lease_expires_at : (existing?.lease_expires_at || ''),
+    updated_at: now,
+  };
+  db.prepare(`
+    INSERT INTO wiki_meta (
+      workspace, project_id, branch, baseline_commit,
+      last_run_stage, last_run_state, lease_id, lease_expires_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(workspace) DO UPDATE SET
+      project_id = excluded.project_id,
+      branch = excluded.branch,
+      baseline_commit = excluded.baseline_commit,
+      last_run_stage = excluded.last_run_stage,
+      last_run_state = excluded.last_run_state,
+      lease_id = excluded.lease_id,
+      lease_expires_at = excluded.lease_expires_at,
+      updated_at = excluded.updated_at
+  `).run(
+    next.workspace,
+    next.project_id,
+    next.branch,
+    next.baseline_commit,
+    next.last_run_stage,
+    next.last_run_state,
+    next.lease_id,
+    next.lease_expires_at,
+    next.updated_at
+  );
+  return getWikiMeta(db, workspace);
+}
+
+export function acquireWikiLease(db, workspace, leaseId, ttlMs = 300000) {
+  const existing = getWikiMeta(db, workspace);
+  const nowIso = new Date().toISOString();
+  if (existing && existing.lease_id && existing.lease_id !== leaseId && existing.lease_expires_at && existing.lease_expires_at > nowIso) {
+    return { acquired: false, holder: existing.lease_id, expiresAt: existing.lease_expires_at };
+  }
+  const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+  upsertWikiMeta(db, workspace, { lease_id: leaseId, lease_expires_at: expiresAt, last_run_state: 'running' });
+  return { acquired: true, expiresAt };
+}
+
+export function releaseWikiLease(db, workspace, leaseId, finalState = 'done', stage = 'done') {
+  const existing = getWikiMeta(db, workspace);
+  if (existing && existing.lease_id && existing.lease_id !== leaseId) return;
+  upsertWikiMeta(db, workspace, { lease_id: '', lease_expires_at: '', last_run_state: finalState, last_run_stage: stage });
+}
+
+export function insertWikiAudit(db, { workspace, operation, slug, reason = '', commit_sha = '' }) {
+  if (!workspace || !slug) return;
+  db.prepare(`
+    INSERT INTO wiki_audit (workspace, operation, slug, reason, commit_sha, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(workspace, operation || 'update', slug, reason || '', commit_sha || '', new Date().toISOString());
+}
+
+export function listWikiAudit(db, workspace, { limit = 20 } = {}) {
+  if (!workspace) return [];
+  return db.prepare('SELECT * FROM wiki_audit WHERE workspace = ? ORDER BY seq DESC LIMIT ?').all(workspace, limit);
+}
+
+export function listWikiWorkspaces(db) {
+  return db.prepare(`
+    SELECT workspace, MAX(updated_at) AS last_updated, COUNT(*) AS page_count
+    FROM wiki_pages
+    WHERE workspace != ''
+    GROUP BY workspace
+    ORDER BY last_updated DESC
+  `).all();
 }

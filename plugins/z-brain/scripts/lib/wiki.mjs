@@ -15,11 +15,17 @@ import {
   listWikiPages,
   searchWikiPages,
   getWikiStats,
+  getWikiMeta,
+  upsertWikiMeta,
+  acquireWikiLease,
+  releaseWikiLease,
+  insertWikiAudit,
+  listWikiAudit,
   getKnowledgeByFile,
   resolveProjectId,
   transact,
 } from "./db.mjs";
-import { resolveWorkspace } from "./workspace.mjs";
+import { resolveWorkspace, gitHead, gitBranch, gitChangedFilesSince } from "./workspace.mjs";
 
 async function optionalImport(relativeUrl) {
   try {
@@ -208,210 +214,613 @@ function normalizeDepsField(deps) {
   }).filter((d) => d.target);
 }
 
-/**
- * Scans workspace and initializes or refreshes the deterministic Repo Wiki skeleton.
- * Never overwrites agent/human-authored semantic prose; marks changed modules stale instead.
- */
-export async function initWiki(db, workspace = process.cwd(), opts = {}) {
-  const t0 = performance.now();
-  const root = resolveWorkspace(workspace);
-  const project = opts.project || resolveProjectId(db, root);
-  const { map, generateMermaidGraph } = await buildMapWithToken(root, { cacheTtlMs: 0, ...opts });
+const MANIFEST_CANDIDATES = [
+  "package.json", "tsconfig.json", "pyproject.toml", "requirements.txt", "go.mod",
+  "Cargo.toml", "composer.json", "pom.xml", "build.gradle", "nuget.config",
+  "Directory.Build.props", "Directory.Packages.props", "global.json",
+];
 
-  const outByMod = new Map();
-  const inByMod = new Map();
-  for (const e of map.edges || []) {
-    if (!outByMod.has(e.from)) outByMod.set(e.from, []);
-    outByMod.get(e.from).push(e);
-    if (!inByMod.has(e.to)) inByMod.set(e.to, []);
-    inByMod.get(e.to).push(e);
+const GOVERNANCE_CANDIDATES = [
+  ".project-rule.md", "AGENTS.md", "CLAUDE.md", ".editorconfig", ".gitignore",
+  ".eslintrc.json", ".eslintrc.js", "eslint.config.js", "eslint.config.mjs",
+  "tsconfig.json", ".gemini/GEMINI.md", ".cursorrules",
+];
+
+function detectRootFiles(root, extraMatcher) {
+  const found = [];
+  let rootEntries = [];
+  try {
+    rootEntries = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name);
+  } catch {}
+  if (extraMatcher) {
+    for (const name of rootEntries) {
+      if (extraMatcher(name)) found.push(name);
+    }
   }
+  return found;
+}
 
-  let created = 0;
-  let updated = 0;
-  let preserved = 0;
-  let staleCount = 0;
+function buildDeterministicCards(root, modules = [], edges = [], stats = {}) {
+  const existingFiles = (candidates) => candidates.filter((rel) => fs.existsSync(path.join(root, rel)));
+  const rootSln = detectRootFiles(root, (n) => /\.(sln|csproj|vbproj)$/i.test(n));
+  const rootBuild = detectRootFiles(root, (n) => /^(Makefile|Dockerfile|build\.bat|build\.sh|build\.ps1|docker-compose\.ya?ml|README\.md)$/i.test(n));
 
-  transact(db, () => {
-    // 1. Module pages
-    for (const mod of map.modules) {
-      const existing = getWikiPage(db, root, mod.id);
-      const outgoing = outByMod.get(mod.id) || [];
-      const incoming = inByMod.get(mod.id) || [];
-      const deps = outgoing.map((e) => ({
-        target: e.to,
-        weight: e.weight,
-        kind: e.kind,
-        sampleSymbols: e.sampleSymbols || [],
-      }));
-      const citations = (mod.keySymbols || []).map((s) => ({
-        file: s.file,
-        line: s.line,
-        symbol: s.name,
-        kind: s.kind,
-      }));
-      const mermaid = buildModuleMermaid(mod, outgoing, incoming, generateMermaidGraph);
-
-      if (!existing) {
-        upsertWikiPage(db, {
-          project_id: project,
-          workspace: root,
-          slug: mod.id,
-          title: mod.title || mod.id,
-          kind: "module",
-          summary_l0: buildSkeletonSummaryL0(mod),
-          content_l1: buildSkeletonContentL1(mod, outgoing, incoming),
-          mermaid,
-          source_files: mod.files,
-          citations,
-          dependencies: deps,
-          fingerprint: mod.fingerprint,
-          stale: false,
-          stale_reason: null,
-          updated_by: "skeleton",
-        });
-        created++;
-      } else if (existing.updated_by === "skeleton") {
-        upsertWikiPage(db, {
-          ...existing,
-          project_id: project,
-          workspace: root,
-          title: mod.title || mod.id,
-          summary_l0: buildSkeletonSummaryL0(mod),
-          content_l1: buildSkeletonContentL1(mod, outgoing, incoming),
-          mermaid,
-          source_files: mod.files,
-          citations,
-          dependencies: deps,
-          fingerprint: mod.fingerprint,
-          stale: false,
-          stale_reason: null,
-          updated_by: "skeleton",
-        });
-        updated++;
-      } else {
-        const changed = existing.fingerprint !== mod.fingerprint;
-        const stale = changed ? true : existing.stale;
-        const staleReason = changed ? "fingerprint_changed" : existing.stale_reason;
-        if (stale) staleCount++;
-        upsertWikiPage(db, {
-          ...existing,
-          project_id: project,
-          workspace: root,
-          mermaid,
-          source_files: mod.files,
-          citations,
-          dependencies: deps,
-          fingerprint: existing.fingerprint,
-          stale,
-          stale_reason: staleReason,
-        });
-        preserved++;
+  // 1. Tech Stack & Manifests
+  const manifests = [...new Set([...existingFiles(MANIFEST_CANDIDATES), ...rootSln])];
+  const langMap = { ...(stats.languages || {}) };
+  if (Object.keys(langMap).length === 0) {
+    const extLang = { ".cs": "csharp", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".ts": "typescript", ".tsx": "typescript", ".py": "python", ".go": "go", ".sql": "sql", ".ps1": "powershell", ".xaml": "xaml" };
+    for (const m of modules) {
+      for (const f of (m.source_files || m.files || [])) {
+        const ext = path.extname(String(f)).toLowerCase();
+        const lang = extLang[ext];
+        if (lang) langMap[lang] = (langMap[lang] || 0) + 1;
       }
     }
+  }
+  const topLangs = Object.entries(langMap).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const techSummary = `${topLangs.map(([l, c]) => `${l}(${c})`).join(", ") || "mixed"} · ${manifests.length} manifest(s)`;
+  const techL1 = [
+    "## Languages",
+    ...(topLangs.length ? topLangs.map(([l, c]) => `- **${l}**: ${c} files`) : ["- No language breakdown indexed."]),
+    "",
+    "## Root Manifests & Solutions",
+    ...(manifests.length ? manifests.map((f) => `- \`${f}\``) : ["- None detected at repository root."]),
+  ].join("\n");
 
-    // 2. Overview page
-    const overviewFp = sha1Short(
-      map.modules.map((m) => `${m.id}:${m.fingerprint}`).sort().join("\n") + `|edges:${map.edges.length}`
-    );
-    const existingOverview = getWikiPage(db, root, "overview");
-    const langs = Object.entries(map.stats.languages || {})
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([l, c]) => `${l}(${c})`)
-      .join(", ");
-    const overviewL0 = `${map.projectName}: ${map.stats.totalModules} modules, ${map.stats.totalFiles} files, ${map.stats.totalEdges} edges [${langs || "mixed"}]`;
-    const overviewL1 = [
-      `## Architecture Summary`,
-      `- **Project**: \`${map.projectName}\``,
-      `- **Modules**: ${map.stats.totalModules} | **Files**: ${map.stats.totalFiles} | **Symbols**: ${map.stats.totalSymbols} | **Cross-Module Edges**: ${map.stats.totalEdges}`,
-      langs ? `- **Languages**: ${langs}` : null,
-      "",
-      "## Top Modules",
-      ...map.modules.slice(0, 15).map((m) => `- **${m.id}**${m.isHub ? " `[HUB]`" : ""}: ${buildSkeletonSummaryL0(m)}`),
-    ].filter((l) => l !== null).join("\n");
+  // 2. Build, Run & Test Setup
+  let pkgScripts = [];
+  let pkgEngines = "";
+  const pkgPath = path.join(root, "package.json");
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      if (pkg.scripts && typeof pkg.scripts === "object") {
+        pkgScripts = Object.entries(pkg.scripts).slice(0, 12).map(([k, v]) => `- \`npm run ${k}\` -> \`${String(v).slice(0, 90)}\``);
+      }
+      if (pkg.engines) pkgEngines = JSON.stringify(pkg.engines);
+    } catch {}
+  }
+  const buildFiles = [...new Set([...(fs.existsSync(pkgPath) ? ["package.json"] : []), ...rootSln, ...rootBuild])];
+  const buildSummary = [
+    pkgScripts.length ? `${pkgScripts.length} npm script(s)` : null,
+    rootSln.length ? `${rootSln.length} .NET solution(s)` : null,
+    rootBuild.length ? rootBuild.slice(0, 3).join(", ") : null,
+  ].filter(Boolean).join(" · ") || "Standard workspace tooling";
+  const buildL1 = [
+    "## Entry & Build Files",
+    ...(buildFiles.length ? buildFiles.map((f) => `- \`${f}\``) : ["- No root build scripts detected."]),
+    pkgEngines ? `- **Engines**: \`${pkgEngines}\`` : null,
+    ...(pkgScripts.length ? ["", "## Package Scripts", ...pkgScripts] : []),
+  ].filter((l) => l !== null).join("\n");
 
-    if (!existingOverview) {
+  // 3. Rules & Engineering Conventions
+  const govFiles = existingFiles(GOVERNANCE_CANDIDATES);
+  const convSummary = govFiles.length
+    ? `${govFiles.length} rule/config file(s): ${govFiles.slice(0, 4).join(", ")}`
+    : "No root governance or linter config detected";
+  const convL1 = [
+    "## Governance & Standards",
+    ...(govFiles.length ? govFiles.map((f) => `- \`${f}\``) : ["- No `.project-rule.md`, `AGENTS.md`, or `.editorconfig` found at root."]),
+  ].join("\n");
+
+  // 4. Architecture Hubs & Cycles
+  const inCount = new Map();
+  const outCount = new Map();
+  const pairSet = new Set();
+  const normEdges = (edges || []).map((e) => ({
+    from: e.from || e.source,
+    to: e.to || e.target,
+    weight: e.weight || 1,
+  })).filter((e) => e.from && e.to && e.from !== e.to);
+  for (const e of normEdges) {
+    outCount.set(e.from, (outCount.get(e.from) || 0) + 1);
+    inCount.set(e.to, (inCount.get(e.to) || 0) + 1);
+    pairSet.add(`${e.from}->${e.to}`);
+  }
+  const modList = (modules || []).map((m) => {
+    const slug = String(m.slug || m.id || "");
+    const ind = m.inDegree ?? inCount.get(slug) ?? 0;
+    const outd = m.outDegree ?? outCount.get(slug) ?? 0;
+    return { slug, ind, outd, deg: ind + outd, isHub: Boolean(m.isHub || ind + outd >= 3) };
+  }).sort((a, b) => b.deg - a.deg || a.slug.localeCompare(b.slug));
+  const hubs = modList.slice(0, 8);
+  const heavyEdges = normEdges.slice().sort((a, b) => b.weight - a.weight).slice(0, 10);
+  const mutualCycles = [];
+  const seenCycles = new Set();
+  for (const e of normEdges) {
+    if (pairSet.has(`${e.to}->${e.from}`)) {
+      const key = [e.from, e.to].sort().join("<->");
+      if (!seenCycles.has(key)) {
+        seenCycles.add(key);
+        mutualCycles.push(key);
+      }
+    }
+  }
+  const hubSummary = `${hubs.slice(0, 3).map((h) => h.slug).join(", ") || "none"} · ${mutualCycles.length} bidirectional cycle(s)`;
+  const hubL1 = [
+    "## Top Connected Hubs",
+    ...(hubs.length ? hubs.map((h) => `- **${h.slug}**: in ${h.ind} · out ${h.outd}`) : ["- No modules indexed."]),
+    "",
+    "## Heaviest Dependency Edges",
+    ...(heavyEdges.length ? heavyEdges.map((e) => `- \`${e.from}\` -> \`${e.to}\` (weight ${e.weight})`) : ["- No cross-module edges."]),
+    "",
+    `## Bidirectional Cycles (${mutualCycles.length})`,
+    ...(mutualCycles.length ? mutualCycles.slice(0, 12).map((c) => `- \`${c}\``) : ["- None detected."]),
+  ].join("\n");
+
+  const toCitations = (files) => files.slice(0, 10).map((f) => ({ file: f, line: 1, symbol: path.posix.basename(f), kind: "file" }));
+
+  return [
+    {
+      slug: "card/tech-stack",
+      title: "Tech Stack & Manifests",
+      ordinal: 0,
+      summary_l0: techSummary,
+      content_l1: techL1,
+      source_files: manifests,
+      citations: toCitations(manifests),
+      fingerprint: computeFilesFingerprint(root, manifests) || sha1Short(techSummary),
+    },
+    {
+      slug: "card/build-setup",
+      title: "Build, Run & Test Setup",
+      ordinal: 1,
+      summary_l0: buildSummary,
+      content_l1: buildL1,
+      source_files: buildFiles,
+      citations: toCitations(buildFiles),
+      fingerprint: computeFilesFingerprint(root, buildFiles) || sha1Short(buildSummary),
+    },
+    {
+      slug: "card/conventions",
+      title: "Rules & Engineering Conventions",
+      ordinal: 2,
+      summary_l0: convSummary,
+      content_l1: convL1,
+      source_files: govFiles,
+      citations: toCitations(govFiles),
+      fingerprint: computeFilesFingerprint(root, govFiles) || sha1Short(convSummary),
+    },
+    {
+      slug: "card/architecture-hubs",
+      title: "Architecture Hubs & Cycles",
+      ordinal: 3,
+      summary_l0: hubSummary,
+      content_l1: hubL1,
+      source_files: [],
+      citations: [],
+      fingerprint: sha1Short(hubSummary + "|" + heavyEdges.map((e) => `${e.from}>${e.to}:${e.weight}`).join(",")),
+    },
+  ];
+}
+
+function saveCardsToDb(db, root, project, cards) {
+  let created = 0, updated = 0, preserved = 0;
+  for (const c of cards) {
+    const existing = getWikiPage(db, root, c.slug);
+    if (!existing) {
       upsertWikiPage(db, {
         project_id: project,
         workspace: root,
-        slug: "overview",
-        title: `${map.projectName} — Architecture Overview`,
-        kind: "overview",
-        summary_l0: overviewL0,
-        content_l1: overviewL1,
-        mermaid: map.mermaid,
-        source_files: map.modules.map((m) => m.id),
-        citations: [],
-        dependencies: map.edges.map((e) => ({ from: e.from, target: e.to, weight: e.weight, kind: e.kind, sampleSymbols: e.sampleSymbols || [] })),
-        fingerprint: overviewFp,
+        slug: c.slug,
+        title: c.title,
+        kind: "card",
+        ordinal: c.ordinal,
+        summary_l0: c.summary_l0,
+        content_l1: c.content_l1,
+        source_files: c.source_files,
+        citations: c.citations,
+        fingerprint: c.fingerprint,
         stale: false,
         stale_reason: null,
         updated_by: "skeleton",
       });
       created++;
-    } else if (existingOverview.updated_by === "skeleton") {
+    } else if (existing.updated_by === "skeleton") {
       upsertWikiPage(db, {
-        ...existingOverview,
+        ...existing,
         project_id: project,
         workspace: root,
-        title: `${map.projectName} — Architecture Overview`,
-        summary_l0: overviewL0,
-        content_l1: overviewL1,
-        mermaid: map.mermaid,
-        source_files: map.modules.map((m) => m.id),
-        dependencies: map.edges.map((e) => ({ from: e.from, target: e.to, weight: e.weight, kind: e.kind, sampleSymbols: e.sampleSymbols || [] })),
-        fingerprint: overviewFp,
+        title: c.title,
+        kind: "card",
+        ordinal: c.ordinal,
+        summary_l0: c.summary_l0,
+        content_l1: c.content_l1,
+        source_files: c.source_files,
+        citations: c.citations,
+        fingerprint: c.fingerprint,
         stale: false,
         stale_reason: null,
         updated_by: "skeleton",
       });
       updated++;
     } else {
-      const changed = existingOverview.fingerprint !== overviewFp;
-      const stale = changed ? true : existingOverview.stale;
-      if (stale) staleCount++;
+      const changed = existing.fingerprint !== c.fingerprint;
       upsertWikiPage(db, {
-        ...existingOverview,
-        project_id: project,
-        workspace: root,
-        mermaid: map.mermaid,
-        source_files: map.modules.map((m) => m.id),
-        dependencies: map.edges.map((e) => ({ from: e.from, target: e.to, weight: e.weight, kind: e.kind, sampleSymbols: e.sampleSymbols || [] })),
-        stale,
-        stale_reason: changed ? "topology_changed" : existingOverview.stale_reason,
+        ...existing,
+        ordinal: c.ordinal,
+        source_files: c.source_files,
+        citations: c.citations,
+        stale: changed ? true : existing.stale,
+        stale_reason: changed ? "fingerprint_changed" : existing.stale_reason,
       });
       preserved++;
     }
-  });
-
-  let markdownDir = null;
-  if (opts.writeMarkdown !== false) {
-    const syncRes = syncWikiMarkdown(db, root, { direction: "export", outDir: opts.outDir || ".z-wiki" });
-    markdownDir = syncRes.outDir;
   }
-
-  return {
-    workspace: root,
-    project,
-    totalPages: getWikiStats(db, root).total,
-    created,
-    updated,
-    preserved,
-    staleCount,
-    markdownDir,
-    durationMs: Math.round((performance.now() - t0) * 100) / 100,
-  };
+  return { created, updated, preserved };
 }
 
 /**
- * Verifies live content fingerprints and detects new untracked modules.
+ * Generates or refreshes deterministic System Cards and git baseline metadata
+ * from already-indexed wiki modules without requiring a full repo_map rescan.
+ */
+export function refreshWikiCards(db, workspace = process.cwd(), opts = {}) {
+  const root = resolveWorkspace(workspace);
+  const project = opts.project || resolveProjectId(db, root);
+  const pages = listWikiPages(db, { workspace: root });
+  const overview = pages.find((p) => p.slug === "overview" || p.kind === "overview");
+  const modPages = pages.filter((p) => p.slug !== "overview" && p.kind !== "overview" && p.kind !== "card");
+
+  const edgeMap = new Map();
+  if (overview && Array.isArray(overview.dependencies)) {
+    for (const d of overview.dependencies) {
+      const from = d.from;
+      const to = d.target || d.to;
+      if (from && to) edgeMap.set(`${from}->${to}`, { from, to, weight: d.weight || 1 });
+    }
+  }
+  for (const m of modPages) {
+    for (const d of normalizeDepsField(m.dependencies)) {
+      const key = `${m.slug}->${d.target}`;
+      if (!edgeMap.has(key)) edgeMap.set(key, { from: m.slug, to: d.target, weight: d.weight || 1 });
+    }
+  }
+
+  const cards = buildDeterministicCards(root, modPages, [...edgeMap.values()], {});
+  const head = gitHead(root) || "";
+  const branch = gitBranch(root);
+  let stats;
+  transact(db, () => {
+    stats = saveCardsToDb(db, root, project, cards);
+    const existingMeta = getWikiMeta(db, root);
+    upsertWikiMeta(db, root, {
+      project_id: project,
+      branch,
+      baseline_commit: opts.updateBaseline || !existingMeta?.baseline_commit ? head : existingMeta.baseline_commit,
+      last_run_stage: "cards",
+      last_run_state: "done",
+    });
+    insertWikiAudit(db, { workspace: root, operation: "cards_refresh", slug: "card/*", reason: `${cards.length} cards`, commit_sha: head });
+  });
+  return { workspace: root, project, cardsCount: cards.length, branch, baselineCommit: head, ...stats };
+}
+
+/**
+ * Scans workspace and initializes or refreshes the deterministic Repo Wiki skeleton.
+ * Guarded by SQLite lease and staged checkpoints; never overwrites agent/human prose.
+ */
+export async function initWiki(db, workspace = process.cwd(), opts = {}) {
+  const t0 = performance.now();
+  const root = resolveWorkspace(workspace);
+  const project = opts.project || resolveProjectId(db, root);
+  const leaseId = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const lease = acquireWikiLease(db, root, leaseId, opts.leaseTtlMs || 300000);
+  if (!lease.acquired && !opts.force) {
+    throw new Error(`Wiki init already running for "${path.basename(root)}" (lease ${lease.holder}, expires ${lease.expiresAt})`);
+  }
+
+  let runState = "failed";
+  let runStage = "scan";
+  try {
+    const branch = gitBranch(root);
+    const head = gitHead(root) || "";
+    upsertWikiMeta(db, root, { project_id: project, branch, last_run_stage: "scan", last_run_state: "running" });
+
+    const { map, generateMermaidGraph } = await buildMapWithToken(root, { cacheTtlMs: opts.forceScan ? 0 : 120000, ...opts });
+    const trackedIds = new Set(map.modules.map((m) => m.id));
+
+    const outByMod = new Map();
+    const inByMod = new Map();
+    for (const e of map.edges || []) {
+      if (!outByMod.has(e.from)) outByMod.set(e.from, []);
+      outByMod.get(e.from).push(e);
+      if (!inByMod.has(e.to)) inByMod.set(e.to, []);
+      inByMod.get(e.to).push(e);
+    }
+
+    let created = 0;
+    let updated = 0;
+    let preserved = 0;
+    let staleCount = 0;
+
+    runStage = "modules";
+    transact(db, () => {
+      // 1. Module pages
+      map.modules.forEach((mod, modIdx) => {
+        const existing = getWikiPage(db, root, mod.id);
+        const outgoing = outByMod.get(mod.id) || [];
+        const incoming = inByMod.get(mod.id) || [];
+        const deps = outgoing.map((e) => ({
+          target: e.to,
+          weight: e.weight,
+          kind: e.kind,
+          sampleSymbols: e.sampleSymbols || [],
+        }));
+        const citations = (mod.keySymbols || []).map((s) => ({
+          file: s.file,
+          line: s.line,
+          symbol: s.name,
+          kind: s.kind,
+        }));
+        const mermaid = buildModuleMermaid(mod, outgoing, incoming, generateMermaidGraph);
+        let parentSlug = "";
+        if (mod.id.includes("/")) {
+          const candidateParent = mod.id.split("/").slice(0, -1).join("/");
+          if (trackedIds.has(candidateParent)) parentSlug = candidateParent;
+        }
+
+        if (!existing) {
+          upsertWikiPage(db, {
+            project_id: project,
+            workspace: root,
+            slug: mod.id,
+            title: mod.title || mod.id,
+            kind: "module",
+            parent_slug: parentSlug,
+            ordinal: modIdx,
+            summary_l0: buildSkeletonSummaryL0(mod),
+            content_l1: buildSkeletonContentL1(mod, outgoing, incoming),
+            mermaid,
+            source_files: mod.files,
+            citations,
+            dependencies: deps,
+            fingerprint: mod.fingerprint,
+            stale: false,
+            stale_reason: null,
+            updated_by: "skeleton",
+          });
+          created++;
+        } else if (existing.updated_by === "skeleton") {
+          upsertWikiPage(db, {
+            ...existing,
+            project_id: project,
+            workspace: root,
+            title: mod.title || mod.id,
+            parent_slug: existing.parent_slug || parentSlug,
+            ordinal: existing.ordinal || modIdx,
+            summary_l0: buildSkeletonSummaryL0(mod),
+            content_l1: buildSkeletonContentL1(mod, outgoing, incoming),
+            mermaid,
+            source_files: mod.files,
+            citations,
+            dependencies: deps,
+            fingerprint: mod.fingerprint,
+            stale: false,
+            stale_reason: null,
+            updated_by: "skeleton",
+          });
+          updated++;
+        } else {
+          const changed = existing.fingerprint !== mod.fingerprint;
+          const stale = changed ? true : existing.stale;
+          const staleReason = changed ? "fingerprint_changed" : existing.stale_reason;
+          if (stale) staleCount++;
+          upsertWikiPage(db, {
+            ...existing,
+            project_id: project,
+            workspace: root,
+            parent_slug: existing.parent_slug || parentSlug,
+            mermaid,
+            source_files: mod.files,
+            citations,
+            dependencies: deps,
+            fingerprint: existing.fingerprint,
+            stale,
+            stale_reason: staleReason,
+          });
+          preserved++;
+        }
+      });
+
+      // 2. Deterministic System Cards
+      runStage = "cards";
+      const cards = buildDeterministicCards(root, map.modules, map.edges, map.stats);
+      const cardRes = saveCardsToDb(db, root, project, cards);
+      created += cardRes.created;
+      updated += cardRes.updated;
+      preserved += cardRes.preserved;
+
+      // 3. Overview page
+      runStage = "overview";
+      const overviewFp = sha1Short(
+        map.modules.map((m) => `${m.id}:${m.fingerprint}`).sort().join("\n") + `|edges:${map.edges.length}`
+      );
+      const existingOverview = getWikiPage(db, root, "overview");
+      const langs = Object.entries(map.stats.languages || {})
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([l, c]) => `${l}(${c})`)
+        .join(", ");
+      const overviewL0 = `${map.projectName}: ${map.stats.totalModules} modules, ${map.stats.totalFiles} files, ${map.stats.totalEdges} edges [${langs || "mixed"}]`;
+      const overviewL1 = [
+        `## Architecture Summary`,
+        `- **Project**: \`${map.projectName}\``,
+        `- **Modules**: ${map.stats.totalModules} | **Files**: ${map.stats.totalFiles} | **Symbols**: ${map.stats.totalSymbols} | **Cross-Module Edges**: ${map.stats.totalEdges}`,
+        langs ? `- **Languages**: ${langs}` : null,
+        "",
+        "## Top Modules",
+        ...map.modules.slice(0, 15).map((m) => `- **${m.id}**${m.isHub ? " `[HUB]`" : ""}: ${buildSkeletonSummaryL0(m)}`),
+      ].filter((l) => l !== null).join("\n");
+
+      if (!existingOverview) {
+        upsertWikiPage(db, {
+          project_id: project,
+          workspace: root,
+          slug: "overview",
+          title: `${map.projectName} — Architecture Overview`,
+          kind: "overview",
+          summary_l0: overviewL0,
+          content_l1: overviewL1,
+          mermaid: map.mermaid,
+          source_files: map.modules.map((m) => m.id),
+          citations: [],
+          dependencies: map.edges.map((e) => ({ from: e.from, target: e.to, weight: e.weight, kind: e.kind, sampleSymbols: e.sampleSymbols || [] })),
+          fingerprint: overviewFp,
+          stale: false,
+          stale_reason: null,
+          updated_by: "skeleton",
+        });
+        created++;
+      } else if (existingOverview.updated_by === "skeleton") {
+        upsertWikiPage(db, {
+          ...existingOverview,
+          project_id: project,
+          workspace: root,
+          title: `${map.projectName} — Architecture Overview`,
+          summary_l0: overviewL0,
+          content_l1: overviewL1,
+          mermaid: map.mermaid,
+          source_files: map.modules.map((m) => m.id),
+          dependencies: map.edges.map((e) => ({ from: e.from, target: e.to, weight: e.weight, kind: e.kind, sampleSymbols: e.sampleSymbols || [] })),
+          fingerprint: overviewFp,
+          stale: false,
+          stale_reason: null,
+          updated_by: "skeleton",
+        });
+        updated++;
+      } else {
+        const changed = existingOverview.fingerprint !== overviewFp;
+        const stale = changed ? true : existingOverview.stale;
+        if (stale) staleCount++;
+        upsertWikiPage(db, {
+          ...existingOverview,
+          project_id: project,
+          workspace: root,
+          mermaid: map.mermaid,
+          source_files: map.modules.map((m) => m.id),
+          dependencies: map.edges.map((e) => ({ from: e.from, target: e.to, weight: e.weight, kind: e.kind, sampleSymbols: e.sampleSymbols || [] })),
+          stale,
+          stale_reason: changed ? "topology_changed" : existingOverview.stale_reason,
+        });
+        preserved++;
+      }
+
+      upsertWikiMeta(db, root, {
+        project_id: project,
+        branch,
+        baseline_commit: head,
+        last_run_stage: "overview",
+      });
+      insertWikiAudit(db, {
+        workspace: root,
+        operation: "init",
+        slug: "overview",
+        reason: `created=${created},updated=${updated},preserved=${preserved}`,
+        commit_sha: head,
+      });
+    });
+
+    runStage = "markdown";
+    let markdownDir = null;
+    if (opts.writeMarkdown !== false) {
+      const syncRes = syncWikiMarkdown(db, root, { direction: "export", outDir: opts.outDir || ".z-wiki" });
+      markdownDir = syncRes.outDir;
+    }
+
+    runState = "done";
+    runStage = "done";
+    return {
+      workspace: root,
+      project,
+      branch,
+      baselineCommit: head,
+      totalPages: getWikiStats(db, root).total,
+      created,
+      updated,
+      preserved,
+      staleCount,
+      markdownDir,
+      durationMs: Math.round((performance.now() - t0) * 100) / 100,
+    };
+  } finally {
+    releaseWikiLease(db, root, leaseId, runState, runStage);
+  }
+}
+
+/**
+ * Verifies wiki staleness using fast Git diff against baseline_commit when available,
+ * falling back to content SHA-1 fingerprinting when outside Git or fullScan=true.
  */
 export async function checkWikiStale(db, workspace = process.cwd(), opts = {}) {
+  const t0 = performance.now();
   const root = resolveWorkspace(workspace);
   const pages = listWikiPages(db, { workspace: root });
   const now = new Date().toISOString();
   const stalePages = [];
+  const meta = getWikiMeta(db, root);
+
+  if (opts.fullScan !== true) {
+    const gitInfo = gitChangedFilesSince(root, meta?.baseline_commit || "");
+    if (gitInfo.ok) {
+      const trackedFiles = new Set();
+      transact(db, () => {
+        for (const page of pages) {
+          for (const f of (page.source_files || [])) trackedFiles.add(normalizeRelPath(f));
+          if (page.slug === "overview") {
+            if (page.stale) stalePages.push({ slug: page.slug, title: page.title, stale_reason: page.stale_reason, updated_by: page.updated_by });
+            continue;
+          }
+          const files = (page.source_files || []).map(normalizeRelPath);
+          const hit = files.find((f) => gitInfo.changedFiles.has(f));
+          if (hit) {
+            const reason = gitInfo.deletedFiles.has(hit) ? `deleted: ${hit}` : `git_changed: ${hit}`;
+            db.prepare("UPDATE wiki_pages SET stale = 1, stale_reason = ?, updated_at = ? WHERE id = ?").run(reason, now, page.id);
+            stalePages.push({ slug: page.slug, title: page.title, stale_reason: reason, updated_by: page.updated_by });
+          } else if (page.stale) {
+            stalePages.push({ slug: page.slug, title: page.title, stale_reason: page.stale_reason, updated_by: page.updated_by });
+          }
+        }
+        if (!meta?.baseline_commit) {
+          upsertWikiMeta(db, root, {
+            project_id: resolveProjectId(db, root),
+            branch: gitInfo.branch,
+            baseline_commit: gitInfo.head,
+            last_run_stage: "stale_baseline",
+          });
+        }
+      });
+
+      const trackedTopDirs = new Set();
+      for (const f of trackedFiles) {
+        const idx = f.indexOf("/");
+        if (idx > 0) trackedTopDirs.add(f.slice(0, idx));
+      }
+      const newModuleSet = new Set();
+      for (const f of gitInfo.changedFiles) {
+        if (gitInfo.deletedFiles.has(f)) continue;
+        const idx = f.indexOf("/");
+        if (idx <= 0) continue;
+        const top = f.slice(0, idx);
+        if (top.startsWith(".") || trackedTopDirs.has(top)) continue;
+        newModuleSet.add(top);
+      }
+      const newModules = [...newModuleSet];
+
+      return {
+        workspace: root,
+        branch: gitInfo.branch,
+        baselineCommit: meta?.baseline_commit || gitInfo.head,
+        headCommit: gitInfo.head,
+        mode: "git_incremental",
+        totalPages: pages.length,
+        staleCount: stalePages.length,
+        stalePages,
+        newModules,
+        durationMs: Math.round((performance.now() - t0) * 100) / 100,
+      };
+    }
+  }
 
   transact(db, () => {
     for (const page of pages) {
@@ -454,10 +863,15 @@ export async function checkWikiStale(db, workspace = process.cwd(), opts = {}) {
 
   return {
     workspace: root,
+    branch: meta?.branch || gitBranch(root),
+    baselineCommit: meta?.baseline_commit || "",
+    headCommit: gitHead(root) || "",
+    mode: "fingerprint",
     totalPages: pages.length,
     staleCount: stalePages.length,
     stalePages,
     newModules,
+    durationMs: Math.round((performance.now() - t0) * 100) / 100,
   };
 }
 
@@ -486,7 +900,9 @@ export function upsertWikiSemantic(db, workspace = process.cwd(), payload = {}) 
     workspace: root,
     slug,
     title: payload.title || existing?.title || slug,
-    kind: payload.kind || existing?.kind || (slug === "overview" ? "overview" : "module"),
+    kind: payload.kind || existing?.kind || (slug === "overview" ? "overview" : (slug.startsWith("card/") ? "card" : "module")),
+    parent_slug: payload.parent_slug !== undefined ? payload.parent_slug : (existing?.parent_slug || ""),
+    ordinal: payload.ordinal !== undefined ? Number(payload.ordinal) : (existing?.ordinal || 0),
     summary_l0: payload.summary_l0 !== undefined ? payload.summary_l0 : (existing?.summary_l0 || ""),
     content_l1: payload.content_l1 !== undefined ? payload.content_l1 : (existing?.content_l1 || ""),
     mermaid: payload.mermaid !== undefined ? payload.mermaid : (existing?.mermaid || ""),
@@ -498,6 +914,14 @@ export function upsertWikiSemantic(db, workspace = process.cwd(), payload = {}) 
     stale_reason: null,
     updated_by: payload.updated_by || "agent",
     created_at: existing?.created_at,
+  });
+
+  insertWikiAudit(db, {
+    workspace: root,
+    operation: "update",
+    slug,
+    reason: payload.updated_by || "agent",
+    commit_sha: gitHead(root) || "",
   });
 
   if (payload.syncMarkdown !== false) {
@@ -550,7 +974,7 @@ function extractSectionsFromMarkdown(body, fallbackTitle, fallbackL0) {
       inDetails = true;
       continue;
     }
-    if (/^##\s+(?:Architecture Diagram|Citations|Modules)\b/i.test(line)) {
+    if (/^##\s+(?:Architecture Diagram|Citations|Modules|System Cards)\b/i.test(line)) {
       inSummary = false;
       inDetails = false;
       continue;
@@ -575,6 +999,8 @@ function renderModuleMarkdown(page) {
     `slug: ${JSON.stringify(page.slug)}`,
     `title: ${JSON.stringify(page.title)}`,
     `kind: ${JSON.stringify(page.kind)}`,
+    ...(page.parent_slug ? [`parent_slug: ${JSON.stringify(page.parent_slug)}`] : []),
+    ...(page.ordinal ? [`ordinal: ${Number(page.ordinal)}`] : []),
     `updated_by: ${JSON.stringify(page.updated_by)}`,
     `fingerprint: ${JSON.stringify(page.fingerprint)}`,
     `stale: ${page.stale ? "true" : "false"}`,
@@ -602,7 +1028,7 @@ function renderModuleMarkdown(page) {
   return lines.join("\n");
 }
 
-function renderIndexMarkdown(overview, modules) {
+function renderIndexMarkdown(overview, modules, cards = []) {
   const lines = [
     "---",
     `slug: "overview"`,
@@ -621,6 +1047,16 @@ function renderIndexMarkdown(overview, modules) {
   ];
   if (overview?.mermaid) {
     lines.push("## Architecture Diagram", "```mermaid", overview.mermaid, "```", "");
+  }
+  if (cards.length > 0) {
+    lines.push("## System Cards", "| Card | Status | Summary | Link |", "| :--- | :---: | :--- | :--- |");
+    for (const c of cards) {
+      const badge = c.stale ? "STALE" : "FRESH";
+      const file = sanitizeSlugToFilename(c.slug);
+      const sum = String(c.summary_l0 || "").replace(/\|/g, "\\|").slice(0, 120);
+      lines.push(`| \`${c.slug}\` | ${badge} | ${sum} | [Details](./cards/${file}) |`);
+    }
+    lines.push("");
   }
   lines.push("## Modules", "| Module | Status | Summary | Link |", "| :--- | :---: | :--- | :--- |");
   for (const m of modules) {
@@ -643,6 +1079,7 @@ export function syncWikiMarkdown(db, workspace = process.cwd(), { direction = "b
   const root = resolveWorkspace(workspace);
   const wikiDir = safeResolveOutDir(root, outDir);
   const modulesDir = path.join(wikiDir, "modules");
+  const cardsDir = path.join(wikiDir, "cards");
   const project = resolveProjectId(db, root);
 
   let imported = 0;
@@ -651,11 +1088,12 @@ export function syncWikiMarkdown(db, workspace = process.cwd(), { direction = "b
   if (direction === "import" || direction === "both") {
     const candidates = [];
     const indexPath = path.join(wikiDir, "index.md");
-    if (fs.existsSync(indexPath)) candidates.push({ file: indexPath, defaultSlug: "overview" });
-    if (fs.existsSync(modulesDir)) {
-      for (const name of fs.readdirSync(modulesDir)) {
+    if (fs.existsSync(indexPath)) candidates.push({ file: indexPath, defaultSlug: "overview", defaultKind: "overview" });
+    for (const [dirPath, defaultKind] of [[modulesDir, "module"], [cardsDir, "card"]]) {
+      if (!fs.existsSync(dirPath)) continue;
+      for (const name of fs.readdirSync(dirPath)) {
         if (!name.endsWith(".md")) continue;
-        candidates.push({ file: path.join(modulesDir, name), defaultSlug: name.replace(/\.md$/, "").replace(/--/g, "/") });
+        candidates.push({ file: path.join(dirPath, name), defaultSlug: name.replace(/\.md$/, "").replace(/--/g, "/"), defaultKind });
       }
     }
 
@@ -684,7 +1122,9 @@ export function syncWikiMarkdown(db, workspace = process.cwd(), { direction = "b
             workspace: root,
             slug,
             title: parsed.title || slug,
-            kind: meta.kind || existing?.kind || (slug === "overview" ? "overview" : "module"),
+            kind: meta.kind || existing?.kind || item.defaultKind,
+            parent_slug: meta.parent_slug !== undefined ? meta.parent_slug : (existing?.parent_slug || ""),
+            ordinal: meta.ordinal !== undefined ? Number(meta.ordinal) : (existing?.ordinal || 0),
             summary_l0: parsed.summaryL0 || existing?.summary_l0 || "",
             content_l1: parsed.contentL1 || existing?.content_l1 || "",
             mermaid: existing?.mermaid || "",
@@ -700,18 +1140,34 @@ export function syncWikiMarkdown(db, workspace = process.cwd(), { direction = "b
           imported++;
         }
       }
+      if (imported > 0) {
+        insertWikiAudit(db, {
+          workspace: root,
+          operation: "sync_import",
+          slug: "overview",
+          reason: `imported=${imported}`,
+          commit_sha: gitHead(root) || "",
+        });
+      }
     });
   }
 
   if (direction === "export" || direction === "both") {
     const pages = listWikiPages(db, { workspace: root });
     const overview = pages.find((p) => p.slug === "overview" || p.kind === "overview") || null;
-    const modules = pages.filter((p) => p.slug !== "overview" && p.kind !== "overview");
+    const cards = pages.filter((p) => p.kind === "card");
+    const modules = pages.filter((p) => p.slug !== "overview" && p.kind !== "overview" && p.kind !== "card");
 
     fs.mkdirSync(modulesDir, { recursive: true });
-    fs.writeFileSync(path.join(wikiDir, "index.md"), renderIndexMarkdown(overview, modules), "utf8");
+    if (cards.length > 0) fs.mkdirSync(cardsDir, { recursive: true });
+    fs.writeFileSync(path.join(wikiDir, "index.md"), renderIndexMarkdown(overview, modules, cards), "utf8");
     exported++;
 
+    for (const c of cards) {
+      const fname = sanitizeSlugToFilename(c.slug);
+      fs.writeFileSync(path.join(cardsDir, fname), renderModuleMarkdown(c), "utf8");
+      exported++;
+    }
     for (const mod of modules) {
       const fname = sanitizeSlugToFilename(mod.slug);
       fs.writeFileSync(path.join(modulesDir, fname), renderModuleMarkdown(mod), "utf8");
@@ -733,16 +1189,28 @@ export function getWikiL0Map(db, workspace = process.cwd(), { budgetChars = 2400
   }
 
   const overview = pages.find((p) => p.slug === "overview" || p.kind === "overview");
-  const modules = pages.filter((p) => p.slug !== "overview" && p.kind !== "overview");
+  const cards = pages.filter((p) => p.kind === "card");
+  const modules = pages.filter((p) => p.slug !== "overview" && p.kind !== "overview" && p.kind !== "card");
   const staleCount = pages.filter((p) => p.stale).length;
+  const meta = getWikiMeta(db, root);
+  const gitTag = meta?.branch || meta?.baseline_commit
+    ? ` [${meta.branch || "HEAD"}@${(meta.baseline_commit || "").slice(0, 7) || "none"}]`
+    : "";
 
   const lines = [
-    `[Z-BRAIN WIKI L0] ${overview?.title || path.basename(root)} (${modules.length} modules, ${staleCount} stale)`,
+    `[Z-BRAIN WIKI L0] ${overview?.title || path.basename(root)}${gitTag} (${modules.length} modules, ${cards.length} cards, ${staleCount} stale)`,
     overview?.summary_l0 ? `Overview: ${overview.summary_l0}` : null,
-    "",
-    "Modules:",
   ].filter((l) => l !== null);
 
+  if (cards.length > 0) {
+    lines.push("", "Cards:");
+    for (const c of cards) {
+      const badge = c.stale ? "[STALE]" : "[FRESH]";
+      lines.push(`- ${c.slug} ${badge} — ${c.summary_l0}`);
+    }
+  }
+
+  lines.push("", "Modules:");
   for (const m of modules) {
     const badge = m.stale ? "[STALE]" : "[FRESH]";
     const deps = normalizeDepsField(m.dependencies).slice(0, 3).map((d) => d.target).join(",");
@@ -838,8 +1306,10 @@ export async function collectWikiViewerData(db, workspace = process.cwd(), opts 
   }
 
   const stats = getWikiStats(db, root);
+  const meta = getWikiMeta(db, root);
   const overview = pages.find((p) => p.slug === "overview" || p.kind === "overview") || null;
-  const modulePages = pages.filter((p) => p.slug !== "overview" && p.kind !== "overview");
+  const cardPages = pages.filter((p) => p.kind === "card");
+  const modulePages = pages.filter((p) => p.slug !== "overview" && p.kind !== "overview" && p.kind !== "card");
 
   // Reconstruct directed module edges
   const edgeMap = new Map();
@@ -909,6 +1379,21 @@ export async function collectWikiViewerData(db, workspace = process.cwd(), opts 
     if (items.length > 0) gotchasBySlug[mod.slug] = items;
   }
 
+  const cards = cardPages.map((c) => ({
+    slug: c.slug,
+    title: c.title,
+    kind: c.kind,
+    ordinal: c.ordinal || 0,
+    summary_l0: c.summary_l0,
+    content_l1: c.content_l1,
+    source_files: c.source_files || [],
+    citations: c.citations || [],
+    stale: Boolean(c.stale),
+    stale_reason: c.stale_reason,
+    updated_by: c.updated_by,
+    updated_at: c.updated_at,
+  }));
+
   const modules = modulePages.map((m) => {
     const ind = inDeg.get(m.slug) || 0;
     const outd = outDeg.get(m.slug) || 0;
@@ -916,6 +1401,8 @@ export async function collectWikiViewerData(db, workspace = process.cwd(), opts 
       slug: m.slug,
       title: m.title,
       kind: m.kind,
+      parent_slug: m.parent_slug || "",
+      ordinal: m.ordinal || 0,
       summary_l0: m.summary_l0,
       content_l1: m.content_l1,
       mermaid: m.mermaid,
@@ -938,6 +1425,12 @@ export async function collectWikiViewerData(db, workspace = process.cwd(), opts 
     workspace: root,
     generatedAt: new Date().toISOString(),
     stats,
+    meta: {
+      branch: meta?.branch || stats.branch || "",
+      baselineCommit: meta?.baseline_commit || stats.baselineCommit || "",
+      lastRunState: meta?.last_run_state || "",
+      updatedAt: meta?.updated_at || "",
+    },
     overview: overview
       ? {
           slug: overview.slug,
@@ -951,6 +1444,7 @@ export async function collectWikiViewerData(db, workspace = process.cwd(), opts 
           updated_at: overview.updated_at,
         }
       : null,
+    cards,
     modules,
     edges,
     mermaid: overview?.mermaid || "flowchart LR\n  empty[\"No overview\"]",
@@ -958,4 +1452,4 @@ export async function collectWikiViewerData(db, workspace = process.cwd(), opts 
   };
 }
 
-export { searchWikiPages, listWikiPages, getWikiPage, getWikiStats };
+export { searchWikiPages, listWikiPages, getWikiPage, getWikiStats, getWikiMeta, listWikiAudit };

@@ -24,7 +24,8 @@ import {
   getFileHistory,
   getRecentFileEvents,
   getFileObserverStats,
-  getWikiStats
+  getWikiStats,
+  listWikiWorkspaces
 } from './lib/db.mjs';
 import {
   initWiki,
@@ -56,7 +57,7 @@ import {
   maybeReconcile,
   getObserverStatus
 } from './lib/edit-observer.mjs';
-import { resolveWorkspace, toWorkspaceRel } from './lib/workspace.mjs';
+import { isNonProjectSystemDir, resolveWorkspace, toWorkspaceRel } from './lib/workspace.mjs';
 import { buildPreflight } from './lib/preflight.mjs';
 import { compactKnowledge, supersedeAtom } from './lib/compaction.mjs';
 
@@ -73,6 +74,35 @@ try {
 } catch {}
 
 const db = getDb();
+let lastWikiWorkspace = null;
+
+function resolveWikiWorkspace(explicitWorkspace) {
+  if (explicitWorkspace && String(explicitWorkspace).trim()) {
+    const root = resolveWorkspace(explicitWorkspace);
+    if (!isNonProjectSystemDir(root)) lastWikiWorkspace = root;
+    return root;
+  }
+  if (lastWikiWorkspace && fs.existsSync(lastWikiWorkspace)) {
+    return lastWikiWorkspace;
+  }
+  const envWs = process.env.Z_PLUGIN_WORKSPACE || process.env.ZBRAIN_WORKSPACE;
+  if (envWs && String(envWs).trim()) {
+    const root = resolveWorkspace(envWs);
+    if (!isNonProjectSystemDir(root)) return root;
+  }
+  const cwdRoot = resolveWorkspace(process.cwd());
+  if (!isNonProjectSystemDir(cwdRoot)) {
+    return cwdRoot;
+  }
+  try {
+    for (const row of listWikiWorkspaces(db)) {
+      if (row.workspace && !isNonProjectSystemDir(row.workspace) && fs.existsSync(row.workspace)) {
+        return row.workspace;
+      }
+    }
+  } catch {}
+  return null;
+}
 
 const TOOLS = [
   {
@@ -287,7 +317,10 @@ const TOOLS = [
         slug: { type: 'string', description: 'Module or page slug (for page/update, e.g. "overview" or "plugins/z-token")' },
         query: { type: 'string', description: 'Search keywords (for action="search")' },
         title: { type: 'string', description: 'Page title (for action="update")' },
-        kind: { type: 'string', enum: ['overview', 'module', 'workflow'], description: 'Page kind (for action="update")' },
+        kind: { type: 'string', enum: ['overview', 'module', 'workflow', 'card'], description: 'Page kind (for action="update")' },
+        parent_slug: { type: 'string', description: 'Optional parent module slug for hierarchical drill-down' },
+        ordinal: { type: 'number', description: 'Optional sort order within parent or cards' },
+        full_scan: { type: 'boolean', description: 'Force full filesystem fingerprint scan (for action="stale", default: false uses fast git diff)' },
         summary_l0: { type: 'string', description: 'Concise 1-line L0 summary (for action="update")' },
         content_l1: { type: 'string', description: 'Detailed Markdown documentation (for action="update")' },
         mermaid: { type: 'string', description: 'Optional Mermaid diagram (for action="update")' },
@@ -306,6 +339,12 @@ const TOOLS = [
 ];
 
 async function handleToolCall(name, args) {
+  if (typeof args?.workspace === 'string' && args.workspace.trim()) {
+    const explicitRoot = resolveWorkspace(args.workspace);
+    if (!isNonProjectSystemDir(explicitRoot)) {
+      lastWikiWorkspace = explicitRoot;
+    }
+  }
   try {
     flushSpool(db);
   } catch {}
@@ -509,10 +548,16 @@ async function handleToolCall(name, args) {
     }
 
     case 'zbrain_wiki': {
-      const workspace = resolveWorkspace(args.workspace || process.env.Z_PLUGIN_WORKSPACE || process.cwd());
+      const workspace = resolveWikiWorkspace(args.workspace);
+      if (!workspace) {
+        return {
+          content: [{ type: 'text', text: '[Z-BRAIN WIKI] No project workspace detected. Pass `workspace` explicitly (or run inside a project directory).' }]
+        };
+      }
+      const allowAutoInit = !isNonProjectSystemDir(workspace);
       const action = args.action || 'default_view';
       if (action === 'default_view') {
-        const data = await collectWikiViewerData(db, workspace, { autoInit: true });
+        const data = await collectWikiViewerData(db, workspace, { autoInit: allowAutoInit });
         const text = getWikiL0Map(db, workspace, { budgetChars: args.budget || 2400 });
         return {
           content: [{ type: 'text', text }],
@@ -559,10 +604,11 @@ async function handleToolCall(name, args) {
         };
       }
       if (action === 'stale') {
-        const res = await checkWikiStale(db, workspace);
+        const res = await checkWikiStale(db, workspace, { fullScan: args.full_scan === true });
+        const modeTag = res.mode ? ` [${res.mode}, ${res.durationMs}ms]` : '';
         const text = res.staleCount === 0 && res.newModules.length === 0
-          ? `[Z-BRAIN WIKI] All ${res.totalPages} pages are fresh.`
-          : `[Z-BRAIN WIKI] ${res.staleCount} stale page(s), ${res.newModules.length} new module(s):\n`
+          ? `[Z-BRAIN WIKI] All ${res.totalPages} pages are fresh.${modeTag}`
+          : `[Z-BRAIN WIKI] ${res.staleCount} stale page(s), ${res.newModules.length} new module(s)${modeTag}:\n`
             + res.stalePages.map((p) => `- ${p.slug}: ${p.stale_reason}`).join('\n');
         return { content: [{ type: 'text', text }], structuredContent: res };
       }
@@ -580,7 +626,7 @@ async function handleToolCall(name, args) {
         const res = await writeWikiViewer(db, workspace, {
           outPath: args.out || null,
           open: args.open === true,
-          autoInit: true,
+          autoInit: allowAutoInit,
         });
         return {
           content: [{ type: 'text', text: `Repo Wiki viewer ready (${res.moduleCount} modules, ${res.edgeCount} edges, ${res.staleCount} stale): ${res.outPath}` }],
@@ -665,9 +711,35 @@ rl.on('line', (line) => {
       send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown resource: ${params?.uri}` } });
       return;
     }
-    const workspace = resolveWorkspace(process.env.Z_PLUGIN_WORKSPACE || process.cwd());
+    const workspace = resolveWikiWorkspace(null);
+    if (!workspace) {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          contents: [
+            {
+              uri: WIKI_PANEL_URI,
+              mimeType: 'text/html;profile=mcp-app',
+              text: renderWikiViewerHtml({
+                project: 'No workspace selected',
+                workspace: '',
+                modules: [],
+                edges: [],
+                overview: null,
+              }),
+              _meta: {
+                'ui/resourceUri': WIKI_PANEL_URI,
+                ui: { resourceUri: WIKI_PANEL_URI, prefersBorder: false }
+              }
+            }
+          ]
+        }
+      });
+      return;
+    }
     Promise.resolve()
-      .then(() => collectWikiViewerData(db, workspace, { autoInit: true }))
+      .then(() => collectWikiViewerData(db, workspace, { autoInit: !isNonProjectSystemDir(workspace) }))
       .then((data) => send({
         jsonrpc: '2.0',
         id,

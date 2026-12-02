@@ -62,6 +62,7 @@ export function isNonProjectSystemDir(dirPath) {
 function usableWorkspaceEnv(val) {
   const s = String(val || '').trim();
   if (!s || s === '.' || s === './') return '';
+  if (isNonProjectSystemDir(s)) return '';
   return s;
 }
 
@@ -102,6 +103,14 @@ export function gitHead(root) {
   }
 }
 
+export function gitBranch(root) {
+  try {
+    return git(root, ['rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 1500, maxBuffer: 1024 * 1024 }).trim() || '';
+  } catch {
+    return '';
+  }
+}
+
 // Working-tree delta, O(changes) instead of O(files). Returns null outside git.
 export function gitStatusChanges(root) {
   let out;
@@ -119,6 +128,38 @@ export function gitStatusChanges(root) {
     changes.set(rel, code.includes('D') ? 'deleted' : 'changed');
   }
   return changes;
+}
+
+export function gitChangedFilesSince(root, baseCommit = '') {
+  const head = gitHead(root);
+  const branch = gitBranch(root);
+  if (!head) return { ok: false, head: null, branch };
+
+  const changedFiles = new Set();
+  const deletedFiles = new Set();
+
+  if (baseCommit && baseCommit !== head) {
+    try {
+      const diffOut = git(root, ['diff', '--name-only', '-z', '--no-renames', `${baseCommit}..HEAD`], { timeout: 3000 });
+      for (const entry of diffOut.split('\0')) {
+        const rel = normalizeRel(entry);
+        if (!rel || isIgnored(rel)) continue;
+        changedFiles.add(rel);
+      }
+    } catch {
+      return { ok: false, head, branch };
+    }
+  }
+
+  const wt = gitStatusChanges(root);
+  if (wt) {
+    for (const [rel, kind] of wt.entries()) {
+      changedFiles.add(rel);
+      if (kind === 'deleted') deletedFiles.add(rel);
+    }
+  }
+
+  return { ok: true, head, branch, changedFiles, deletedFiles };
 }
 
 // Stable project identity: the slug keeps legacy history readable, the fingerprint
