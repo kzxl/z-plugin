@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 
 import {
   lintUiContent,
@@ -23,6 +24,7 @@ import {
   safeSlug
 } from '../plugins/z-craft/scripts/lib/spec-generator.mjs';
 import {
+  EXPRESSIVE_ARCHETYPES,
   buildDesignTokens,
   formatTokensCss,
   formatTokensDtcg,
@@ -424,5 +426,85 @@ const swatchPreview = generateCanvasWidget({ title: 'Token Audit Preview', inclu
 ok(swatchPreview.html.includes('view-tokens') && swatchPreview.html.includes('AAA'), 'swatch preview renders WCAG contrast badges');
 const swatchLint = lintUiContent(swatchPreview.html, 'preview.html');
 ok(swatchLint.passed && swatchLint.score === 100, `swatch preview HTML passes canonical linter 100/100 (got: ${JSON.stringify(swatchLint.violations)})`);
+
+console.log('9. z-craft: regression tests (expressive archetypes, single-language, inheritance, offline preview, CLI)');
+
+// All 4 expressive archetypes emit distinct tokens and pass auditTokens
+for (const archId of Object.keys(EXPRESSIVE_ARCHETYPES)) {
+  const archBundle = buildDesignTokens({ profile: 'expressive', archetype: archId });
+  const archAudit = auditTokens(formatTokensCss(archBundle));
+  ok(archAudit.passed && archAudit.failures.length === 0, `expressive archetype '${archId}' passes auditTokens (${archAudit.checked.length} pairs)`);
+}
+ok(buildDesignTokens({ profile: 'expressive', archetype: 'swiss-editorial' }).light['--bg-canvas'] === '#faf8f5', 'swiss-editorial emits #faf8f5 canvas');
+
+// SSoT dark preservation for #005496 & accessible --brand-on-primary for bright hexes
+const defaultBrandBundle = buildDesignTokens({ brandHex: '#005496' });
+ok(defaultBrandBundle.dark['--brand-primary'] === '#537bb4' && defaultBrandBundle.dark['--brand-fg'] === '#7595c3', 'preserves exact SSoT dark tokens for #005496');
+for (const brightHex of ['#ffffff', '#ffff00', '#e0f2fe']) {
+  const brightBundle = buildDesignTokens({ brandHex: brightHex });
+  const onPrimarySwatch = brightBundle.swatches.find((s) => s.mode === 'light' && s.fgToken === '--brand-on-primary');
+  ok(brightBundle.light['--brand-on-primary'] === '#0f172a' && onPrimarySwatch?.passed, `bright brand ${brightHex} selects dark #0f172a --brand-on-primary (>= 4.5:1)`);
+}
+
+// Expressive landing domain & non-table defaultState
+const landingSpec = generateMicroSpec('Swiss editorial landing page for SaaS product launch', { format: 'json' });
+ok(landingSpec.domain === 'Landing & Marketing', `classifies editorial landing cleanly (got: ${landingSpec.domain})`);
+ok(landingSpec.profile === 'expressive', 'sets expressive profile for landing page');
+ok(!landingSpec.stateMatrix.defaultState.requirements.join(' ').includes('pagination (default 20 items/page)'), 'expressive landing avoids ERP table pagination copy');
+
+// English prompt enforces single active English language (AS-11)
+const enSpec = generateMicroSpec('Customer billing invoice list with export', { format: 'json' });
+ok(enSpec.language === 'en', 'detects English prompt language');
+const enStateText = JSON.stringify(enSpec.stateMatrix);
+ok(!enStateText.includes('Thử lại') && !enStateText.includes('Không tìm thấy'), 'English spec contains zero Vietnamese UI copy');
+
+// MASTER.md inheritance for subsequent page specs
+const inheritDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcraft-inherit-'));
+generateMicroSpec('Warehouse stock overview', {
+  format: 'json',
+  persist: true,
+  outputDir: inheritDir,
+  projectName: 'InheritedApp',
+  density: 9,
+  brandHex: '#0f766e'
+});
+const page2Spec = generateMicroSpec('Purchase order detail page', {
+  format: 'json',
+  persist: true,
+  outputDir: inheritDir,
+  projectName: 'InheritedApp',
+  page: 'second-page'
+});
+ok(page2Spec.persistence?.inheritedFromMaster === true, 'page 2 marks inheritedFromMaster: true');
+ok(page2Spec.dials.density === 9 && page2Spec.tokenSummary.brandPrimary === '#0f766e', 'page 2 inherits density=9 and brandPrimary=#0f766e from MASTER.md');
+fs.rmSync(inheritDir, { recursive: true, force: true });
+
+// Offline preview fallback + dynamic dark --link + 100/100 lint
+const offlinePreview = generateCanvasWidget({ title: 'Offline Test', includeTokens: true, brandHex: '#0f766e' });
+ok(offlinePreview.html.includes('.hidden { display: none !important; }'), 'preview includes offline .hidden CSS fallback');
+ok(offlinePreview.html.includes(`--link: ${offlinePreview.tokenBundle.dark['--brand-fg']};`), 'preview sets dynamic dark --link from tokenBundle');
+const offlineLint = lintUiContent(offlinePreview.html, 'preview.html');
+ok(offlineLint.passed && offlineLint.score === 100, `offline fallback preview passes canonical linter 100/100 (got: ${JSON.stringify(offlineLint.violations)})`);
+
+// CLI preview --tokens <out> flag order test
+const cliTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zcraft-cli-'));
+const cliOutPath = path.join(cliTmpDir, 'cli-preview.html');
+const cliRes = spawnSync(process.execPath, ['plugins/z-craft/scripts/cli.mjs', 'preview', 'CLI Flag Test', '--tokens', cliOutPath], {
+  encoding: 'utf8',
+  windowsHide: true
+});
+ok(cliRes.status === 0 && fs.existsSync(cliOutPath), 'CLI preview --tokens <out> writes output file without swallowing path');
+fs.rmSync(cliTmpDir, { recursive: true, force: true });
+
+// Scaffolder single-language support (EN & VI) both 100/100
+const enScaffold = scaffoldComponent('OrderViewer', { framework: 'react' });
+ok(enScaffold.language === 'en' && !enScaffold.code.includes('Thử lại') && enScaffold.code.includes('Retry'), 'English component scaffold uses single English language');
+const enScaffoldLint = lintUiContent(enScaffold.code, enScaffold.filename);
+ok(enScaffoldLint.passed && enScaffoldLint.score === 100, `English React scaffold passes linter 100/100 (got: ${JSON.stringify(enScaffoldLint.violations)})`);
+
+const viScaffold = scaffoldComponent('Báo cáo tồn kho', { framework: 'react' });
+ok(viScaffold.language === 'vi' && viScaffold.code.includes('Thử lại') && !viScaffold.code.includes('>Retry<') && !viScaffold.code.includes("'Retry'"), 'Vietnamese component scaffold uses single Vietnamese language');
+const viScaffoldLint = lintUiContent(viScaffold.code, viScaffold.filename);
+ok(viScaffoldLint.passed && viScaffoldLint.score === 100, `Vietnamese React scaffold passes linter 100/100 (got: ${JSON.stringify(viScaffoldLint.violations)})`);
 
 console.log('\nall z-craft canonical tests passed!');

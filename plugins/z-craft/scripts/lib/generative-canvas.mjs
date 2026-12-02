@@ -76,12 +76,13 @@ export function generateCanvasWidget({
   density,
   motion,
   variance,
-  profile
+  profile,
+  archetype
 }) {
   const safeTitle = escapeHtml(title);
-  const hasTokens = Boolean(includeTokens || brandHex);
+  const hasTokens = Boolean(includeTokens || brandHex || archetype);
   const tokenBundle = hasTokens
-    ? buildDesignTokens({ profile, brandHex, density, motion, variance })
+    ? buildDesignTokens({ profile, archetype, brandHex, density, motion, variance })
     : null;
   const swatchModel = tokenBundle ? buildTokenSwatchModel(tokenBundle) : null;
   const tokenPanelHtml = tokenBundle ? renderTokenSwatchPanel(tokenBundle, swatchModel) : "";
@@ -165,8 +166,8 @@ export function generateCanvasWidget({
     ? `${htmlContent}${tokenPanelHtml ? `\n<div class="mt-4">${tokenPanelHtml.replace('class="hidden ', 'class="')}</div>` : ""}`
     : defaultBody;
 
-  const lightPrimary = tokenBundle ? tokenBundle.light["--brand-primary"] : "#005496";
-  const darkPrimary = tokenBundle ? tokenBundle.dark["--brand-primary"] : "#537bb4";
+  const lightPalette = tokenBundle ? tokenBundle.light : null;
+  const darkPalette = tokenBundle ? tokenBundle.dark : null;
 
   const fullHtml = `<!DOCTYPE html>
 <html lang="vi">
@@ -177,34 +178,46 @@ export function generateCanvasWidget({
   <script src="${TAILWIND_GSTATIC_URL}"></script>
   <style>
     :where(:root) {
-      --background: #f4f6f9;
-      --foreground: #0f172a;
-      --card: #ffffff;
-      --card-border: #e2e8f0;
-      --muted-foreground: #607085;
-      --primary: ${lightPrimary};
-      --primary-foreground: #ffffff;
-      --success: #1f7a40;
-      --warning: #936025;
-      --error: #c63131;
-      --link: ${lightPrimary};
+      --background: ${lightPalette ? lightPalette["--bg-canvas"] : "#f4f6f9"};
+      --foreground: ${lightPalette ? lightPalette["--text-primary"] : "#0f172a"};
+      --card: ${lightPalette ? lightPalette["--bg-surface"] : "#ffffff"};
+      --card-border: ${lightPalette ? lightPalette["--border-default"] : "#e2e8f0"};
+      --muted-foreground: ${lightPalette ? lightPalette["--text-muted"] : "#607085"};
+      --primary: ${lightPalette ? lightPalette["--brand-primary"] : "#005496"};
+      --primary-foreground: ${lightPalette ? lightPalette["--brand-on-primary"] : "#ffffff"};
+      --success: ${lightPalette ? lightPalette["--success-fg"] : "#1f7a40"};
+      --warning: ${lightPalette ? lightPalette["--warning-fg"] : "#936025"};
+      --error: ${lightPalette ? lightPalette["--danger-fg"] : "#c63131"};
+      --link: ${lightPalette ? lightPalette["--brand-fg"] : "#005496"};
 ${swatchModel ? swatchModel.cssVars : ""}
     }
     @media (prefers-color-scheme: dark) {
       :where(:root) {
-        --background: #0d0f13;
-        --foreground: #e6e8ee;
-        --card: #151822;
-        --card-border: #242934;
-        --muted-foreground: #868ea0;
-        --primary: ${darkPrimary};
-        --primary-foreground: #ffffff;
-        --success: #5ba171;
-        --warning: #c29f55;
-        --error: #cc7d7d;
-        --link: #7595c3;
+        --background: ${darkPalette ? darkPalette["--bg-canvas"] : "#0d0f13"};
+        --foreground: ${darkPalette ? darkPalette["--text-primary"] : "#e6e8ee"};
+        --card: ${darkPalette ? darkPalette["--bg-surface"] : "#151822"};
+        --card-border: ${darkPalette ? darkPalette["--border-default"] : "#242934"};
+        --muted-foreground: ${darkPalette ? darkPalette["--text-muted"] : "#868ea0"};
+        --primary: ${darkPalette ? darkPalette["--brand-primary"] : "#537bb4"};
+        --primary-foreground: ${darkPalette ? darkPalette["--brand-on-primary"] : "#ffffff"};
+        --success: ${darkPalette ? darkPalette["--success-fg"] : "#5ba171"};
+        --warning: ${darkPalette ? darkPalette["--warning-fg"] : "#c29f55"};
+        --error: ${darkPalette ? darkPalette["--danger-fg"] : "#cc7d7d"};
+        --link: ${darkPalette ? darkPalette["--brand-fg"] : "#7595c3"};
       }
     }
+    .hidden { display: none !important; }
+    :where(body) { font-family: system-ui, -apple-system, sans-serif; color: var(--foreground); background-color: var(--background); margin: 0; padding: 12px; }
+    :where(.flex) { display: flex; }
+    :where(.grid) { display: grid; gap: 12px; }
+    :where(.items-center) { align-items: center; }
+    :where(.justify-between) { justify-content: space-between; }
+    :where(.gap-1) { gap: 4px; }
+    :where(.gap-2) { gap: 8px; }
+    :where(.gap-3) { gap: 12px; }
+    :where(table) { width: 100%; border-collapse: collapse; }
+    :where(th, td) { padding: 8px 12px; border-bottom: 1px solid var(--card-border); }
+    :where(button) { cursor: pointer; font: inherit; }
     :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }

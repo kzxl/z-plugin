@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import {
   lintUiFiles,
@@ -22,18 +23,20 @@ import { buildDesignTokens, formatTokensCss, formatTokensDtcg } from './lib/desi
 const [, , cmd, ...args] = process.argv;
 const cwd = process.cwd();
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 function printHelp() {
   console.log(`
 z-craft: Autonomous Software Craftsmanship & Canonical Design System Engine
 
 Usage:
-  node scripts/cli.mjs spec "<prompt>" [--persist] [--project <name>] [--page <name>] [--output-dir <dir>] [--force] [--tokens css|dtcg|both] [--profile enterprise|expressive] [--density 1-10] [--motion 1-10] [--variance 1-10] [--brand #hex] [--json]
-  node scripts/cli.mjs tokens [--format css|dtcg|summary] [--brand #hex] [--profile enterprise|expressive] [--density 1-10] [--motion 1-10] [--variance 1-10] [--out <file>]
-  node scripts/cli.mjs scaffold <Title> [react|wpf|winforms]
+  node scripts/cli.mjs spec "<prompt>" [--persist] [--project <name>] [--page <name>] [--output-dir <dir>] [--force] [--tokens css|dtcg|both] [--profile enterprise|expressive] [--archetype <id>] [--lang vi|en] [--density 1-10] [--motion 1-10] [--variance 1-10] [--brand #hex] [--json]
+  node scripts/cli.mjs tokens [--format css|dtcg|summary] [--brand #hex] [--profile enterprise|expressive] [--archetype <id>] [--density 1-10] [--motion 1-10] [--variance 1-10] [--out <file>]
+  node scripts/cli.mjs scaffold <Title> [react|wpf|winforms] [--lang vi|en]
   node scripts/cli.mjs lint --diff [--profile enterprise|expressive] [--json]
   node scripts/cli.mjs lint --tokens <css-file> [--json]
   node scripts/cli.mjs lint [file/dir] [--profile ...] [--json]
-  node scripts/cli.mjs preview "<title>" [out] [--tokens] [--brand #hex] [--density 1-10] [--profile enterprise|expressive]
+  node scripts/cli.mjs preview "<title>" [out] [--tokens] [--brand #hex] [--density 1-10] [--profile enterprise|expressive] [--archetype <id>]
   node scripts/cli.mjs checkpoint create <name> [files...]
   node scripts/cli.mjs checkpoint list
   node scripts/cli.mjs checkpoint restore <id|name>
@@ -71,6 +74,7 @@ function parseLintFlags(rawArgs) {
 
 function parseCommonFlags(rawArgs) {
   const opts = { positional: [] };
+  const TOKEN_FORMATS = new Set(['css', 'dtcg', 'both']);
   for (let i = 0; i < rawArgs.length; i++) {
     const a = rawArgs[i];
     if (a === '--persist') opts.persist = true;
@@ -78,7 +82,7 @@ function parseCommonFlags(rawArgs) {
     else if (a === '--json') opts.asJson = true;
     else if (a === '--tokens') {
       const next = rawArgs[i + 1];
-      if (next && !next.startsWith('--')) {
+      if (next && TOKEN_FORMATS.has(next)) {
         opts.tokensArg = rawArgs[++i];
       } else {
         opts.tokensFlag = true;
@@ -87,6 +91,8 @@ function parseCommonFlags(rawArgs) {
     else if (a === '--page') opts.page = rawArgs[++i] || '';
     else if (a === '--output-dir') opts.outputDir = rawArgs[++i] || '';
     else if (a === '--profile') opts.profile = rawArgs[++i];
+    else if (a === '--archetype') opts.archetype = rawArgs[++i];
+    else if (a === '--lang') opts.language = rawArgs[++i];
     else if (a === '--density') opts.density = Number(rawArgs[++i]);
     else if (a === '--motion') opts.motion = Number(rawArgs[++i]);
     else if (a === '--variance') opts.variance = Number(rawArgs[++i]);
@@ -110,6 +116,8 @@ switch (cmd) {
       cwd,
       format: opts.asJson ? 'json' : 'markdown',
       profile: opts.profile,
+      archetype: opts.archetype,
+      language: opts.language,
       density: opts.density,
       motion: opts.motion,
       variance: opts.variance,
@@ -130,6 +138,7 @@ switch (cmd) {
     const format = opts.format || 'css';
     const bundle = buildDesignTokens({
       profile: opts.profile,
+      archetype: opts.archetype,
       brandHex: opts.brandHex,
       density: opts.density,
       motion: opts.motion,
@@ -152,13 +161,14 @@ switch (cmd) {
   }
 
   case 'scaffold': {
-    const title = args[0];
-    const framework = args[1] || 'react';
+    const opts = parseCommonFlags(args);
+    const title = opts.positional[0];
+    const framework = opts.positional[1] || 'react';
     if (!title) {
       console.error('Error: Please provide a component title.');
       process.exit(1);
     }
-    const res = scaffoldComponent(title, { framework });
+    const res = scaffoldComponent(title, { framework, language: opts.language });
     console.log(`// File: ${res.filename} (${res.framework})\n${res.code}`);
     break;
   }
@@ -240,10 +250,11 @@ switch (cmd) {
     const widget = generateCanvasWidget({
       title,
       savePath: outPath,
-      includeTokens: Boolean(opts.tokensFlag || opts.tokensArg || opts.brandHex),
+      includeTokens: Boolean(opts.tokensFlag || opts.tokensArg || opts.brandHex || opts.archetype),
       brandHex: opts.brandHex,
       density: opts.density,
-      profile: opts.profile
+      profile: opts.profile,
+      archetype: opts.archetype
     });
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, widget.html, 'utf8');
@@ -283,8 +294,11 @@ switch (cmd) {
 
   case 'status': {
     const list = listCheckpoints(cwd);
+    const refsDir = path.resolve(__dirname, '..', 'skills', 'z-craft', 'references');
+    const refs = fs.existsSync(refsDir) ? fs.readdirSync(refsDir).filter((f) => f.endsWith('.md')).sort() : [];
     console.log(`z-craft: Active`);
     console.log(`- Total checkpoints: ${list.length}`);
+    console.log(`- Bundled references (${refs.length}): ${refs.join(', ')}`);
     console.log(`- Canonical anti-slop rules active (${SLOP_RULES.length}): ${SLOP_RULES.map((r) => r.id).join(', ')}`);
     break;
   }

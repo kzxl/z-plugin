@@ -10,6 +10,7 @@ import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
 import {
+  EXPRESSIVE_ARCHETYPES,
   buildDesignTokens,
   formatTokensCss,
   formatTokensDtcg
@@ -68,10 +69,21 @@ if (!searchKnowledge) {
 
 export const DOMAIN_PROFILES = [
   {
+    id: "landing-marketing",
+    domain: "Landing & Marketing",
+    pattern: /\blanding(?:\s+page)?\b|\bmarketing\b|\bshowcase\b|\bportfolio\b|\bproduct\s+launch\b|\beditorial\b|\bhero\b/i,
+    sampleEntityVi: "Mục nội dung",
+    sampleEntityEn: "Section",
+    sampleId: "HERO-01",
+    isExpressive: true,
+    ledgerImmutable: false
+  },
+  {
     id: "warehouse-inventory",
     domain: "Warehouse & Inventory",
-    pattern: /kho|tồn\s*kho|kiểm\s*kê|stock|inventory|warehouse|vật\s*tư|nhập\s*xuất|lot\b/i,
-    sampleEntity: "Vật tư / Hàng hóa",
+    pattern: /kho|tồn\s*kho|kiểm\s*kê|stock|inventory|warehouse|vật\s*tư|nhập\s*xuất|\blot\b/i,
+    sampleEntityVi: "Vật tư / Hàng hóa",
+    sampleEntityEn: "Inventory item",
     sampleId: "INV-VT-1002",
     ledgerImmutable: true
   },
@@ -79,7 +91,8 @@ export const DOMAIN_PROFILES = [
     id: "accounting-finance",
     domain: "Accounting & Finance",
     pattern: /kế\s*toán|tiền|hóa\s*đơn|thu\s*chi|công\s*nợ|sổ\s*cái|invoice|payment|billing|ledger|finance/i,
-    sampleEntity: "Chứng từ thanh toán",
+    sampleEntityVi: "Chứng từ thanh toán",
+    sampleEntityEn: "Payment record",
     sampleId: "PAY-2026-0891",
     ledgerImmutable: true
   },
@@ -87,7 +100,8 @@ export const DOMAIN_PROFILES = [
     id: "sales-orders",
     domain: "Sales & Orders",
     pattern: /bán\s*hàng|đơn\s*hàng|order|khách\s*hàng|customer|sales|checkout|báo\s*giá/i,
-    sampleEntity: "Đơn đặt hàng",
+    sampleEntityVi: "Đơn đặt hàng",
+    sampleEntityEn: "Order",
     sampleId: "ORD-2026-042",
     ledgerImmutable: true
   },
@@ -95,7 +109,8 @@ export const DOMAIN_PROFILES = [
     id: "executive-dashboard",
     domain: "Executive Dashboard",
     pattern: /dashboard|báo\s*cáo|thống\s*kê|chart|analytics|kpi|tổng\s*quan/i,
-    sampleEntity: "Chỉ số KPI",
+    sampleEntityVi: "Chỉ số KPI",
+    sampleEntityEn: "KPI metric",
     sampleId: "KPI-REV-Q1",
     ledgerImmutable: false
   },
@@ -103,15 +118,17 @@ export const DOMAIN_PROFILES = [
     id: "approval-workflow",
     domain: "Approval & Workflow",
     pattern: /duyệt|phê\s*duyệt|approval|workflow|trình\s*ký|quy\s*trình/i,
-    sampleEntity: "Phiếu trình duyệt",
+    sampleEntityVi: "Phiếu trình duyệt",
+    sampleEntityEn: "Approval request",
     sampleId: "APR-2026-118",
     ledgerImmutable: true
   },
   {
     id: "form-data-entry",
     domain: "Form & Data Entry",
-    pattern: /form|biểu\s*mẫu|nhập\s*liệu|tạo\s*mới|cập\s*nhật|wizard|editor/i,
-    sampleEntity: "Hồ sơ nhập liệu",
+    pattern: /\bform\b|biểu\s*mẫu|nhập\s*liệu|tạo\s*mới|cập\s*nhật|\bwizard\b|\beditor\b/i,
+    sampleEntityVi: "Hồ sơ nhập liệu",
+    sampleEntityEn: "Record",
     sampleId: "FRM-2026-019",
     ledgerImmutable: false
   },
@@ -119,7 +136,8 @@ export const DOMAIN_PROFILES = [
     id: "settings-admin",
     domain: "Settings & Admin",
     pattern: /cài\s*đặt|cấu\s*hình|phân\s*quyền|settings|admin|role|permission|user/i,
-    sampleEntity: "Tham số cấu hình",
+    sampleEntityVi: "Tham số cấu hình",
+    sampleEntityEn: "Setting",
     sampleId: "CFG-SYS-007",
     ledgerImmutable: false
   }
@@ -128,10 +146,19 @@ export const DOMAIN_PROFILES = [
 const DEFAULT_DOMAIN_PROFILE = {
   id: "enterprise-management",
   domain: "Enterprise Management",
-  sampleEntity: "Item",
+  sampleEntityVi: "Bản ghi",
+  sampleEntityEn: "Item",
   sampleId: "ENT-2026-001",
   ledgerImmutable: false
 };
+
+export function detectLanguage(prompt, explicitLang) {
+  if (explicitLang === "vi" || explicitLang === "en") return explicitLang;
+  const text = String(prompt || "");
+  if (/[\u00C0-\u024F\u1E00-\u1EFF]/.test(text)) return "vi";
+  if (/\b(?:man hinh|ton kho|vat tu|hoa don|don hang|kiem ke|khach hang)\b/i.test(text)) return "vi";
+  return "en";
+}
 
 export const DECISION_RULES = [
   {
@@ -208,6 +235,7 @@ export function evaluateDecisionRules(prompt, options = {}, domainProfile = DEFA
     const matched =
       rule.id === "must_have" ||
       (rule.id === "if_ledger_immutable" && domainProfile.ledgerImmutable) ||
+      (rule.id === "if_expressive" && domainProfile.isExpressive) ||
       (rule.signals && rule.signals.test(cleanPrompt));
 
     if (!matched) continue;
@@ -320,20 +348,70 @@ export function persistDesignSystem(spec, options = {}) {
   };
 }
 
+export function readMasterContract(masterPath) {
+  if (!masterPath || !fs.existsSync(masterPath)) return null;
+  try {
+    const content = fs.readFileSync(masterPath, "utf8");
+    const inherited = {};
+    const profileMatch = content.match(/\*\*Profile:\*\*\s*`?(enterprise|expressive)`?\s*\((light|dark)\s+mode\)(?:\s*[—-]\s*Archetype:\s*\*\*([^*]+)\*\*)?/i);
+    if (profileMatch) {
+      inherited.profile = profileMatch[1].toLowerCase();
+      inherited.mode = profileMatch[2].toLowerCase();
+      if (profileMatch[3]) {
+        const archName = profileMatch[3].trim().toLowerCase();
+        const foundArch = Object.values(EXPRESSIVE_ARCHETYPES).find((a) => a.name.toLowerCase() === archName || a.id === archName);
+        if (foundArch) inherited.archetype = foundArch.id;
+      }
+    }
+    const dialsMatch = content.match(/Density\s*`(\d+)`.*?Motion\s*`(\d+)`.*?Variance\s*`(\d+)`/i);
+    if (dialsMatch) {
+      inherited.density = Number(dialsMatch[1]);
+      inherited.motion = Number(dialsMatch[2]);
+      inherited.variance = Number(dialsMatch[3]);
+    }
+    const brandMatch = content.match(/`--brand-primary`\s*\|\s*`(#[0-9a-fA-F]{3,6})`/);
+    if (brandMatch) {
+      inherited.brandHex = brandMatch[1];
+    }
+    return Object.keys(inherited).length > 0 ? inherited : null;
+  } catch {
+    return null;
+  }
+}
+
 export function generateMicroSpec(prompt, options = {}) {
   const cleanPrompt = (prompt || "").trim();
   const cwd = options.cwd || process.cwd();
   const domainProfile = resolveDomainProfile(cleanPrompt);
-  const { domain, sampleEntity, sampleId } = domainProfile;
+  const { domain, sampleId } = domainProfile;
+  const language = detectLanguage(cleanPrompt, options.language || options.lang);
+  const sampleEntity = language === "vi" ? domainProfile.sampleEntityVi : domainProfile.sampleEntityEn;
 
-  const rulesEval = evaluateDecisionRules(cleanPrompt, options, domainProfile);
+  let inheritedFromMaster = false;
+  let effectiveOptions = { ...options };
+  if (options.persist && options.page && !options.force) {
+    const baseDir = path.resolve(options.outputDir || cwd);
+    const projectSlug = safeSlug(options.projectName || domain || "default", "default");
+    const masterPath = path.join(baseDir, "design-system", projectSlug, "MASTER.md");
+    const masterData = readMasterContract(masterPath);
+    if (masterData) {
+      inheritedFromMaster = true;
+      const explicitDefined = {};
+      for (const [k, v] of Object.entries(options)) {
+        if (v !== undefined) explicitDefined[k] = v;
+      }
+      effectiveOptions = { ...masterData, ...explicitDefined };
+    }
+  }
+
+  const rulesEval = evaluateDecisionRules(cleanPrompt, effectiveOptions, domainProfile);
   const tokenBundle = buildDesignTokens({
     profile: rulesEval.inferredProfile,
-    density: options.density,
-    motion: options.motion,
-    variance: options.variance,
-    archetype: options.archetype,
-    brandHex: options.brandHex
+    density: effectiveOptions.density,
+    motion: effectiveOptions.motion,
+    variance: effectiveOptions.variance,
+    archetype: effectiveOptions.archetype,
+    brandHex: effectiveOptions.brandHex
   });
 
   // 1. Inter-Plugin Mesh: Query z-gate for reusable helpers
@@ -404,9 +482,43 @@ export function generateMicroSpec(prompt, options = {}) {
     });
   }
 
+  const isExpressiveView = tokenBundle.profile === "expressive" || Boolean(domainProfile.isExpressive);
+  const emptyMessage = language === "vi"
+    ? `Clear message: "Không tìm thấy ${sampleEntity.toLowerCase()} nào".`
+    : `Clear message: "No ${sampleEntity.toLowerCase()} found."`;
+  const emptyCta = language === "vi"
+    ? "Provide actionable CTA button (e.g. 'Tạo mới' or 'Xóa bộ lọc')."
+    : "Provide actionable CTA button (e.g. 'Create New' or 'Clear Filters').";
+  const retryAction = language === "vi" ? "'Thử lại'" : "'Retry'";
+
+  const defaultRequirements = isExpressiveView
+    ? [
+        `Hero and editorial hierarchy with clear primary focal anchor using ${tokenBundle.dials.archetype?.name || "coherent"} surface and typography tokens.`,
+        "Responsive section rhythm with at most 1 primary CTA above the fold and single-level containment.",
+        "Preserve WCAG >= 4.5:1 contrast, visible :focus-visible outline, and one-shot compositor motion."
+      ]
+    : [
+        "Display data table / card grid with strict pagination (default 20 items/page).",
+        "Include primary sortable columns and status badges.",
+        `Visual density: Compact row height (${tokenBundle.rowHeight["--row-desktop"]} desktop / ${tokenBundle.rowHeight["--row-web"]} web), crisp 1px borders.`
+      ];
+
+  const loadingRequirements = isExpressiveView
+    ? [
+        "Render section and media skeleton placeholders preserving exact aspect ratios and layout bounds (CLS < 0.1).",
+        "FORBIDDEN: Blank white screen or layout-shifting spinner.",
+        "Respect prefers-reduced-motion on all loading transitions."
+      ]
+    : [
+        "Render skeleton rows with subtle pulse animation matching exact table columns.",
+        "FORBIDDEN: Blank white screen or single generic spinning circle.",
+        "Preserve filter bar layout during fetch."
+      ];
+
   const spec = {
     title: `UX Micro-Contract: ${cleanPrompt.slice(0, 60)}${cleanPrompt.length > 60 ? "..." : ""}`,
     domain,
+    language,
     prompt: cleanPrompt,
     profile: tokenBundle.profile,
     mode: rulesEval.inferredMode,
@@ -431,33 +543,27 @@ export function generateMicroSpec(prompt, options = {}) {
     stateMatrix: {
       defaultState: {
         name: "Populated / Normal State",
-        requirements: [
-          "Display data table / card grid with strict pagination (default 20 items/page).",
-          "Include primary sortable columns and status badges.",
-          `Visual density: Compact row height (${tokenBundle.rowHeight["--row-desktop"]} desktop / ${tokenBundle.rowHeight["--row-web"]} web), crisp 1px borders.`
-        ]
+        requirements: defaultRequirements
       },
       loadingState: {
         name: "Loading / Async State",
-        requirements: [
-          "Render skeleton rows with subtle pulse animation matching exact table columns.",
-          "FORBIDDEN: Blank white screen or single generic spinning circle.",
-          "Preserve filter bar layout during fetch."
-        ]
+        requirements: loadingRequirements
       },
       emptyState: {
         name: "Zero Data / Empty State",
         requirements: [
-          `Clear message: "Không tìm thấy ${sampleEntity.toLowerCase()} nào".`,
-          "Distinguish between 'No data exists yet' vs 'No search/filter match'.",
-          "Provide actionable CTA button (e.g. 'Tạo mới' or 'Xóa bộ lọc')."
+          emptyMessage,
+          isExpressiveView
+            ? "Provide fallback narrative/preview content so the section never collapses into an empty box."
+            : "Distinguish between 'No data exists yet' vs 'No search/filter match'.",
+          emptyCta
         ]
       },
       errorState: {
         name: "Error / Network Failure State",
         requirements: [
           "Non-destructive error banner or card stating cause + next action (AS-11).",
-          "Include explicit single-language 'Thử lại' action button (never bilingual parentheticals).",
+          `Include explicit single-language ${retryAction} action button (never bilingual parentheticals).`,
           "Never leak raw stack traces or unformatted HTTP 500 dumps to the user."
         ]
       }
@@ -485,9 +591,10 @@ export function generateMicroSpec(prompt, options = {}) {
       projectName: options.projectName,
       page: options.page,
       force: options.force,
-      tokenFormat: options.tokenFormat,
-      brandHex: options.brandHex
+      tokenFormat: effectiveOptions.tokenFormat,
+      brandHex: effectiveOptions.brandHex
     });
+    spec.persistence.inheritedFromMaster = inheritedFromMaster;
   }
 
   if (options.format === "markdown") {

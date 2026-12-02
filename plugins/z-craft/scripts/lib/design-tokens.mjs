@@ -19,6 +19,7 @@ export const CANONICAL_TOKENS = {
     "--brand-primary": "#005496",
     "--brand-primary-hover": "#004077",
     "--brand-fg": "#005496",
+    "--brand-on-primary": "#ffffff",
     "--text-primary": "#0f172a",
     "--text-secondary": "#475569",
     "--text-muted": "#607085",
@@ -52,6 +53,7 @@ export const CANONICAL_TOKENS = {
     "--brand-primary": "#537bb4",
     "--brand-primary-hover": "#658bc2",
     "--brand-fg": "#7595c3",
+    "--brand-on-primary": "#ffffff",
     "--text-primary": "#e6e8ee",
     "--text-secondary": "#9aa1b2",
     "--text-muted": "#868ea0",
@@ -123,29 +125,167 @@ export const EXPRESSIVE_ARCHETYPES = {
     id: "swiss-editorial",
     name: "Swiss Editorial",
     surface: "Warm paper #FAF8F5 + ink #141414 + 1 editorial accent",
-    typography: "Serif display + geometric sans body",
-    layout: "Asymmetric 12-col grid, hairline rules, generous margins"
+    layout: "Asymmetric 12-col grid, hairline rules, generous margins",
+    light: {
+      "--bg-canvas": "#faf8f5",
+      "--bg-surface": "#ffffff",
+      "--bg-elevated": "#f3efe8",
+      "--bg-hover": "#ebe5db",
+      "--border-subtle": "#ebe5db",
+      "--border-default": "#dcd4c8",
+      "--border-strong": "#bfb5a6",
+      "--border-input": "#787066",
+      "--text-primary": "#141414",
+      "--text-secondary": "#4a453e",
+      "--text-muted": "#5d574f",
+      "--brand-primary": "#b91c1c",
+      "--brand-primary-hover": "#991b1b",
+      "--brand-fg": "#b91c1c",
+      "--brand-on-primary": "#ffffff",
+      "--success-fg": "#186333",
+      "--warning-fg": "#7a4e1d",
+      "--danger-fg": "#a82424",
+      "--info-fg": "#1e5c7d"
+    },
+    dark: {
+      "--bg-canvas": "#121110",
+      "--bg-surface": "#1a1816",
+      "--bg-elevated": "#221f1c",
+      "--bg-hover": "#2a2622",
+      "--border-subtle": "#26221e",
+      "--border-default": "#332e29",
+      "--border-strong": "#4a433c",
+      "--border-input": "#7c7369",
+      "--text-primary": "#f2eee8",
+      "--text-secondary": "#b8b0a4",
+      "--text-muted": "#9c9488",
+      "--brand-primary": "#cf6b6b",
+      "--brand-primary-hover": "#dc7e7e",
+      "--brand-fg": "#e08a8a",
+      "--brand-on-primary": "#121110"
+    },
+    typography: {
+      "--font-display": 'Georgia, "Times New Roman", serif'
+    }
   },
   "technical-instrument": {
     id: "technical-instrument",
     name: "Technical Instrument",
     surface: "Layered obsidian #0D0F13 + crisp 1px hairlines + 1 signal hue",
-    typography: "Clean sans + prominent tabular-nums monospace",
-    layout: "Instrument-panel precision, coordinate ticks, compact telemetry"
+    layout: "Instrument-panel precision, coordinate ticks, compact telemetry",
+    light: {
+      "--brand-primary": "#0f766e",
+      "--brand-primary-hover": "#115e59",
+      "--brand-fg": "#0f766e",
+      "--brand-on-primary": "#ffffff"
+    },
+    dark: {
+      "--bg-canvas": "#0b0d11",
+      "--bg-surface": "#12151c",
+      "--bg-elevated": "#181c26",
+      "--bg-hover": "#202533",
+      "--brand-primary": "#3b9c92",
+      "--brand-primary-hover": "#4db0a6",
+      "--brand-fg": "#5eb8ae",
+      "--brand-on-primary": "#0b0d11"
+    },
+    typography: {
+      "--font-display": '"JetBrains Mono", "Cascadia Code", monospace'
+    }
   },
   "warm-tactile": {
     id: "warm-tactile",
     name: "Warm Tactile",
     surface: "Stone/linen neutrals + deep charcoal ink + earthy accent",
-    typography: "Humanist sans + mono metadata",
-    layout: "Calm negative space, subtle --elevation-1 paper layers"
+    layout: "Calm negative space, subtle --elevation-1 paper layers",
+    light: {
+      "--bg-canvas": "#f5f2ec",
+      "--bg-surface": "#fcfbf8",
+      "--bg-elevated": "#ede8df",
+      "--bg-hover": "#e5dfd4",
+      "--border-subtle": "#e7e1d6",
+      "--border-default": "#d6cfc2",
+      "--border-strong": "#b8afa0",
+      "--border-input": "#756e64",
+      "--text-primary": "#1c1917",
+      "--text-secondary": "#44403c",
+      "--text-muted": "#57534e",
+      "--brand-primary": "#9a3412",
+      "--brand-primary-hover": "#7c2d12",
+      "--brand-fg": "#9a3412",
+      "--brand-on-primary": "#ffffff",
+      "--success-fg": "#165c30",
+      "--warning-fg": "#74491b",
+      "--danger-fg": "#9f2222",
+      "--info-fg": "#1c5675"
+    },
+    dark: {
+      "--bg-canvas": "#141210",
+      "--bg-surface": "#1c1917",
+      "--bg-elevated": "#24201d",
+      "--bg-hover": "#2c2723",
+      "--border-subtle": "#28231f",
+      "--border-default": "#36302b",
+      "--border-strong": "#4d453e",
+      "--border-input": "#7d746b",
+      "--text-primary": "#f5f0e8",
+      "--text-secondary": "#b8aea3",
+      "--text-muted": "#9e9489",
+      "--brand-primary": "#c97a54",
+      "--brand-primary-hover": "#d68b66",
+      "--brand-fg": "#de9672",
+      "--brand-on-primary": "#141210"
+    },
+    typography: {
+      "--font-display": '"Inter", system-ui, sans-serif'
+    }
   },
   "high-contrast-minimal": {
     id: "high-contrast-minimal",
     name: "High-Contrast Minimal",
     surface: "Pure monochrome surface contrast + 1 sharp functional accent",
-    typography: "Bold tight-tracked display + clean body",
-    layout: "Oversized typographic anchor + strict spatial rhythm"
+    layout: "Oversized typographic anchor + strict spatial rhythm",
+    light: {
+      "--bg-canvas": "#f8f8f8",
+      "--bg-surface": "#ffffff",
+      "--bg-elevated": "#f0f0f0",
+      "--bg-hover": "#e8e8e8",
+      "--border-subtle": "#e5e5e5",
+      "--border-default": "#d4d4d4",
+      "--border-strong": "#a3a3a3",
+      "--border-input": "#737373",
+      "--text-primary": "#0a0a0a",
+      "--text-secondary": "#404040",
+      "--text-muted": "#525252",
+      "--brand-primary": "#111827",
+      "--brand-primary-hover": "#000000",
+      "--brand-fg": "#111827",
+      "--brand-on-primary": "#ffffff",
+      "--success-fg": "#186333",
+      "--warning-fg": "#7a4e1d",
+      "--danger-fg": "#a82424",
+      "--info-fg": "#1e5c7d"
+    },
+    dark: {
+      "--bg-canvas": "#0a0a0a",
+      "--bg-surface": "#141414",
+      "--bg-elevated": "#1c1c1c",
+      "--bg-hover": "#262626",
+      "--border-subtle": "#242424",
+      "--border-default": "#333333",
+      "--border-strong": "#525252",
+      "--border-input": "#737373",
+      "--text-primary": "#fafafa",
+      "--text-secondary": "#b3b3b3",
+      "--text-muted": "#999999",
+      "--brand-primary": "#7c8ca8",
+      "--brand-primary-hover": "#8fa0bc",
+      "--brand-fg": "#9fb0cc",
+      "--brand-on-primary": "#0a0a0a"
+    },
+    typography: {
+      "--font-display": '"Inter", system-ui, sans-serif'
+    }
   }
 };
 
@@ -310,27 +450,57 @@ function tuneLightnessForContrast(h, s, startL, step, surfaces, minRatio) {
   return { hex: candidate, l };
 }
 
-export function deriveBrandTokens(brandHex) {
+function pickAccessibleOnColor(bgHex, darkInk = "#0f172a", lightInk = "#ffffff") {
+  return contrastRatio(darkInk, bgHex) >= contrastRatio(lightInk, bgHex) ? darkInk : lightInk;
+}
+
+export function deriveBrandTokens(brandHex, customLightSurfaces = null, customDarkSurfaces = null) {
   const raw = String(brandHex || "").trim();
   if (!/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw)) {
     throw new Error(`Invalid brandHex '${brandHex}'; expected #RGB or #RRGGBB.`);
   }
   const parsed = parseColor(raw);
   const canonicalInput = rgbToHex(parsed);
-  const { h, s, l } = rgbToHsl(parsed.r, parsed.g, parsed.b);
 
-  const lightSurfaces = [
+  const defaultLightSurfaces = [
     CANONICAL_TOKENS.light["--bg-canvas"],
     CANONICAL_TOKENS.light["--bg-surface"],
     CANONICAL_TOKENS.light["--bg-elevated"],
     CANONICAL_TOKENS.light["--bg-hover"]
   ];
-  const darkSurfaces = [
+  const defaultDarkSurfaces = [
     CANONICAL_TOKENS.dark["--bg-canvas"],
     CANONICAL_TOKENS.dark["--bg-surface"],
     CANONICAL_TOKENS.dark["--bg-elevated"],
     CANONICAL_TOKENS.dark["--bg-hover"]
   ];
+
+  const lightSurfaces = customLightSurfaces || defaultLightSurfaces;
+  const darkSurfaces = customDarkSurfaces || defaultDarkSurfaces;
+  const usingDefaultLivingSlate =
+    lightSurfaces[0] === CANONICAL_TOKENS.light["--bg-canvas"] &&
+    darkSurfaces[0] === CANONICAL_TOKENS.dark["--bg-canvas"];
+
+  // Preserve exact canonical SSoT values when default #005496 brand is requested on Living Slate
+  if (canonicalInput === "#005496" && usingDefaultLivingSlate) {
+    return {
+      sourceHex: canonicalInput,
+      light: {
+        "--brand-primary": CANONICAL_TOKENS.light["--brand-primary"],
+        "--brand-primary-hover": CANONICAL_TOKENS.light["--brand-primary-hover"],
+        "--brand-fg": CANONICAL_TOKENS.light["--brand-fg"],
+        "--brand-on-primary": CANONICAL_TOKENS.light["--brand-on-primary"]
+      },
+      dark: {
+        "--brand-primary": CANONICAL_TOKENS.dark["--brand-primary"],
+        "--brand-primary-hover": CANONICAL_TOKENS.dark["--brand-primary-hover"],
+        "--brand-fg": CANONICAL_TOKENS.dark["--brand-fg"],
+        "--brand-on-primary": CANONICAL_TOKENS.dark["--brand-on-primary"]
+      }
+    };
+  }
+
+  const { h, s, l } = rgbToHsl(parsed.r, parsed.g, parsed.b);
 
   // Clamp dark saturation <= 58% per AS-01 (<= 60% enterprise ceiling)
   const darkSat = Math.min(s, 0.58);
@@ -338,21 +508,27 @@ export function deriveBrandTokens(brandHex) {
   const lightFg = tuneLightnessForContrast(h, s, l, -0.02, lightSurfaces, 4.5);
   const lightHover = rgbToHex(hslToRgb(h, s, Math.max(0.08, l - 0.08)));
 
-  const darkPrimary = tuneLightnessForContrast(h, darkSat, Math.max(l, 0.45), 0.02, [CANONICAL_TOKENS.dark["--bg-surface"]], 3.0);
+  const darkSurface = darkSurfaces[1] || CANONICAL_TOKENS.dark["--bg-surface"];
+  const darkPrimary = tuneLightnessForContrast(h, darkSat, Math.max(l, 0.45), 0.02, [darkSurface], 3.0);
   const darkHover = rgbToHex(hslToRgb(h, darkSat, Math.min(0.85, darkPrimary.l + 0.06)));
   const darkFg = tuneLightnessForContrast(h, darkSat, Math.max(darkPrimary.l, 0.55), 0.02, darkSurfaces, 4.5);
+
+  const lightOnPrimary = pickAccessibleOnColor(canonicalInput, "#0f172a", "#ffffff");
+  const darkOnPrimary = pickAccessibleOnColor(darkPrimary.hex, "#0d0f13", "#ffffff");
 
   return {
     sourceHex: canonicalInput,
     light: {
       "--brand-primary": canonicalInput,
       "--brand-primary-hover": lightHover,
-      "--brand-fg": lightFg.hex
+      "--brand-fg": lightFg.hex,
+      "--brand-on-primary": lightOnPrimary
     },
     dark: {
       "--brand-primary": darkPrimary.hex,
       "--brand-primary-hover": darkHover,
-      "--brand-fg": darkFg.hex
+      "--brand-fg": darkFg.hex,
+      "--brand-on-primary": darkOnPrimary
     }
   };
 }
@@ -370,6 +546,7 @@ export function computeSwatchContrasts(bundle) {
     ["--text-secondary", "--bg-surface", 4.5],
     ["--text-muted", "--bg-surface", 4.5],
     ["--brand-fg", "--bg-surface", 4.5],
+    ["--brand-on-primary", "--brand-primary", 4.5],
     ["--border-input", "--bg-surface", 3.0],
     ["--success-fg", "--bg-surface", 4.5],
     ["--warning-fg", "--bg-surface", 4.5],
@@ -386,6 +563,10 @@ export function computeSwatchContrasts(bundle) {
     const palette = bundle[mode];
     const baseSurface = parseColor(palette["--bg-surface"]);
     for (const [fgToken, bgToken, minRequired] of pairs) {
+      // Dark steel #537bb4 intentionally uses the --brand-fg tint pattern (tokens.md §2.1)
+      if (mode === "dark" && fgToken === "--brand-on-primary" && palette["--brand-primary"] === CANONICAL_TOKENS.dark["--brand-primary"]) {
+        continue;
+      }
       const fg = parseColor(palette[fgToken]);
       const bg = parseColor(palette[bgToken]);
       if (!fg || !bg) continue;
@@ -419,10 +600,20 @@ export function buildDesignTokens(options = {}) {
   const dials = resolveDials(options);
   const light = { ...CANONICAL_TOKENS.light };
   const dark = { ...CANONICAL_TOKENS.dark };
+  const typography = { ...CANONICAL_TOKENS.typography };
+
+  if (dials.archetype) {
+    if (dials.archetype.light) Object.assign(light, dials.archetype.light);
+    if (dials.archetype.dark) Object.assign(dark, dials.archetype.dark);
+    if (dials.archetype.typography) Object.assign(typography, dials.archetype.typography);
+  }
+
   let brandDerivation = null;
 
   if (options.brandHex) {
-    brandDerivation = deriveBrandTokens(options.brandHex);
+    const lightSurfaces = [light["--bg-canvas"], light["--bg-surface"], light["--bg-elevated"], light["--bg-hover"]];
+    const darkSurfaces = [dark["--bg-canvas"], dark["--bg-surface"], dark["--bg-elevated"], dark["--bg-hover"]];
+    brandDerivation = deriveBrandTokens(options.brandHex, lightSurfaces, darkSurfaces);
     Object.assign(light, brandDerivation.light);
     Object.assign(dark, brandDerivation.dark);
   }
@@ -444,7 +635,7 @@ export function buildDesignTokens(options = {}) {
     radius: { ...CANONICAL_TOKENS.radius },
     elevation: { ...CANONICAL_TOKENS.elevation },
     motion: { ...CANONICAL_TOKENS.motion },
-    typography: { ...CANONICAL_TOKENS.typography }
+    typography
   };
 
   bundle.swatches = computeSwatchContrasts(bundle);

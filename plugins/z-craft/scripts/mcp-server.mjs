@@ -45,6 +45,8 @@ const TOOLS = [
         prompt: { type: 'string', description: 'Feature description or UI prompt' },
         format: { type: 'string', enum: ['markdown', 'json'], description: 'Output format (default: markdown)' },
         profile: { type: 'string', enum: ['enterprise', 'expressive'], description: 'UI profile override' },
+        archetype: { type: 'string', enum: ['swiss-editorial', 'technical-instrument', 'warm-tactile', 'high-contrast-minimal'], description: 'Expressive archetype override' },
+        language: { type: 'string', enum: ['vi', 'en'], description: 'Single active UI copy language (auto-detected if omitted)' },
         density: { type: 'number', description: 'Visual density dial 1-10 (1=spacious, 10=dense ERP)' },
         motion: { type: 'number', description: 'Motion intensity dial 1-10 (1=subtle CSS, 10=expressive GSAP)' },
         variance: { type: 'number', description: 'Layout variance dial 1-10 (1=structured grid, 10=editorial)' },
@@ -68,6 +70,7 @@ const TOOLS = [
       properties: {
         format: { type: 'string', enum: ['css', 'dtcg', 'summary'], description: 'Output format (default: css)' },
         profile: { type: 'string', enum: ['enterprise', 'expressive'], description: 'UI profile (default: enterprise)' },
+        archetype: { type: 'string', enum: ['swiss-editorial', 'technical-instrument', 'warm-tactile', 'high-contrast-minimal'], description: 'Expressive archetype override' },
         brandHex: { type: 'string', description: 'Optional brand hex (#RGB or #RRGGBB) to derive WCAG-compliant light/dark brand tokens' },
         density: { type: 'number', description: 'Visual density dial 1-10' },
         motion: { type: 'number', description: 'Motion intensity dial 1-10' },
@@ -105,7 +108,8 @@ const TOOLS = [
         includeTokens: { type: 'boolean', description: 'Include Tokens & WCAG contrast swatch tab in preview' },
         brandHex: { type: 'string', description: 'Optional brand hex (#RRGGBB) for preview & token derivation' },
         density: { type: 'number', description: 'Visual density dial 1-10' },
-        profile: { type: 'string', enum: ['enterprise', 'expressive'], description: 'UI profile' }
+        profile: { type: 'string', enum: ['enterprise', 'expressive'], description: 'UI profile' },
+        archetype: { type: 'string', enum: ['swiss-editorial', 'technical-instrument', 'warm-tactile', 'high-contrast-minimal'], description: 'Expressive archetype override' }
       },
       required: ['title']
     }
@@ -133,7 +137,8 @@ const TOOLS = [
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Component title or domain entity (e.g. InventoryManagement, OrderList)' },
-        framework: { type: 'string', enum: ['react', 'wpf', 'winforms'], description: 'Target UI framework (default: react)' }
+        framework: { type: 'string', enum: ['react', 'wpf', 'winforms'], description: 'Target UI framework (default: react)' },
+        language: { type: 'string', enum: ['vi', 'en'], description: 'Single active UI copy language (auto-detected if omitted)' }
       },
       required: ['title']
     }
@@ -190,6 +195,8 @@ function handleRpc(req) {
           cwd,
           format: args.format || 'markdown',
           profile: args.profile,
+          archetype: args.archetype,
+          language: args.language,
           density: args.density,
           motion: args.motion,
           variance: args.variance,
@@ -213,6 +220,7 @@ function handleRpc(req) {
         const format = args.format || 'css';
         const bundle = buildDesignTokens({
           profile: args.profile,
+          archetype: args.archetype,
           brandHex: args.brandHex,
           density: args.density,
           motion: args.motion,
@@ -289,7 +297,8 @@ function handleRpc(req) {
           includeTokens: Boolean(args.includeTokens),
           brandHex: args.brandHex,
           density: args.density,
-          profile: args.profile
+          profile: args.profile,
+          archetype: args.archetype
         });
         if (outPath) {
           fs.mkdirSync(path.dirname(outPath), { recursive: true });
@@ -349,7 +358,10 @@ function handleRpc(req) {
       }
 
       if (name === 'zcraft_scaffold') {
-        const scaffold = scaffoldComponent(args.title, { framework: args.framework || 'react' });
+        const scaffold = scaffoldComponent(args.title, {
+          framework: args.framework || 'react',
+          language: args.language
+        });
         return {
           jsonrpc: '2.0',
           id,
