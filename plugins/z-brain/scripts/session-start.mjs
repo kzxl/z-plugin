@@ -5,10 +5,33 @@
  * when a session begins, referencing recent decisions and key gotchas for the current project.
  */
 
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getDb, getRecentObservations, getRecentAtoms, getRecentFileEvents, getWikiStats } from './lib/db.mjs';
 import { detectCurrentProject } from './lib/search.mjs';
 import { reconcile } from './lib/edit-observer.mjs';
 import { isNonProjectSystemDir, resolveWorkspace } from './lib/workspace.mjs';
+
+const __here = path.dirname(fileURLToPath(import.meta.url));
+
+async function loadPendingHandover(workspace) {
+  try {
+    const home = os.homedir();
+    const candidates = [
+      path.resolve(__here, '..', '..', '..', 'packages', 'z-runtime', 'src', 'harness-state.mjs'),
+      path.join(home, '.gemini', 'config', 'packages', 'z-runtime', 'src', 'harness-state.mjs'),
+    ];
+    const modPath = candidates.find((p) => fs.existsSync(p));
+    if (!modPath) return null;
+    const mod = await import(pathToFileURL(modPath).href);
+    if (typeof mod.readWorkspaceHandover !== 'function') return null;
+    return mod.readWorkspaceHandover(workspace);
+  } catch {
+    return null;
+  }
+}
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -77,11 +100,17 @@ async function main() {
     wikiStats = getWikiStats(db, workspace);
   } catch {}
 
-  if (recentObs.length === 0 && recentAtoms.length === 0 && recentChanges.length === 0 && wikiStats.total === 0) {
+  const handover = await loadPendingHandover(workspace);
+
+  if (recentObs.length === 0 && recentAtoms.length === 0 && recentChanges.length === 0 && wikiStats.total === 0 && !handover) {
     finish(isAntigravity, null);
   }
 
   const parts = [];
+
+  if (handover && handover.summary) {
+    parts.push(`Handover: ${handover.summary}`);
+  }
 
   if (recentObs.length > 0) {
     const latest = recentObs[0];

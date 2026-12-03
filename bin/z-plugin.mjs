@@ -42,6 +42,14 @@ import {
 } from '../plugins/z-craft/scripts/lib/anti-slop-linter.mjs';
 import { orchestrateTask } from '../packages/z-runtime/src/orchestrator.mjs';
 import {
+  resolveSessionKey,
+  loadHarnessState,
+  resetHarnessState,
+  readWorkspaceHandover,
+  clearWorkspaceHandover,
+  readHarnessTrace,
+} from '../packages/z-runtime/src/index.mjs';
+import {
   collectDashboardMetrics,
   renderDashboardHtml,
   startDashboardServer
@@ -82,6 +90,8 @@ Universal Infrastructure for AI Coding Agents (Cursor, Claude Code, Antigravity,
   \x1b[32mtaint <entry>\x1b[0m          Trace untrusted parameter data-flow to sensitive sinks
   \x1b[32mcanvas [output.html]\x1b[0m   Generate interactive SVG topology canvas from real indexed workspace symbols
   \x1b[32mwiki [subcommand]\x1b[0m      Repo Wiki & Architecture Diagram (\x1b[33minit|map|page|search|stale|sync|view\x1b[0m)
+  \x1b[32mharness [subcommand]\x1b[0m   Inspect/reset Execution Harness state (\x1b[33mstatus|handover|reset\x1b[0m)
+  \x1b[32meval [opts]\x1b[0m            Run A/B Evaluation Harness (\x1b[33m--json --write-baseline\x1b[0m)
   \x1b[32mdashboard [out.html]\x1b[0m   Generate visual token telemetry & cost dashboard (\x1b[33m--serve --open\x1b[0m)
   \x1b[32mdemo\x1b[0m                   Run full visual benchmark and capability showcase
   \x1b[32mhelp\x1b[0m                   Display this help message
@@ -564,6 +574,66 @@ async function runWiki(cliArgs = []) {
   else console.log(text);
 }
 
+async function runHarness(cliArgs = []) {
+  const cwd = process.cwd();
+  const asJson = cliArgs.includes('--json');
+  let sub = 'status';
+  let sessionArg = null;
+  for (let i = 0; i < cliArgs.length; i++) {
+    const a = cliArgs[i];
+    if (a === '--session' && cliArgs[i + 1]) sessionArg = cliArgs[++i];
+    else if (a.startsWith('--session=')) sessionArg = a.slice('--session='.length);
+    else if (!a.startsWith('--') && ['status', 'handover', 'reset'].includes(a.toLowerCase())) {
+      sub = a.toLowerCase();
+    }
+  }
+  const sessionId = sessionArg || resolveSessionKey({}, cwd);
+
+  if (sub === 'reset') {
+    const fresh = resetHarnessState(sessionId, cwd);
+    clearWorkspaceHandover(cwd);
+    if (asJson) console.log(JSON.stringify({ reset: true, sessionId, state: fresh }, null, 2));
+    else console.log(`\x1b[32m[HARNESS]\x1b[0m Reset state & handover for session "${sessionId}".`);
+    return;
+  }
+
+  if (sub === 'handover') {
+    const handover = readWorkspaceHandover(cwd);
+    if (asJson) console.log(JSON.stringify({ handover }, null, 2));
+    else if (handover) {
+      console.log(`\x1b[36m[HARNESS HANDOVER]\x1b[0m ${handover.summary}`);
+      if (handover.pendingFiles?.length) console.log(`  Pending: ${handover.pendingFiles.join(', ')}`);
+    } else {
+      console.log('\x1b[36m[HARNESS HANDOVER]\x1b[0m No pending handover for current workspace.');
+    }
+    return;
+  }
+
+  const state = loadHarnessState(sessionId, cwd);
+  const trace = readHarnessTrace(sessionId);
+  const handover = readWorkspaceHandover(cwd);
+  if (asJson) {
+    console.log(JSON.stringify({ sessionId, state, handover, traceCount: trace.length }, null, 2));
+    return;
+  }
+  const dirty = Object.keys(state.dirtyFiles || {});
+  console.log(`\x1b[36m[HARNESS STATUS]\x1b[0m Session: ${sessionId}`);
+  console.log(`  Dirty files (${dirty.length}): ${dirty.length ? dirty.join(', ') : 'none'}`);
+  console.log(`  Last test: ${state.lastTest ? `${state.lastTest.passed ? 'PASS' : 'FAIL'} (exit=${state.lastTest.exitCode})` : 'none'}`);
+  console.log(`  Stop gate blocks: ${state.stopGate?.blocks || 0} (last=${state.stopGate?.lastDecision || 'allow'})`);
+  console.log(`  Trace events: ${trace.length}`);
+  if (handover) console.log(`  Pending handover: ${handover.summary}`);
+}
+
+async function runEval(cliArgs = []) {
+  const evalPath = path.join(ROOT_DIR, 'bench', 'eval-harness.mjs');
+  const res = cp.spawnSync(process.execPath, [evalPath, ...cliArgs], {
+    stdio: 'inherit',
+    cwd: process.cwd(),
+  });
+  process.exitCode = res.status ?? 1;
+}
+
 async function main() {
   switch (command) {
     case 'init':
@@ -601,6 +671,12 @@ async function main() {
       break;
     case 'wiki':
       await runWiki(args.slice(1));
+      break;
+    case 'harness':
+      await runHarness(args.slice(1));
+      break;
+    case 'eval':
+      await runEval(args.slice(1));
       break;
     case 'dashboard':
       await runDashboard(args.slice(1));

@@ -11,6 +11,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/unified-hook.mjs stop",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

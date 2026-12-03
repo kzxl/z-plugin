@@ -7,6 +7,32 @@ export { EventBus } from './event-bus.mjs';
 export { ServiceRegistry, defaultServiceRegistry, autoBootstrapCoreServices } from './service-registry.mjs';
 export { CognitiveRouter, TokenBudgeter, AdaptiveTokenBudgeter, IntentClassifier, DAGPlanner, INTENT_CATEGORIES } from './cognitive-router.mjs';
 export { orchestrateTask } from './orchestrator.mjs';
+export {
+  resolveHarnessDir,
+  resolveSessionKey,
+  workspaceKey,
+  createEmptyState,
+  loadHarnessState,
+  saveHarnessState,
+  resetHarnessState,
+  normalizeTargetPath,
+  recordEditEvent,
+  recordTestEvent,
+  appendHarnessTrace,
+  readHarnessTrace,
+  buildHandoverSummary,
+  writeWorkspaceHandover,
+  readWorkspaceHandover,
+  clearWorkspaceHandover,
+} from './harness-state.mjs';
+export {
+  TEST_COMMAND_REGEX,
+  isTestCommand,
+  parseTestOutcome,
+  resolveStopGateMode,
+  detectThrashLoop,
+  evaluateStopGate,
+} from './harness-gate.mjs';
 
 import { EventBus } from './event-bus.mjs';
 import { defaultServiceRegistry, autoBootstrapCoreServices } from './service-registry.mjs';

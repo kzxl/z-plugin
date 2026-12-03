@@ -264,6 +264,65 @@ foreach ($pName in $pluginsToProcess) {
     }
 }
 
+# 2.2 Synchronize shared z-runtime package (used by unified-hook, session-start, and orchestrator)
+$runtimeSrc = Join-Path $repoRoot "packages\z-runtime"
+if (Test-Path $runtimeSrc) {
+    $runtimeTargets = @()
+    if ($includeAntigravity) {
+        $runtimeTargets += @{ Name = "Antigravity"; Path = (Join-Path $env:USERPROFILE ".gemini\config\packages\z-runtime") }
+    }
+    if ($includeZCode) {
+        $runtimeTargets += @{ Name = "ZCode"; Path = (Join-Path $env:USERPROFILE ".zcode\packages\z-runtime") }
+    }
+    foreach ($rt in $runtimeTargets) {
+        $rtTarget = $rt.Path
+        if ($Uninstall) {
+            if (Test-Path $rtTarget) {
+                try {
+                    $item = Get-Item $rtTarget -Force
+                    if ($item.Attributes -match "ReparsePoint") {
+                        [System.IO.Directory]::Delete($rtTarget)
+                    } else {
+                        Remove-Item -Path $rtTarget -Recurse -Force -ErrorAction Stop
+                    }
+                } catch {
+                    $failedSteps.Add("Remove $($rt.Name) z-runtime: $_")
+                }
+            }
+            continue
+        }
+        $rtParent = Split-Path -Parent $rtTarget
+        if (-not (Test-Path $rtParent)) {
+            New-Item -Path $rtParent -ItemType Directory -Force | Out-Null
+        }
+        if ($Development) {
+            $linkedRt = $false
+            try {
+                if (Test-Path $rtTarget) {
+                    $item = Get-Item $rtTarget -Force
+                    if ($item.Attributes -match "ReparsePoint") {
+                        [System.IO.Directory]::Delete($rtTarget)
+                    } else {
+                        Remove-Item -Path $rtTarget -Recurse -Force -ErrorAction Stop
+                    }
+                }
+                New-Item -ItemType Junction -Path $rtTarget -Target $runtimeSrc -Force -ErrorAction Stop | Out-Null
+                Write-Host "[$($rt.Name)] Linked development z-runtime junction: $rtTarget -> $runtimeSrc" -ForegroundColor Green
+                $linkedRt = $true
+            } catch {
+                Write-Warning "Could not link z-runtime junction: $_. Falling back to copy sync."
+            }
+            if ($linkedRt) { continue }
+        }
+        $syncedRt = Sync-DirectorySafe -Source $runtimeSrc -Destination $rtTarget -ExcludeFiles @("*.sqlite*") -ExcludeDirs @(".git", "node_modules")
+        if (-not $syncedRt) {
+            $failedSteps.Add("Sync $($rt.Name) z-runtime -> $rtTarget")
+        } else {
+            Write-Host "[$($rt.Name)] Synchronized shared z-runtime: $rtTarget" -ForegroundColor Green
+        }
+    }
+}
+
 # 2.5 Process optional extension DLCs (opt-in via -IncludeExtensions)
 $extensionsDir = Join-Path $repoRoot "extensions"
 if ($IncludeExtensions -and (Test-Path $extensionsDir)) {

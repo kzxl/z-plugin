@@ -1,0 +1,277 @@
+#!/usr/bin/env node
+// TDD & integration test suite for Execution Harness (harness-state + harness-gate + unified-hook stop/post + session-start handover).
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, "..");
+
+const stateModPath = path.join(root, "packages", "z-runtime", "src", "harness-state.mjs");
+const gateModPath = path.join(root, "packages", "z-runtime", "src", "harness-gate.mjs");
+const runtimeModPath = path.join(root, "packages", "z-runtime", "src", "index.mjs");
+const unifiedHookScript = path.join(root, "plugins", "z-token", "scripts", "unified-hook.mjs");
+const sessionStartScript = path.join(root, "plugins", "z-brain", "scripts", "session-start.mjs");
+
+const stateMod = await import(pathToFileURL(stateModPath).href);
+const gateMod = await import(pathToFileURL(gateModPath).href);
+const runtimeMod = await import(pathToFileURL(runtimeModPath).href);
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "z-harness-test-"));
+const harnessDir = path.join(tmp, "harness");
+const dataDir = path.join(tmp, "token-data");
+const brainDb = path.join(tmp, "brain.sqlite");
+const workDir = path.join(tmp, "repo");
+fs.mkdirSync(harnessDir, { recursive: true });
+fs.mkdirSync(dataDir, { recursive: true });
+fs.mkdirSync(workDir, { recursive: true });
+fs.writeFileSync(path.join(workDir, "package.json"), JSON.stringify({ name: "harness-sample-app" }));
+fs.writeFileSync(path.join(workDir, "OrderService.js"), "export function submitHarnessOrder() { return 1; }\n");
+
+function runHook(script, args, payload, env = {}) {
+  const res = spawnSync(process.execPath, [script, ...args], {
+    input: JSON.stringify(payload),
+    encoding: "utf8",
+    timeout: 15000,
+    env: {
+      ...process.env,
+      Z_HARNESS_DIR: harnessDir,
+      TOKEN_DIET_DATA: dataDir,
+      ZBRAIN_DB_PATH: brainDb,
+      ...env,
+    },
+  });
+  return { out: (res.stdout || "").trim(), err: (res.stderr || "").trim(), status: res.status };
+}
+
+try {
+  console.log("1. Runtime exports & harness-state persistence");
+  {
+    assert.equal(typeof runtimeMod.loadHarnessState, "function", "z-runtime must export loadHarnessState");
+    assert.equal(typeof runtimeMod.evaluateStopGate, "function", "z-runtime must export evaluateStopGate");
+    assert.equal(typeof runtimeMod.detectThrashLoop, "function", "z-runtime must export detectThrashLoop");
+
+    const dir = stateMod.resolveHarnessDir({ harnessDir });
+    assert.equal(dir, harnessDir);
+
+    const sessionId = stateMod.resolveSessionKey({ conversationId: "conv-alpha" }, workDir);
+    assert.equal(sessionId, "conv-alpha");
+
+    let st = stateMod.loadHarnessState(sessionId, workDir, { harnessDir });
+    assert.equal(st.version, 1);
+    assert.deepEqual(st.dirtyFiles, {});
+    assert.equal(st.lastTest, null);
+
+    st = stateMod.recordEditEvent(st, path.join(workDir, "OrderService.js"), workDir, 1000);
+    assert.ok(st.dirtyFiles["OrderService.js"], "recordEditEvent must normalize path relative to cwd");
+    assert.equal(st.dirtyFiles["OrderService.js"].edits, 1);
+
+    st = stateMod.recordTestEvent(st, { command: "npm test", passed: false, exitCode: 1, at: 2000 });
+    assert.equal(st.lastTest.passed, false);
+    assert.equal(st.editFailCycles["OrderService.js"], 1);
+
+    st = stateMod.recordEditEvent(st, path.join(workDir, "OrderService.js"), workDir, 3000);
+    st = stateMod.recordTestEvent(st, { command: "npm test", passed: true, exitCode: 0, at: 4000 });
+    assert.equal(st.lastTest.passed, true);
+    assert.deepEqual(st.dirtyFiles, {}, "passing test at t=4000 must clear dirty files edited before t=4000");
+    assert.deepEqual(st.editFailCycles, {}, "passing test must reset editFailCycles");
+
+    stateMod.saveHarnessState(st, { harnessDir });
+    const reloaded = stateMod.loadHarnessState(sessionId, workDir, { harnessDir });
+    assert.equal(reloaded.lastTest.exitCode, 0);
+
+    stateMod.appendHarnessTrace(sessionId, { event: "test", ok: true }, { harnessDir });
+    const trace = stateMod.readHarnessTrace(sessionId, { harnessDir });
+    assert.equal(trace.length, 1);
+    assert.equal(trace[0].event, "test");
+  }
+
+  console.log("2. Thrash / doom-loop detector & Stop gate modes + circuit breaker");
+  {
+    const cfg = {
+      harness: {
+        enabled: true,
+        stopGate: { mode: "enforce", maxBlocks: 2 },
+        thrash: { enabled: true, maxEditFailCycles: 3 },
+      },
+    };
+
+    // Thrash loop: 3 edit->fail cycles on same file
+    let st = stateMod.createEmptyState("conv-thrash", workDir);
+    for (let i = 1; i <= 2; i++) {
+      st = stateMod.recordEditEvent(st, "StockService.js", workDir, i * 100);
+      st = stateMod.recordTestEvent(st, { command: "npm test", passed: false, exitCode: 1, at: i * 100 + 50 });
+      assert.equal(gateMod.detectThrashLoop(st, cfg), null, `cycle ${i} should not trigger thrash yet`);
+    }
+    st = stateMod.recordEditEvent(st, "StockService.js", workDir, 300);
+    st = stateMod.recordTestEvent(st, { command: "npm test", passed: false, exitCode: 1, at: 350 });
+    const thrash = gateMod.detectThrashLoop(st, cfg);
+    assert.ok(thrash, "cycle 3 must trigger thrash detector");
+    assert.equal(thrash.file, "StockService.js");
+    assert.ok(thrash.message.toLowerCase().includes("zprobe") || thrash.message.toLowerCase().includes("root-cause"));
+    assert.equal(gateMod.detectThrashLoop(st, cfg), null, "thrash detector must warn once per threshold hit");
+
+    // Clean state -> allow
+    const clean = stateMod.createEmptyState("conv-clean", workDir);
+    const cleanRes = gateMod.evaluateStopGate(clean, cfg);
+    assert.equal(cleanRes.decision, "allow");
+    assert.equal(cleanRes.blocked, false);
+    assert.equal(cleanRes.issues.length, 0);
+
+    // Dirty untested file in off / warn / enforce + circuit breaker
+    let dirty = stateMod.createEmptyState("conv-dirty", workDir);
+    dirty = stateMod.recordEditEvent(dirty, "OrderService.js", workDir, 500);
+
+    const offRes = gateMod.evaluateStopGate(structuredClone(dirty), {
+      harness: { stopGate: { mode: "off", maxBlocks: 2 } },
+    });
+    assert.equal(offRes.decision, "allow");
+    assert.ok(offRes.issues.includes("UNTESTED_EDITS"));
+
+    const warnRes = gateMod.evaluateStopGate(structuredClone(dirty), {
+      harness: { stopGate: { mode: "warn", maxBlocks: 2 } },
+    });
+    assert.equal(warnRes.decision, "allow");
+    assert.equal(warnRes.warn, true);
+    assert.ok(warnRes.reason.includes("UNTESTED_EDITS"));
+
+    // Enforce: block 1, block 2, circuit break on attempt 3
+    const b1 = gateMod.evaluateStopGate(dirty, cfg);
+    assert.equal(b1.decision, "block");
+    assert.equal(b1.blocked, true);
+    assert.equal(dirty.stopGate.blocks, 1);
+
+    const b2 = gateMod.evaluateStopGate(dirty, cfg);
+    assert.equal(b2.decision, "block");
+    assert.equal(dirty.stopGate.blocks, 2);
+
+    const b3 = gateMod.evaluateStopGate(dirty, cfg);
+    assert.equal(b3.decision, "allow", "circuit breaker must allow after maxBlocks=2");
+    assert.equal(b3.circuitBroken, true);
+    assert.ok(b3.handover && b3.handover.includes("OrderService.js"));
+
+    // P0 diff finding triggers GATE_P0_FINDINGS
+    const p0State = stateMod.createEmptyState("conv-p0", workDir);
+    const p0Res = gateMod.evaluateStopGate(p0State, cfg, {
+      diffFindings: [{ severity: "P0", category: "SQL_INJECTION", file: "OrderService.js" }],
+    });
+    assert.equal(p0Res.decision, "block");
+    assert.ok(p0Res.issues.includes("GATE_P0_FINDINGS"));
+  }
+
+  console.log("3. Workspace handover TTL + session-start continuity injection");
+  {
+    stateMod.writeWorkspaceHandover(workDir, {
+      summary: "Pending untested edits: OrderService.js",
+      pendingFiles: ["OrderService.js"],
+      issues: ["UNTESTED_EDITS"],
+    }, { harnessDir });
+
+    const loaded = stateMod.readWorkspaceHandover(workDir, { harnessDir });
+    assert.ok(loaded);
+    assert.ok(loaded.summary.includes("OrderService.js"));
+
+    const ssOut = runHook(sessionStartScript, [], {
+      hookEventName: "SessionStart",
+      conversationId: "conv-next-session",
+      workspacePaths: [workDir],
+      cwd: workDir,
+    });
+    assert.equal(ssOut.status, 0);
+    const parsed = JSON.parse(ssOut.out);
+    const msg = parsed?.injectSteps?.[0]?.systemMessage?.systemMessage || "";
+    assert.ok(msg.includes("Handover:"), `SessionStart must inject handover, got: ${msg}`);
+    assert.ok(msg.includes("OrderService.js"));
+
+    stateMod.clearWorkspaceHandover(workDir, { harnessDir });
+    assert.equal(stateMod.readWorkspaceHandover(workDir, { harnessDir }), null);
+  }
+
+  console.log("4. unified-hook.mjs end-to-end (Claude & Antigravity post + stop)");
+  {
+    // 4a. Claude host: edit -> fail test -> stop (enforce blocks 2x then circuit breaks)
+    const cid = "claude-e2e-1";
+    const postEdit = runHook(unifiedHookScript, ["post"], {
+      session_id: cid,
+      cwd: workDir,
+      tool_name: "Edit",
+      tool_input: { file_path: path.join(workDir, "OrderService.js") },
+      tool_result: { ok: true },
+    });
+    assert.equal(postEdit.status, 0);
+
+    const postTestFail = runHook(unifiedHookScript, ["post"], {
+      session_id: cid,
+      cwd: workDir,
+      tool_name: "Bash",
+      tool_input: { command: "npm test" },
+      tool_result: { exit_code: 1, output: "1 test failed" },
+    });
+    assert.equal(postTestFail.status, 0);
+
+    const stop1 = runHook(
+      unifiedHookScript,
+      ["stop"],
+      { session_id: cid, cwd: workDir, hook_event_name: "Stop" },
+      { Z_HARNESS_STOP_MODE: "enforce" }
+    );
+    const s1Json = JSON.parse(stop1.out);
+    assert.equal(s1Json.decision, "block");
+    assert.ok(s1Json.reason.includes("FAILING_TESTS"));
+
+    // Passing test clears dirty state -> clean stop allows
+    runHook(unifiedHookScript, ["post"], {
+      session_id: cid,
+      cwd: workDir,
+      tool_name: "Bash",
+      tool_input: { command: "npm test" },
+      tool_result: { exit_code: 0, output: "all tests passed" },
+    });
+    const stopClean = runHook(
+      unifiedHookScript,
+      ["stop"],
+      { session_id: cid, cwd: workDir, hook_event_name: "Stop" },
+      { Z_HARNESS_STOP_MODE: "enforce" }
+    );
+    assert.equal(stopClean.status, 0);
+    assert.equal(stopClean.out, "", "clean Claude Stop must emit no block/warning");
+
+    // 4b. Antigravity host: PostToolUse stays '{}' while recording state, Stop emits Antigravity decision/reason
+    const agyId = "agy-e2e-1";
+    const agyPost = runHook(unifiedHookScript, ["post"], {
+      hookEventName: "PostToolUse",
+      conversationId: agyId,
+      workspacePaths: [workDir],
+      cwd: workDir,
+      toolCall: { id: "t1", name: "edit_file", args: { Path: path.join(workDir, "OrderService.js") } },
+    });
+    assert.equal(agyPost.out, "{}", "Antigravity PostToolUse must preserve {} output");
+
+    const agyStopWarn = runHook(
+      unifiedHookScript,
+      ["stop"],
+      { hookEventName: "Stop", conversationId: agyId, workspacePaths: [workDir], cwd: workDir },
+      { Z_HARNESS_STOP_MODE: "warn" }
+    );
+    const agyWarnJson = JSON.parse(agyStopWarn.out);
+    assert.equal(agyWarnJson.decision, "allow");
+    assert.ok(agyWarnJson.reason?.includes("UNTESTED_EDITS"));
+
+    const agyStopEnforce = runHook(
+      unifiedHookScript,
+      ["stop"],
+      { hookEventName: "Stop", conversationId: agyId, workspacePaths: [workDir], cwd: workDir },
+      { Z_HARNESS_STOP_MODE: "enforce" }
+    );
+    const agyEnforceJson = JSON.parse(agyStopEnforce.out);
+    assert.equal(agyEnforceJson.decision, "deny");
+    assert.ok(agyEnforceJson.reason?.includes("UNTESTED_EDITS"));
+  }
+
+  console.log("PASS: all harness-test assertions succeeded.");
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true });
+}

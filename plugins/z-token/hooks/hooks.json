@@ -26,6 +26,18 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/unified-hook.mjs", "stop"],
+            "timeoutMs": 5000
+          }
+        ]
+      }
     ]
   }
 }

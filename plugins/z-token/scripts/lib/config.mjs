@@ -35,6 +35,21 @@ export const DEFAULT_CONFIG = {
     enabled: true,
     threshold: 3,
   },
+  harness: {
+    enabled: true,
+    stopGate: {
+      mode: "warn",
+      maxBlocks: 2,
+      runGateDiff: false,
+    },
+    thrash: {
+      enabled: true,
+      maxEditFailCycles: 3,
+    },
+    trace: {
+      enabled: true,
+    },
+  },
   build: {
     toolchain: "auto",
     msbuildPath: "",
