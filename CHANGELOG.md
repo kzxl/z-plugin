@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.16.0 (2026-12-03)
+
+- **Execution Harness (`packages/z-runtime`, `z-token`, `z-brain`, `bin/z-plugin.mjs`)**:
+  - Added zero-daemon atomic session state & capped JSONL trace (`packages/z-runtime/src/harness-state.mjs`), `Stop` completion gate (`off | warn | enforce`, default `warn`, max-2 circuit breaker), and 3-cycle edit-fail thrash detector (`packages/z-runtime/src/harness-gate.mjs`).
+  - Consolidated `pre | post | stop` lifecycle handling inside `plugins/z-token/scripts/unified-hook.mjs`, wired `Stop` and `PostToolUse` across both Claude/ZCode (`plugins/z-token/hooks/hooks.json`) and Antigravity (`plugins/z-token/hooks.json`), added cross-session handover continuity in `plugins/z-brain/scripts/session-start.mjs`, and exposed `z-plugin harness [status|handover|reset]`.
+- **A/B Evaluation Harness (`bench/eval-harness.mjs`, `bench/harness-test.mjs`)**:
+  - Added 8 deterministic real-hook evaluation scenarios (`npm run eval:harness`, `z-plugin eval`) comparing `off` vs `warn` vs `enforce` (`16.7% -> 100.0%` defect catch rate, `0.0%` false blocks, `CB Safe: true`).
+- **`z-gate` Blast-Radius Scoping & Installer Sync (`plugins/z-gate`, `install.ps1`)**:
+  - Scoped `analyzeBlastRadius` in `plugins/z-gate/scripts/lib/code-reviewer.mjs` to modified production defining files (excluding `bench/`/`test/`/`fixtures/` cross-file symbol collisions) with TDD regression tests in `bench/gate-test.mjs`.
+  - Updated `install.ps1` to synchronize shared `packages/z-runtime` for Antigravity and ZCode installs.
+
 ## 1.15.0 (2026-12-03)
 
 - **Opt-In Advisory User-Simulation & Cross-App Design DNA (`z-probe`)**:
