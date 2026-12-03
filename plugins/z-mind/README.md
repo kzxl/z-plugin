@@ -4,6 +4,28 @@ Cognitive engineering framework & thinking discipline for autonomous AI coding a
 
 It equips agents with senior engineering rigor: 4-phase bug diagnosis, zero-regression refactoring with Net Engineering Value (NEV) gates, deep-module architecture, and zero-collision multi-agent teamwork.
 
+> Part of the [`z-plugin` modular suite](../../README.md) — included in `--preset quality`.
+
+## Quick Install
+
+```bash
+# Cursor / Claude Code (z-mind only, or --preset quality)
+npx @kzxl/z-plugin init cursor --only z-mind
+npx @kzxl/z-plugin init cursor --preset quality
+```
+
+From the `z-plugin` monorepo (Antigravity / ZCode):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Plugin z-mind
+# Or full quality preset: powershell -ExecutionPolicy Bypass -File install.ps1 -Preset quality
+```
+
+```bash
+# Linux / macOS
+./install.sh z-mind
+```
+
 ## Components
 
 | Component | What it does |

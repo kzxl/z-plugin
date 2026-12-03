@@ -8,6 +8,7 @@ PLUGINS_DIR="$REPO_ROOT/plugins"
 EXTENSIONS_DIR="$REPO_ROOT/extensions"
 
 PLUGIN_TARGET="all"
+PRESET=""
 MODE="install" # install | uninstall | dev
 TARGET_IDE="antigravity" # antigravity | zcode | all
 INCLUDE_EXTENSIONS=false
@@ -18,6 +19,14 @@ while [ "$#" -gt 0 ]; do
     --target)
       TARGET_IDE="${2:-antigravity}"
       shift 2
+      ;;
+    --preset)
+      PRESET="${2:-}"
+      shift 2
+      ;;
+    --preset=*)
+      PRESET="${1#--preset=}"
+      shift
       ;;
     --with-extensions)
       INCLUDE_EXTENSIONS=true
@@ -33,8 +42,51 @@ done
 if [ "${#POSITIONAL[@]}" -ge 1 ]; then PLUGIN_TARGET="${POSITIONAL[0]}"; fi
 if [ "${#POSITIONAL[@]}" -ge 2 ]; then MODE="${POSITIONAL[1]}"; fi
 
+SELECTED_PLUGINS=()
+if [ -n "$PRESET" ] || [ "$PLUGIN_TARGET" != "all" ]; then
+  SELECTED_RAW="$(node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const [pluginsDir, preset, pluginTarget] = process.argv.slice(1);
+    const available = fs.readdirSync(pluginsDir).filter((d) => fs.statSync(path.join(pluginsDir, d)).isDirectory());
+    const presetMap = {
+      core: ["z-token", "z-brain"],
+      quality: ["z-token", "z-brain", "z-mind", "z-gate", "z-probe"],
+      ui: ["z-token", "z-brain", "z-craft"],
+      desktop: ["z-vision"],
+      full: available,
+      all: available,
+    };
+    const out = new Set();
+    if (preset) {
+      const key = preset.trim().toLowerCase();
+      if (!presetMap[key]) {
+        console.error(`Unknown preset "${preset}". Valid presets: ${Object.keys(presetMap).join(", ")}`);
+        process.exit(1);
+      }
+      for (const p of presetMap[key]) if (available.includes(p)) out.add(p);
+    }
+    if (pluginTarget && pluginTarget.trim().toLowerCase() !== "all") {
+      for (const raw of pluginTarget.split(",")) {
+        const t = raw.trim().toLowerCase();
+        if (!t) continue;
+        const cand = available.includes(t) ? t : (t.startsWith("z-") ? t : `z-${t}`);
+        if (!available.includes(cand)) {
+          console.error(`Plugin "${raw}" not found. Available plugins: ${available.join(", ")}`);
+          process.exit(1);
+        }
+        out.add(cand);
+      }
+    }
+    for (const p of out) console.log(p);
+  ' "$PLUGINS_DIR" "$PRESET" "$PLUGIN_TARGET")"
+  while IFS= read -r sel_line; do
+    [ -n "$sel_line" ] && SELECTED_PLUGINS+=("$sel_line")
+  done <<< "$SELECTED_RAW"
+fi
+
 echo "=== AEOS z-plugin Monorepo Linker (Unix/macOS) ==="
-echo "Repo root: $REPO_ROOT | Mode: $MODE | Target: $TARGET_IDE | Extensions: $INCLUDE_EXTENSIONS"
+echo "Repo root: $REPO_ROOT | Mode: $MODE | Target: $TARGET_IDE | Preset: ${PRESET:-none} | Plugins: $PLUGIN_TARGET | Extensions: $INCLUDE_EXTENSIONS"
 
 IDE_NAMES=()
 IDE_CONFIGS=()
@@ -145,7 +197,18 @@ PROCESSED_PLUGINS=()
 for p_path in "$PLUGINS_DIR"/*; do
   if [ -d "$p_path" ]; then
     p_name="$(basename "$p_path")"
-    if [ "$PLUGIN_TARGET" != "all" ] && [ "$PLUGIN_TARGET" != "$p_name" ]; then
+    if [ "${#SELECTED_PLUGINS[@]}" -gt 0 ]; then
+      matched=false
+      for sel in "${SELECTED_PLUGINS[@]}"; do
+        if [ "$sel" = "$p_name" ]; then
+          matched=true
+          break
+        fi
+      done
+      if [ "$matched" != "true" ]; then
+        continue
+      fi
+    elif [ "$PLUGIN_TARGET" != "all" ] && [ "$PLUGIN_TARGET" != "$p_name" ]; then
       continue
     fi
     PROCESSED_PLUGINS+=("$p_name")

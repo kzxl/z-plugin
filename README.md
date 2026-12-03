@@ -10,29 +10,80 @@
 
 [Tiếng Việt](README.vi.md) · [English](README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
-> **Stop burning tokens, prevent breaking code regressions, and ban AI code slop.**  
-> `z-plugin` is a lightweight, zero-dependency engineering toolkit and MCP server suite that turns **Cursor**, **Claude Code**, **Google Antigravity**, **ZCode**, **Qoder**, and **Windsurf** into disciplined senior engineers.
+> **Stop burning tokens, stop breaking changes, and only install what you need.**  
+> `z-plugin` is a modular, zero-dependency MCP toolkit for **Cursor**, **Claude Code**, **Google Antigravity**, **ZCode**, **Qoder**, **Codex**, and **Windsurf**. Start with 1–2 plugins for your biggest pain point — you never have to install or understand all 7 at once.
 
 ---
 
-## ⚡ 30-Second Quick Start
+## 🎯 Pick What You Need (Start Here)
 
-No cloning or manual configuration required. Run directly in your project root:
+| Your Problem | Start With | 1-Line Setup (Cursor / Claude) | Guide |
+| :--- | :--- | :--- | :--- |
+| **Agent reads giant files / greps burn 40k+ tokens** | `z-token` | `npx @kzxl/z-plugin init cursor --only z-token` | [z-token](plugins/z-token/README.md) |
+| **Agent repeats past mistakes across sessions** | `z-token` + `z-brain` (`core`) | `npx @kzxl/z-plugin init cursor --preset core` | [z-brain](plugins/z-brain/README.md) |
+| **Refactors break callers / security / missed edge cases** | `quality` preset | `npx @kzxl/z-plugin init cursor --preset quality` | [z-gate](plugins/z-gate/README.md) |
+| **Agent generates AI slop UI (neon gradients, dead buttons)** | `ui` preset | `npx @kzxl/z-plugin init cursor --preset ui` | [z-craft](plugins/z-craft/README.md) |
+| **Agent needs to control Windows desktop apps (UIA/OCR)** | `desktop` preset (`z-vision`) | `npx @kzxl/z-plugin init cursor --preset desktop` | [z-vision](plugins/z-vision/README.md) |
+
+---
+
+## ⚡ 30-Second Quick Start (Choose a Preset)
+
+No cloning required. Run in your project root and pick only the preset that fits your workflow:
 
 ```bash
-# Set up Cursor (.cursorrules + .cursor/mcp.json)
-npx @kzxl/z-plugin init cursor
+# Recommended for most developers: token firewall + persistent memory
+npx @kzxl/z-plugin init cursor --preset core
+npx @kzxl/z-plugin init claude --preset core
 
-# Or set up Claude Code (CLAUDE.md + .claude_mcp.json)
-npx @kzxl/z-plugin init claude
+# Install a single plugin only
+npx @kzxl/z-plugin init cursor --only z-token
 
-# Or set up all supported AI agents at once (Cursor, Claude, Windsurf, Copilot, Cline)
+# Windows desktop automation only (UIA + WinRT OCR + SendInput)
+npx @kzxl/z-plugin init cursor --preset desktop
+
+# Full quality suite (token + brain + mind + gate + probe)
+npx @kzxl/z-plugin init all --preset quality
+
+# Or install all 7 plugins at once (default when --preset/--only is omitted)
 npx @kzxl/z-plugin init all
+```
 
-# Run the AEOS Cognitive Router & unified multi-plugin pre-flight brief
+### Install Presets
+
+| Preset | Included Plugins | Best For |
+| :--- | :--- | :--- |
+| `core` | `z-token`, `z-brain` | **Recommended start:** 95% token savings + cross-session memory |
+| `quality` | `z-token`, `z-brain`, `z-mind`, `z-gate`, `z-probe` | Backend/full-stack rigor, taint review, and falsification-first tests |
+| `ui` | `z-token`, `z-brain`, `z-craft` | Frontend & desktop UI craftsmanship (Anti-Slop + WCAG 2.1 AA) |
+| `desktop` | `z-vision` | Windows desktop GUI automation (standalone, zero cross-plugin deps) |
+| `full` | All 7 plugins | Complete Agent Engineering Operating System (default without flags) |
+
+For **Google Antigravity 2.0** and **ZCode**, synchronize selected plugins and native hooks directly:
+```powershell
+# Recommended minimal start
+powershell -ExecutionPolicy Bypass -File install.ps1 -Preset core
+
+# Or single plugin / full suite
+powershell -ExecutionPolicy Bypass -File install.ps1 -Plugin z-token
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+On **Linux / macOS**:
+```bash
+./install.sh --preset core
+# Or single plugin: ./install.sh z-token
+```
+
+For **Qoder Desktop**, download `z-plugin-qoder-<version>.zip` from the [latest release](https://github.com/kzxl/z-plugin/releases/latest) and import it through Qoder's Plugin installer (see [Qoder Desktop](#qoder-desktop)).
+
+### Useful CLI Workflows
+
+```bash
+# Unified pre-flight brief (rules + gotchas + blast radius)
 npx @kzxl/z-plugin route "Fix stock transfer deadlock" --file src/StockService.cs
 
-# Audit staged/unstaged changes (Security, NEV, Canonical Anti-Slop, Gotchas)
+# Audit staged/unstaged changes (Security, NEV, Anti-Slop, Gotchas)
 npx @kzxl/z-plugin review
 
 # Probe files or git diff for non-obvious structural risks & coverage gaps
@@ -42,23 +93,12 @@ npx @kzxl/z-plugin probe src/OrderService.cs
 npx @kzxl/z-plugin lint --diff
 npx @kzxl/z-plugin lint --tokens src/styles/globals.css
 
-# Run per-file pre-flight brief or workspace compliance doctor
+# Per-file pre-flight brief, workspace doctor, interactive demo, or dashboard
 npx @kzxl/z-plugin preflight src/OrderService.cs
 npx @kzxl/z-plugin doctor
-
-# Run the interactive visual capability demo
 npx @kzxl/z-plugin demo
-
-# Open the zero-daemon visual token telemetry & cost dashboard
 npx @kzxl/z-plugin dashboard --open
 ```
-
-For **Google Antigravity 2.0** and **ZCode**, synchronize all core plugins, native subagents, and MCP registrations:
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1
-```
-
-For **Qoder Desktop**, download `z-plugin-qoder-<version>.zip` from the [latest release](https://github.com/kzxl/z-plugin/releases/latest) and import it through Qoder's Plugin installer (see [Qoder Desktop](#qoder-desktop)).
 
 ---
 
@@ -76,7 +116,13 @@ For **Qoder Desktop**, download `z-plugin-qoder-<version>.zip` from the [latest 
 
 ---
 
-## 🧩 The 7 Core Superpowers
+## 🧩 3-Tier Modular Suite
+
+Every plugin runs independently over MCP and degrades gracefully when sibling plugins are omitted.
+
+- **Tier 1 — Core (Recommended Start):** [`z-token`](plugins/z-token/README.md) (Context Diet & Call-Graph) · [`z-brain`](plugins/z-brain/README.md) (Episodic Memory & Pre-Flight Briefs)
+- **Tier 2 — Engineering Quality & Testing:** [`z-mind`](plugins/z-mind/README.md) (58+ Rules & Orchestration) · [`z-gate`](plugins/z-gate/README.md) (Taint & Pre-Commit Review) · [`z-probe`](plugins/z-probe/README.md) (Adversarial Risk & Test Matrix)
+- **Tier 3 — Specialized Domains (Opt-In):** [`z-craft`](plugins/z-craft/README.md) (Anti-Slop UI Linter & 4-State Scaffolder) · [`z-vision`](plugins/z-vision/README.md) (Windows Desktop Vision & Arm) · [`dlc-erp`](extensions/dlc-erp) (ERP Domain Pack)
 
 ```
                     ┌──────────────────────────────────────────────┐

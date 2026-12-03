@@ -22,7 +22,12 @@ import path from 'node:path';
 import fs from 'node:fs';
 import cp from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { exportAgentConfig, SUPPORTED_AGENTS } from '../tools/agent-bridge.mjs';
+import {
+  exportAgentConfig,
+  SUPPORTED_AGENTS,
+  PLUGIN_PRESETS,
+  resolvePluginSelection
+} from '../tools/agent-bridge.mjs';
 import {
   tracePath,
   traceDataFlow,
@@ -62,8 +67,9 @@ Universal Infrastructure for AI Coding Agents (Cursor, Claude Code, Antigravity,
   z-plugin <command> [options]
 
 \x1b[1mCommands:\x1b[0m
-  \x1b[32minit [agent]\x1b[0m           Configure AI Coding Agent in current directory
+  \x1b[32minit [agent] [opts]\x1b[0m    Configure AI Coding Agent in current directory
                           Agents: \x1b[33mcursor, claude, windsurf, cline, copilot, codex, qoder, antigravity, all\x1b[0m
+                          Options: \x1b[33m--preset core|quality|ui|desktop|full --only <csv>\x1b[0m
   \x1b[32mroute "<prompt>"\x1b[0m       Run AEOS Cognitive Router & unified multi-plugin pre-flight brief
                           Options: \x1b[33m--file <path> --symbol <name> --json\x1b[0m
   \x1b[32mreview [--unstaged]\x1b[0m    Run z-gate multi-dimensional diff review (Security, NEV, Anti-Slop, Gotchas)
@@ -82,14 +88,39 @@ Universal Infrastructure for AI Coding Agents (Cursor, Claude Code, Antigravity,
 `);
 }
 
-async function runInit(targetAgent = 'all') {
+async function runInit(cliArgs = []) {
   const cwd = process.cwd();
-  console.log(`\x1b[36m[AEOS INIT]\x1b[0m Configuring AI coding agent environment in: ${cwd}`);
+  let targetAgent = 'all';
+  let preset = null;
+  let only = null;
+  let mode = 'compact';
+  let agentSet = false;
+
+  for (let i = 0; i < cliArgs.length; i++) {
+    const a = cliArgs[i];
+    if (a === '--preset' && cliArgs[i + 1]) preset = cliArgs[++i];
+    else if (a.startsWith('--preset=')) preset = a.slice('--preset='.length);
+    else if (a === '--only' && cliArgs[i + 1]) only = cliArgs[++i];
+    else if (a.startsWith('--only=')) only = a.slice('--only='.length);
+    else if (a === '--mode' && cliArgs[i + 1]) mode = cliArgs[++i];
+    else if (a.startsWith('--mode=')) mode = a.slice('--mode='.length);
+    else if (!a.startsWith('--') && !agentSet) {
+      targetAgent = a;
+      agentSet = true;
+    }
+  }
+
+  const hasFilter = Boolean(preset || only);
+  const selectedPlugins = resolvePluginSelection(hasFilter ? { preset, only } : {});
+  const presetLabel = preset || (only ? 'custom' : 'full');
+
+  console.log(`\x1b[36m[AEOS INIT]\x1b[0m Agent: ${targetAgent} | Preset: ${presetLabel} | Plugins (${selectedPlugins.length}): ${selectedPlugins.join(', ')}`);
+  console.log(`  Target dir: ${cwd}`);
   const agents = targetAgent === 'all' ? SUPPORTED_AGENTS : [targetAgent];
 
   for (const agent of agents) {
     try {
-      const res = exportAgentConfig(agent, cwd, 'compact');
+      const res = exportAgentConfig(agent, cwd, mode, hasFilter ? { preset, only } : {});
       console.log(`  \x1b[32m✓\x1b[0m Configured \x1b[1m${res.agent}\x1b[0m:`);
       for (const f of res.files) {
         console.log(`    - ${path.relative(cwd, f)}`);
@@ -98,7 +129,11 @@ async function runInit(targetAgent = 'all') {
       console.error(`  \x1b[31m✗\x1b[0m Failed configuring ${agent}: ${err.message}`);
     }
   }
-  console.log(`\x1b[32m[SUCCESS]\x1b[0m AI Coding Agent is now paired with AEOS MCP tools and rules!\n`);
+  console.log(`\x1b[32m[SUCCESS]\x1b[0m AI Coding Agent is now paired with ${selectedPlugins.length} plugin(s)!`);
+  if (!hasFilter) {
+    console.log(`\x1b[90mTip: Start lighter with --preset core (${PLUGIN_PRESETS.core.join(' + ')}) or --only z-token.\x1b[0m`);
+  }
+  console.log('');
 }
 
 async function runRoute(cliArgs = []) {
@@ -532,7 +567,7 @@ async function runWiki(cliArgs = []) {
 async function main() {
   switch (command) {
     case 'init':
-      await runInit(args[1] || 'all');
+      await runInit(args.slice(1));
       break;
     case 'route':
       await runRoute(args.slice(1));

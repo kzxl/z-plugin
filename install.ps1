@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$Plugin = "all",
+    [string]$Preset = "",
     [ValidateSet("antigravity", "zcode", "all")]
     [string]$Target = "antigravity",
     [switch]$IncludeExtensions,
@@ -105,12 +106,54 @@ function Convert-AntigravityMcpConfig([string]$TargetPluginDir, [string]$PluginN
 
 $availablePlugins = Get-ChildItem -Path $pluginsDir -Directory | Select-Object -ExpandProperty Name
 
-if ($Plugin -ne "all" -and $availablePlugins -notcontains $Plugin) {
-    Write-Error "Plugin '$Plugin' not found. Available plugins: $($availablePlugins -join ', ')"
-    exit 1
+$presetMap = @{
+    core    = @("z-token", "z-brain")
+    quality = @("z-token", "z-brain", "z-mind", "z-gate", "z-probe")
+    ui      = @("z-token", "z-brain", "z-craft")
+    desktop = @("z-vision")
+    full    = $availablePlugins
+    all     = $availablePlugins
 }
 
-$pluginsToProcess = if ($Plugin -eq "all") { $availablePlugins } else { @($Plugin) }
+$selectedSet = [System.Collections.Generic.List[string]]::new()
+
+if (-not [string]::IsNullOrWhiteSpace($Preset)) {
+    $presetKey = $Preset.Trim().ToLowerInvariant()
+    if (-not $presetMap.ContainsKey($presetKey)) {
+        Write-Error "Preset '$Preset' not found. Available presets: $($presetMap.Keys -join ', ')"
+        exit 1
+    }
+    foreach ($p in $presetMap[$presetKey]) {
+        if (($availablePlugins -contains $p) -and -not ($selectedSet -contains $p)) {
+            $selectedSet.Add($p)
+        }
+    }
+}
+
+if (-not [string]::IsNullOrWhiteSpace($Plugin) -and $Plugin.Trim().ToLowerInvariant() -ne "all") {
+    foreach ($rawItem in ($Plugin -split ",")) {
+        $item = $rawItem.Trim().ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($item)) { continue }
+        if ($availablePlugins -notcontains $item) {
+            $prefixed = if ($item.StartsWith("z-")) { $item } else { "z-$item" }
+            if ($availablePlugins -contains $prefixed) {
+                $item = $prefixed
+            } else {
+                Write-Error "Plugin '$rawItem' not found. Available plugins: $($availablePlugins -join ', ')"
+                exit 1
+            }
+        }
+        if (-not ($selectedSet -contains $item)) {
+            $selectedSet.Add($item)
+        }
+    }
+}
+
+$pluginsToProcess = if ($selectedSet.Count -gt 0) {
+    $selectedSet.ToArray()
+} else {
+    $availablePlugins
+}
 $includeAntigravity = ($Target -eq "antigravity" -or $Target -eq "all")
 $includeZCode = ($Target -eq "zcode" -or $Target -eq "all")
 

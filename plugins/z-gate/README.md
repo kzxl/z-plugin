@@ -4,6 +4,28 @@ Net Engineering Value (NEV) gate, codebase asset discovery (`R_REUSE`), wrapper 
 
 `z-gate` ensures code remains concise, enforces maximum reuse of existing codebase helpers before authoring new utilities, and halts architectural regressions before they are staged or committed.
 
+> Part of the [`z-plugin` modular suite](../../README.md) — included in `--preset quality`.
+
+## Quick Install
+
+```bash
+# Cursor / Claude Code (z-gate only, or --preset quality)
+npx @kzxl/z-plugin init cursor --only z-gate
+npx @kzxl/z-plugin init cursor --preset quality
+```
+
+From the `z-plugin` monorepo (Antigravity / ZCode):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Plugin z-gate
+# Or full quality preset: powershell -ExecutionPolicy Bypass -File install.ps1 -Preset quality
+```
+
+```bash
+# Linux / macOS
+./install.sh z-gate
+```
+
 ---
 
 ## 📦 Components

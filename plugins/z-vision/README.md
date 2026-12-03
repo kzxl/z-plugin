@@ -2,6 +2,23 @@
 
 Sovereign Windows desktop perception and guarded precision agent arm for `z-plugin`. Zero npm dependencies and zero .NET SDK required — the native Windows host (`ZVisionHost.exe`) compiles on-the-fly from C# 5 sources via stock `.NET Framework 4.x` `csc.exe` and caches per SHA-256 content hash under `~/.z-plugin/z-vision/bin/`.
 
+> Part of the [`z-plugin` modular suite](../../README.md) — **Windows-only**, 100% standalone (zero cross-plugin dependencies) via `--preset desktop`.
+
+## Quick Install (Windows Only)
+
+```bash
+# Cursor / Claude Code (z-vision only)
+npx @kzxl/z-plugin init cursor --preset desktop
+npx @kzxl/z-plugin init claude --only z-vision
+```
+
+From the `z-plugin` monorepo (Antigravity / ZCode on Windows):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Preset desktop
+# Or: powershell -ExecutionPolicy Bypass -File install.ps1 -Plugin z-vision
+```
+
 ## Visual Demos
 
 - **Token-Diet Observation (`dhash` + DWM bounds)**: ![Token-Diet Vision](https://raw.githubusercontent.com/kzxl/z-vision/main/assets/demo-vision-dhash.gif)

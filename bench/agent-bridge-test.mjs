@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
+import cp from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { generateMcpServerConfigs, generateUniversalRules, exportAgentConfig } from '../tools/agent-bridge.mjs';
+import {
+  ALL_PLUGINS,
+  PLUGIN_PRESETS,
+  resolvePluginSelection,
+  generateMcpServerConfigs,
+  generateUniversalRules,
+  exportAgentConfig
+} from '../tools/agent-bridge.mjs';
 import { IntentClassifier, INTENT_CATEGORIES } from '../packages/z-runtime/src/cognitive-router.mjs';
 import { calculateSemanticSimilarity, searchKnowledge } from '../plugins/z-brain/scripts/lib/search.mjs';
 
@@ -129,6 +137,93 @@ async function runTests() {
 
   const reviewRes = IntentClassifier.classify('soát lại code xem có bị thủng bảo mật không');
   testAssert(reviewRes.category === INTENT_CATEGORIES.REVIEW, `Classified colloquial Vietnamese review (got: ${reviewRes.category})`);
+
+  // 7. Plugin Preset & Selective Export Verification
+  testAssert(
+    JSON.stringify(resolvePluginSelection({ preset: 'core' })) === JSON.stringify(['z-token', 'z-brain']),
+    'preset=core resolves to z-token, z-brain'
+  );
+  testAssert(
+    JSON.stringify(resolvePluginSelection({ preset: 'quality' })) === JSON.stringify(['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-probe']),
+    'preset=quality resolves to 5 engineering plugins'
+  );
+  testAssert(
+    JSON.stringify(resolvePluginSelection({ preset: 'ui' })) === JSON.stringify(['z-token', 'z-brain', 'z-craft']),
+    'preset=ui resolves to z-token, z-brain, z-craft'
+  );
+  testAssert(
+    JSON.stringify(resolvePluginSelection({ preset: 'desktop' })) === JSON.stringify(['z-vision']),
+    'preset=desktop resolves to z-vision only'
+  );
+  testAssert(
+    JSON.stringify(resolvePluginSelection({ preset: 'all' })) === JSON.stringify(ALL_PLUGINS),
+    'preset=all resolves to all 7 plugins'
+  );
+  testAssert(
+    JSON.stringify(resolvePluginSelection({ only: 'token,vision' })) === JSON.stringify(['z-token', 'z-vision']),
+    'only=token,vision resolves shorthand names in canonical order'
+  );
+  testAssert(
+    JSON.stringify(resolvePluginSelection({ preset: 'desktop', only: 'z-token' })) === JSON.stringify(['z-token', 'z-vision']),
+    'preset + only computes canonical union'
+  );
+  assert.throws(() => resolvePluginSelection({ preset: 'unknown-preset' }), /Unknown preset/);
+  assert.throws(() => resolvePluginSelection({ only: 'nonexistent-plugin' }), /Unknown plugin/);
+
+  const subsetMcp = generateMcpServerConfigs(undefined, ['z-token', 'z-brain']);
+  testAssert(
+    JSON.stringify(Object.keys(subsetMcp)) === JSON.stringify(['z-token', 'z-brain']),
+    'generateMcpServerConfigs filters strictly to selected plugins'
+  );
+
+  // 7a. Cursor preset=core: only z-token & z-brain, wiki exists, rules omit z-mind/z-gate instructions
+  const subDir1 = path.join(tempDir, 'preset-core');
+  fs.mkdirSync(subDir1, { recursive: true });
+  const coreExport = exportAgentConfig('cursor', subDir1, 'compact', { preset: 'core' });
+  const coreMcp = JSON.parse(fs.readFileSync(path.join(subDir1, '.cursor', 'mcp.json'), 'utf8'));
+  testAssert(
+    JSON.stringify(Object.keys(coreMcp.mcpServers)) === JSON.stringify(['z-token', 'z-brain']),
+    'cursor preset=core writes only z-token and z-brain MCP servers'
+  );
+  testAssert(fs.existsSync(path.join(subDir1, '.cursor', 'commands', 'wiki.md')), 'cursor preset=core writes wiki.md');
+  const coreRules = fs.readFileSync(path.join(subDir1, '.cursorrules'), 'utf8');
+  testAssert(!coreRules.includes('zmind_rules') && !coreRules.includes('zgate_review'), 'cursor preset=core rules omit inactive z-mind/z-gate instructions');
+  testAssert(coreRules.length < 2000, `cursor preset=core rules stay <2000 chars (got: ${coreRules.length})`);
+  testAssert(coreExport.plugins.length === 2, 'cursor preset=core returns selected plugins list');
+
+  // 7b. Cursor preset=desktop: only z-vision, no wiki.md
+  const subDir2 = path.join(tempDir, 'preset-desktop');
+  fs.mkdirSync(subDir2, { recursive: true });
+  exportAgentConfig('cursor', subDir2, 'compact', { preset: 'desktop' });
+  const desktopMcp = JSON.parse(fs.readFileSync(path.join(subDir2, '.cursor', 'mcp.json'), 'utf8'));
+  testAssert(
+    JSON.stringify(Object.keys(desktopMcp.mcpServers)) === JSON.stringify(['z-vision']),
+    'cursor preset=desktop writes only z-vision MCP server'
+  );
+  testAssert(!fs.existsSync(path.join(subDir2, '.cursor', 'commands', 'wiki.md')), 'cursor preset=desktop skips wiki.md');
+
+  // 7c. Antigravity only=[z-token]: no z-brain hooks.json and no wiki.md
+  const subDir3 = path.join(tempDir, 'only-token-agy');
+  fs.mkdirSync(subDir3, { recursive: true });
+  exportAgentConfig('antigravity', subDir3, 'compact', { only: ['z-token'] });
+  const tokenAgyMcp = JSON.parse(fs.readFileSync(path.join(subDir3, '.agents', 'mcp_config.json'), 'utf8'));
+  testAssert(
+    JSON.stringify(Object.keys(tokenAgyMcp.mcpServers)) === JSON.stringify(['z-token']),
+    'antigravity only=[z-token] registers only z-token MCP server'
+  );
+  testAssert(!fs.existsSync(path.join(subDir3, '.agents', 'hooks.json')), 'antigravity only=[z-token] skips z-brain hooks.json');
+  testAssert(!fs.existsSync(path.join(subDir3, '.agents', 'workflows', 'wiki.md')), 'antigravity only=[z-token] skips wiki.md');
+
+  // 7d. End-to-end CLI check: node bin/z-plugin.mjs init cursor --preset core
+  const cliDir = path.join(tempDir, 'cli-init-core');
+  fs.mkdirSync(cliDir, { recursive: true });
+  const cliPath = path.resolve(__dirname, '..', 'bin', 'z-plugin.mjs');
+  cp.execFileSync(process.execPath, [cliPath, 'init', 'cursor', '--preset', 'core'], { cwd: cliDir, stdio: 'pipe' });
+  const cliMcp = JSON.parse(fs.readFileSync(path.join(cliDir, '.cursor', 'mcp.json'), 'utf8'));
+  testAssert(
+    JSON.stringify(Object.keys(cliMcp.mcpServers)) === JSON.stringify(PLUGIN_PRESETS.core),
+    'CLI `z-plugin init cursor --preset core` configures only core MCP servers'
+  );
 
   console.log(`\n✅ Universal Agent Bridge & Bottlenecks Test Suite PASSED (${passed} assertions verified).\n`);
 }

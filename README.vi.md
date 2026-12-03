@@ -9,25 +9,76 @@
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [Lộ trình phát triển](ROADMAP.md) · [Lịch sử cập nhật](CHANGELOG.md)
 
-> **Chấm dứt lãng phí token, ngăn chặn lỗi ngầm hồi quy và loại bỏ hoàn toàn code rác (AI slop).**  
-> `z-plugin` là bộ công cụ kỹ thuật và máy chủ MCP gọn nhẹ, thuần Node.js không dependency nặng, giúp biến **Cursor**, **Claude Code**, **Google Antigravity**, **ZCode**, **Qoder**, và **Windsurf** thành các kỹ sư senior thực thụ.
+> **Chấm dứt lãng phí token, ngăn lỗi hồi quy và chỉ cài đúng thứ bạn cần.**  
+> `z-plugin` là bộ công cụ MCP dạng module gọn nhẹ, thuần Node.js cho **Cursor**, **Claude Code**, **Google Antigravity**, **ZCode**, **Qoder**, **Codex**, và **Windsurf**. Bạn có thể bắt đầu chỉ với 1–2 plugin giải quyết đúng nỗi đau hiện tại — không cần cài hay hiểu cả 7 plugin ngay từ đầu.
 
 ---
 
-## ⚡ Khởi động nhanh trong 30 giây
+## 🎯 Chọn đúng thứ bạn cần (Bắt đầu từ đây)
 
-Không cần clone repo hay cấu hình thủ công. Chạy trực tiếp ngay trong thư mục dự án của bạn:
+| Vấn đề bạn đang gặp | Nên dùng | Lệnh cài 1 dòng (Cursor / Claude) | Tài liệu |
+| :--- | :--- | :--- | :--- |
+| **Agent đọc cả file lớn / grep làm tốn 40k+ token** | `z-token` | `npx @kzxl/z-plugin init cursor --only z-token` | [z-token](plugins/z-token/README.md) |
+| **Agent hay quên, lặp lại lỗi cũ qua từng phiên chat** | `z-token` + `z-brain` (`core`) | `npx @kzxl/z-plugin init cursor --preset core` | [z-brain](plugins/z-brain/README.md) |
+| **Refactor hay làm gãy chỗ khác / sót bug & bảo mật** | Gói `quality` | `npx @kzxl/z-plugin init cursor --preset quality` | [z-gate](plugins/z-gate/README.md) |
+| **Agent sinh UI rác (gradient tím neon, nút bấm chết)** | Gói `ui` | `npx @kzxl/z-plugin init cursor --preset ui` | [z-craft](plugins/z-craft/README.md) |
+| **Cần AI điều khiển phần mềm Windows (UIA/OCR/chuột)** | Gói `desktop` (`z-vision`) | `npx @kzxl/z-plugin init cursor --preset desktop` | [z-vision](plugins/z-vision/README.md) |
+
+---
+
+## ⚡ Khởi động nhanh trong 30 giây (Chọn theo Preset)
+
+Không cần clone repo. Chạy trực tiếp ngay trong thư mục dự án và chọn preset phù hợp:
 
 ```bash
-# Cấu hình tự động cho Cursor (.cursorrules + .cursor/mcp.json)
-npx @kzxl/z-plugin init cursor
+# Khuyên dùng cho đa số dev: tiết kiệm token + bộ nhớ dài hạn
+npx @kzxl/z-plugin init cursor --preset core
+npx @kzxl/z-plugin init claude --preset core
 
-# Hoặc cấu hình cho Claude Code (CLAUDE.md + .claude_mcp.json)
-npx @kzxl/z-plugin init claude
+# Chỉ cài đúng 1 plugin lẻ
+npx @kzxl/z-plugin init cursor --only z-token
 
-# Hoặc cấu hình cho TẤT CẢ các agent (Cursor, Claude, Windsurf, Copilot, Cline)
+# Chỉ cài tự động hóa Desktop Windows (UIA + WinRT OCR + SendInput)
+npx @kzxl/z-plugin init cursor --preset desktop
+
+# Gói kiểm soát chất lượng đầy đủ (token + brain + mind + gate + probe)
+npx @kzxl/z-plugin init all --preset quality
+
+# Hoặc cài toàn bộ 7 plugin (mặc định nếu không truyền --preset / --only)
 npx @kzxl/z-plugin init all
+```
 
+### Bảng các Preset cài đặt
+
+| Preset | Các plugin đi kèm | Phù hợp nhất cho |
+| :--- | :--- | :--- |
+| `core` | `z-token`, `z-brain` | **Nên bắt đầu từ đây:** Giảm tới 95% token + nhớ bài học xuyên phiên |
+| `quality` | `z-token`, `z-brain`, `z-mind`, `z-gate`, `z-probe` | Kỷ luật backend/full-stack, review taint bảo mật và test bác bỏ lỗi |
+| `ui` | `z-token`, `z-brain`, `z-craft` | Frontend & Desktop UI (chống AI slop + kiểm tra tương phản WCAG 2.1 AA) |
+| `desktop` | `z-vision` | Tự động hóa GUI Windows độc lập (0 phụ thuộc plugin khác) |
+| `full` | Tất cả 7 plugin | Đầy đủ bộ công cụ (mặc định khi bỏ trống cờ) |
+
+Đối với **Google Antigravity 2.0** và **ZCode**, đồng bộ đúng nhóm plugin cần dùng bằng PowerShell:
+```powershell
+# Khuyên dùng để bắt đầu gọn nhẹ
+powershell -ExecutionPolicy Bypass -File install.ps1 -Preset core
+
+# Hoặc cài lẻ 1 plugin / cài đầy đủ
+powershell -ExecutionPolicy Bypass -File install.ps1 -Plugin z-token
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+Trên **Linux / macOS**:
+```bash
+./install.sh --preset core
+# Hoặc cài lẻ: ./install.sh z-token
+```
+
+Đối với **Qoder Desktop**, tải `z-plugin-qoder-<phiên bản>.zip` từ [bản phát hành mới nhất](https://github.com/kzxl/z-plugin/releases/latest) rồi nhập bằng trình cài Plugin của Qoder (xem [Qoder Desktop](#qoder-desktop)).
+
+### Các lệnh CLI hay dùng
+
+```bash
 # Chạy bộ định tuyến nhận thức & tóm tắt tiền kiểm đa plugin trong 1 lệnh
 npx @kzxl/z-plugin route "Sửa lỗi deadlock đồng bộ tồn kho" --file src/StockService.cs
 
@@ -41,23 +92,12 @@ npx @kzxl/z-plugin probe src/OrderService.cs
 npx @kzxl/z-plugin lint --diff
 npx @kzxl/z-plugin lint --tokens src/styles/globals.css
 
-# Tóm tắt tác động trước khi sửa file hoặc khám sức khỏe kiến trúc workspace
+# Tóm tắt tác động trước khi sửa file, khám sức khỏe workspace, demo hoặc dashboard
 npx @kzxl/z-plugin preflight src/OrderService.cs
 npx @kzxl/z-plugin doctor
-
-# Xem giao diện demo trực quan các tính năng
 npx @kzxl/z-plugin demo
-
-# Mở dashboard trực quan về token và chi phí (không cần chạy dịch vụ nền)
 npx @kzxl/z-plugin dashboard --open
 ```
-
-Đối với **Google Antigravity 2.0** và **ZCode**, đồng bộ toàn bộ plugin, subagent và đăng ký MCP bằng PowerShell:
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1
-```
-
-Đối với **Qoder Desktop**, tải `z-plugin-qoder-<phiên bản>.zip` từ [bản phát hành mới nhất](https://github.com/kzxl/z-plugin/releases/latest) rồi nhập bằng trình cài Plugin của Qoder (xem [Qoder Desktop](#qoder-desktop)).
 
 ---
 
@@ -75,7 +115,13 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 ---
 
-## 🧩 7 Siêu năng lực cốt lõi
+## 🧩 Bộ module chia 3 tầng (Dùng tới đâu cài tới đó)
+
+Mỗi plugin đều chạy độc lập qua MCP và tự giảm cấp an toàn khi không cài các plugin còn lại.
+
+- **Tầng 1 — Cốt lõi (Khuyên bắt đầu):** [`z-token`](plugins/z-token/README.md) (Tiết kiệm token & Call-Graph) · [`z-brain`](plugins/z-brain/README.md) (Bộ nhớ dài hạn & Pre-flight brief)
+- **Tầng 2 — Chất lượng & Kiểm thử:** [`z-mind`](plugins/z-mind/README.md) (58+ nguyên tắc & điều phối) · [`z-gate`](plugins/z-gate/README.md) (Taint & Audit trước commit) · [`z-probe`](plugins/z-probe/README.md) (Khám phá rủi ro & Test matrix)
+- **Tầng 3 — Chuyên biệt (Cài thêm khi cần):** [`z-craft`](plugins/z-craft/README.md) (Chống AI slop & UI 4 trạng thái) · [`z-vision`](plugins/z-vision/README.md) (Thị giác & điều khiển Desktop Windows) · [`dlc-erp`](extensions/dlc-erp) (Gói nghiệp vụ ERP)
 
 ```
                     ┌──────────────────────────────────────────────┐

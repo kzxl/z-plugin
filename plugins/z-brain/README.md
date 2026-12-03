@@ -4,6 +4,28 @@ Zero-overhead, 100% offline episodic knowledge engine and IDE plugin for autonom
 
 It replaces remote PostgreSQL databases and background memory daemons with a pure local embedded SQLite WAL engine with FTS5 BM25 indexing.
 
+> Part of the [`z-plugin` modular suite](../../README.md) — recommended alongside `z-token` via `--preset core`.
+
+## Quick Install
+
+```bash
+# Cursor / Claude Code (z-brain only, or --preset core for z-token + z-brain)
+npx @kzxl/z-plugin init cursor --only z-brain
+npx @kzxl/z-plugin init cursor --preset core
+```
+
+From the `z-plugin` monorepo (Antigravity / ZCode):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Preset core
+# Or z-brain only: powershell -ExecutionPolicy Bypass -File install.ps1 -Plugin z-brain
+```
+
+```bash
+# Linux / macOS
+./install.sh --preset core
+```
+
 ## Components
 
 | Component | What it does |

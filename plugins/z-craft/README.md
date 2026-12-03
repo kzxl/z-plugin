@@ -4,6 +4,28 @@ Autonomous Software Craftsmanship & Canonical Design System Engine for autonomou
 
 `z-craft` is the single self-contained design system and UI quality standard in `z-plugin`. It bundles canonical tokens, component specs, and multi-platform mappings (`references/tokens.md`, `references/components.md`, `references/platform-mapping.md`), enforces the **Anti-AI-Slop Standard** (`AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-D1..AS-D4`, `AS-S1`), exports CSS & W3C DTCG tokens with WCAG 2.1 AA derivation, synthesizes 4-state UX micro-contracts with `MASTER.md` + `pages/<page>.md` persistence, scaffolds compliant components, and provides interactive previews and non-destructive checkpoints.
 
+> Part of the [`z-plugin` modular suite](../../README.md) — included in `--preset ui`.
+
+## Quick Install
+
+```bash
+# Cursor / Claude Code (z-craft only, or --preset ui)
+npx @kzxl/z-plugin init cursor --only z-craft
+npx @kzxl/z-plugin init cursor --preset ui
+```
+
+From the `z-plugin` monorepo (Antigravity / ZCode):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Plugin z-craft
+# Or UI preset: powershell -ExecutionPolicy Bypass -File install.ps1 -Preset ui
+```
+
+```bash
+# Linux / macOS
+./install.sh z-craft
+```
+
 ---
 
 ## Components

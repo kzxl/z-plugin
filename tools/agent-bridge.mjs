@@ -17,6 +17,77 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 export const SUPPORTED_AGENTS = ['cursor', 'claude', 'windsurf', 'cline', 'copilot', 'codex', 'qoder', 'antigravity'];
 
+export const ALL_PLUGINS = ['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-craft', 'z-vision', 'z-probe'];
+
+export const PLUGIN_PRESETS = Object.freeze({
+  core: ['z-token', 'z-brain'],
+  quality: ['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-probe'],
+  ui: ['z-token', 'z-brain', 'z-craft'],
+  desktop: ['z-vision'],
+  full: [...ALL_PLUGINS]
+});
+
+const PLUGIN_COMPACT_RULES = Object.freeze({
+  'z-token': '**Context Diet (`z-token`):** Prefer `outline`, `read_symbol`, and `search` over full file reads or unbounded grep.',
+  'z-brain': '**Episodic Memory (`z-brain`):** Run `zbrain_fetch` or `zbrain_impact(brief: true)` before edits and `zbrain_harvest` after verified fixes.',
+  'z-mind': '**Engineering Discipline (`z-mind`):** Enforce SOLID, TDD reproduction-first, and query `zmind_rules` / `zmind_audit` on demand.',
+  'z-gate': '**Quality & Reuse Gate (`z-gate`):** Check `zgate_find_helpers` before writing utilities and run `zgate_review` before committing.',
+  'z-craft': '**UI Craftsmanship (`z-craft`):** Enforce design tokens, 4-state UX matrix, and verify UI diffs via `zcraft_lint_ui`.',
+  'z-vision': '**Desktop Vision (`z-vision`):** Use `zvision_windows`, `zvision_observe`, and `zvision_act` (`mode: "auto"`) with `confirm_sensitive` safety guards.',
+  'z-probe': '**Risk & Test Matrix (`z-probe`):** Surface structural risks via `zprobe_surface` and compile falsification-first specs via `zprobe_testplan`.'
+});
+
+function normalizePluginName(raw) {
+  const norm = String(raw || '').trim().toLowerCase();
+  if (!norm) return null;
+  if (ALL_PLUGINS.includes(norm)) return norm;
+  const prefixed = norm.startsWith('z-') ? norm : `z-${norm}`;
+  if (ALL_PLUGINS.includes(prefixed)) return prefixed;
+  throw new Error(`Unknown plugin '${raw}'. Valid plugins: ${ALL_PLUGINS.join(', ')}`);
+}
+
+/**
+ * Resolve a deterministic ordered list of plugins from preset and/or explicit selection.
+ * Defaults to all plugins when no filter options are supplied.
+ */
+export function resolvePluginSelection(options = {}) {
+  const { preset, only, plugins } = options || {};
+  const hasPreset = typeof preset === 'string' && preset.trim().length > 0;
+  const rawList = only !== undefined ? only : plugins;
+  const hasExplicit = Array.isArray(rawList)
+    ? rawList.length > 0
+    : typeof rawList === 'string' && rawList.trim().length > 0;
+
+  if (!hasPreset && !hasExplicit) {
+    return [...ALL_PLUGINS];
+  }
+
+  const chosen = new Set();
+
+  if (hasPreset) {
+    const key = preset.trim().toLowerCase() === 'all' ? 'full' : preset.trim().toLowerCase();
+    const presetList = PLUGIN_PRESETS[key];
+    if (!presetList) {
+      throw new Error(`Unknown preset '${preset}'. Valid presets: ${Object.keys(PLUGIN_PRESETS).join(', ')}`);
+    }
+    for (const p of presetList) chosen.add(p);
+  }
+
+  if (hasExplicit) {
+    const items = Array.isArray(rawList) ? rawList : rawList.split(',');
+    for (const item of items) {
+      const normalized = normalizePluginName(item);
+      if (normalized) chosen.add(normalized);
+    }
+  }
+
+  if (chosen.size === 0) {
+    throw new Error(`No plugins selected. Valid presets: ${Object.keys(PLUGIN_PRESETS).join(', ')}`);
+  }
+
+  return ALL_PLUGINS.filter((p) => chosen.has(p));
+}
+
 const EDIT_TOOL_MATCHER = 'Edit|Write|MultiEdit|edit_file|write_file|write_to_file|create_file|search_replace|apply_patch|replace_file_content|multi_replace_file_content|multi_edit';
 
 function resolvePluginScript(pluginName, rootDir = ROOT_DIR) {
@@ -172,41 +243,20 @@ function mcpTomlBlocks(servers) {
     .join("\n");
 }
 
-export function generateMcpServerConfigs(rootDir = ROOT_DIR) {
+export function generateMcpServerConfigs(rootDir = ROOT_DIR, selectedPlugins = null) {
   const nodeBin = process.execPath;
-  return {
-    "z-token": {
-      "command": nodeBin,
-      "args": [resolvePluginScript("z-token", rootDir)]
-    },
-    "z-brain": {
-      "command": nodeBin,
-      "args": [resolvePluginScript("z-brain", rootDir)]
-    },
-    "z-mind": {
-      "command": nodeBin,
-      "args": [resolvePluginScript("z-mind", rootDir)]
-    },
-    "z-gate": {
-      "command": nodeBin,
-      "args": [resolvePluginScript("z-gate", rootDir)]
-    },
-    "z-craft": {
-      "command": nodeBin,
-      "args": [resolvePluginScript("z-craft", rootDir)]
-    },
-    "z-vision": {
-      "command": nodeBin,
-      "args": [resolvePluginScript("z-vision", rootDir)]
-    },
-    "z-probe": {
-      "command": nodeBin,
-      "args": [resolvePluginScript("z-probe", rootDir)]
-    }
-  };
+  const active = selectedPlugins ? resolvePluginSelection({ plugins: selectedPlugins }) : ALL_PLUGINS;
+  const configs = {};
+  for (const pluginName of active) {
+    configs[pluginName] = {
+      command: nodeBin,
+      args: [resolvePluginScript(pluginName, rootDir)]
+    };
+  }
+  return configs;
 }
 
-export function generateUniversalRules(mode = 'compact') {
+export function generateUniversalRules(mode = 'compact', selectedPlugins = null) {
   if (mode === 'full') {
     const ruleEntries = Object.entries(ENGINEERING_RULES);
     const header = `# AEOS Universal Agent Engineering Rules\n# Generated automatically from z-mind SSoT (Full Unabridged)\n\n`;
@@ -224,6 +274,18 @@ export function generateUniversalRules(mode = 'compact') {
     return header + body;
   }
 
+  const active = selectedPlugins ? resolvePluginSelection({ plugins: selectedPlugins }) : null;
+  if (active && active.length < ALL_PLUGINS.length) {
+    const lines = active.map((p) => `- ${PLUGIN_COMPACT_RULES[p]}`).filter(Boolean);
+    const footerParts = [];
+    if (active.includes('z-mind')) footerParts.push('query `zmind_rules(topic)` or `zmind_audit`');
+    if (active.includes('z-gate')) footerParts.push('run `zgate_review` before committing');
+    const footer = footerParts.length
+      ? `\n> **Instruction to AI Agent:** Prefer active \`z-*\` MCP tools over raw dumps; ${footerParts.join(' and ')}.\n`
+      : `\n> **Instruction to AI Agent:** Prefer active \`z-*\` MCP tools configured for this workspace.\n`;
+    return `# AEOS Universal Engineering Invariants\n# Active Plugins: ${active.join(', ')}\n\n${lines.join('\n')}\n${footer}`;
+  }
+
   // Default: Context Diet Compact Index (~300 tokens instead of ~6,500 tokens)
   return `# AEOS Universal Engineering Invariants
 # Generated automatically from z-mind SSoT (Progressive Disclosure Mode)
@@ -238,11 +300,14 @@ Canonical invariants are strictly enforced via the \`z-mind\` and \`z-gate\` MCP
 `;
 }
 
-export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = 'compact') {
+export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = 'compact', options = {}) {
   const norm = String(agentName || '').trim().toLowerCase();
-  const mcpServers = generateMcpServerConfigs();
-  const rulesContent = generateUniversalRules(mode);
-  const wikiCommand = loadWikiCommandMarkdown();
+  const hasFilter = Boolean(options && (options.preset || options.only || options.plugins));
+  const selectedPlugins = hasFilter ? resolvePluginSelection(options) : [...ALL_PLUGINS];
+  const mcpServers = generateMcpServerConfigs(ROOT_DIR, selectedPlugins);
+  const rulesContent = generateUniversalRules(mode, hasFilter ? selectedPlugins : null);
+  const includeBrain = selectedPlugins.includes('z-brain');
+  const wikiCommand = includeBrain ? loadWikiCommandMarkdown() : null;
 
   if (norm === 'cursor') {
     const cursorRulesPath = path.join(targetDir, '.cursorrules');
@@ -253,8 +318,11 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     const cursorMcpPath = path.join(cursorMcpDir, 'mcp.json');
     fs.writeFileSync(cursorMcpPath, JSON.stringify({ mcpServers }, null, 2), 'utf8');
 
-    const wikiCmdPath = writeSlashCommand(path.join(cursorMcpDir, 'commands', 'wiki.md'), wikiCommand);
-    return { agent: 'cursor', files: [cursorRulesPath, cursorMcpPath, wikiCmdPath] };
+    const files = [cursorRulesPath, cursorMcpPath];
+    if (includeBrain) {
+      files.push(writeSlashCommand(path.join(cursorMcpDir, 'commands', 'wiki.md'), wikiCommand));
+    }
+    return { agent: 'cursor', plugins: selectedPlugins, files };
   }
 
   if (norm === 'claude') {
@@ -264,8 +332,11 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     const claudeMcpPath = path.join(targetDir, '.claude_mcp.json');
     fs.writeFileSync(claudeMcpPath, JSON.stringify({ mcpServers }, null, 2), 'utf8');
 
-    const wikiCmdPath = writeSlashCommand(path.join(targetDir, '.claude', 'commands', 'wiki.md'), wikiCommand);
-    return { agent: 'claude', files: [claudeMdPath, claudeMcpPath, wikiCmdPath] };
+    const files = [claudeMdPath, claudeMcpPath];
+    if (includeBrain) {
+      files.push(writeSlashCommand(path.join(targetDir, '.claude', 'commands', 'wiki.md'), wikiCommand));
+    }
+    return { agent: 'claude', plugins: selectedPlugins, files };
   }
 
   if (norm === 'windsurf') {
@@ -275,14 +346,17 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     const windsurfMcpPath = path.join(targetDir, '.codeium_mcp.json');
     fs.writeFileSync(windsurfMcpPath, JSON.stringify({ mcpServers }, null, 2), 'utf8');
 
-    const wikiCmdPath = writeSlashCommand(path.join(targetDir, '.windsurf', 'workflows', 'wiki.md'), wikiCommand);
-    return { agent: 'windsurf', files: [windsurfRulesPath, windsurfMcpPath, wikiCmdPath] };
+    const files = [windsurfRulesPath, windsurfMcpPath];
+    if (includeBrain) {
+      files.push(writeSlashCommand(path.join(targetDir, '.windsurf', 'workflows', 'wiki.md'), wikiCommand));
+    }
+    return { agent: 'windsurf', plugins: selectedPlugins, files };
   }
 
   if (norm === 'cline') {
     const clineMcpPath = path.join(targetDir, 'cline_mcp_settings.json');
     fs.writeFileSync(clineMcpPath, JSON.stringify({ mcpServers }, null, 2), 'utf8');
-    return { agent: 'cline', files: [clineMcpPath] };
+    return { agent: 'cline', plugins: selectedPlugins, files: [clineMcpPath] };
   }
 
   if (norm === 'copilot') {
@@ -290,8 +364,11 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     if (!fs.existsSync(githubDir)) fs.mkdirSync(githubDir, { recursive: true });
     const copilotPath = path.join(githubDir, 'copilot-instructions.md');
     fs.writeFileSync(copilotPath, rulesContent, 'utf8');
-    const wikiCmdPath = writeSlashCommand(path.join(githubDir, 'prompts', 'wiki.prompt.md'), wikiCommand);
-    return { agent: 'copilot', files: [copilotPath, wikiCmdPath] };
+    const files = [copilotPath];
+    if (includeBrain) {
+      files.push(writeSlashCommand(path.join(githubDir, 'prompts', 'wiki.prompt.md'), wikiCommand));
+    }
+    return { agent: 'copilot', plugins: selectedPlugins, files };
   }
 
   if (norm === 'codex') {
@@ -308,10 +385,14 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
       fs.writeFileSync(configPath, `${existing.trimEnd()}\n\n${blocks}`.trimStart(), 'utf8');
     }
 
-    const hooksPath = path.join(codexDir, 'hooks.json');
-    writeJson(hooksPath, mergeHookEvents(readJson(hooksPath), generateHostHooks()));
+    const files = [agentsPath, configPath];
+    if (includeBrain) {
+      const hooksPath = path.join(codexDir, 'hooks.json');
+      writeJson(hooksPath, mergeHookEvents(readJson(hooksPath), generateHostHooks()));
+      files.push(hooksPath);
+    }
 
-    return { agent: 'codex', files: [agentsPath, configPath, hooksPath] };
+    return { agent: 'codex', plugins: selectedPlugins, files };
   }
 
   if (norm === 'qoder') {
@@ -319,12 +400,16 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     fs.writeFileSync(agentsPath, rulesContent, 'utf8');
 
     const settingsPath = path.join(targetDir, '.qoder', 'settings.json');
-    const settings = mergeHookEvents(readJson(settingsPath), generateHostHooks());
+    const baseSettings = readJson(settingsPath) || {};
+    const settings = includeBrain ? mergeHookEvents(baseSettings, generateHostHooks()) : baseSettings;
     settings.mcpServers = { ...(settings.mcpServers || {}), ...mcpServers };
     writeJson(settingsPath, settings);
 
-    const wikiCmdPath = writeSlashCommand(path.join(targetDir, '.qoder', 'commands', 'wiki.md'), wikiCommand);
-    return { agent: 'qoder', files: [agentsPath, settingsPath, wikiCmdPath] };
+    const files = [agentsPath, settingsPath];
+    if (includeBrain) {
+      files.push(writeSlashCommand(path.join(targetDir, '.qoder', 'commands', 'wiki.md'), wikiCommand));
+    }
+    return { agent: 'qoder', plugins: selectedPlugins, files };
   }
 
   if (norm === 'antigravity') {
@@ -334,14 +419,21 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     const agentsDir = path.join(targetDir, '.agents');
     if (!fs.existsSync(agentsDir)) fs.mkdirSync(agentsDir, { recursive: true });
 
-    const hooksPath = path.join(agentsDir, 'hooks.json');
-    writeJson(hooksPath, mergeNamedHookGroup(readJson(hooksPath), 'z-brain', generateHostHooks()));
+    const files = [agentsPath];
+    if (includeBrain) {
+      const hooksPath = path.join(agentsDir, 'hooks.json');
+      writeJson(hooksPath, mergeNamedHookGroup(readJson(hooksPath), 'z-brain', generateHostHooks()));
+      files.push(hooksPath);
+    }
 
     const mcpPath = path.join(agentsDir, 'mcp_config.json');
     mergeMcpServers(mcpPath, mcpServers);
+    files.push(mcpPath);
 
-    const wikiCmdPath = writeSlashCommand(path.join(agentsDir, 'workflows', 'wiki.md'), wikiCommand);
-    return { agent: 'antigravity', files: [agentsPath, hooksPath, mcpPath, wikiCmdPath] };
+    if (includeBrain) {
+      files.push(writeSlashCommand(path.join(agentsDir, 'workflows', 'wiki.md'), wikiCommand));
+    }
+    return { agent: 'antigravity', plugins: selectedPlugins, files };
   }
 
   throw new Error(`Unsupported agent '${agentName}'. Supported: ${SUPPORTED_AGENTS.join(', ')}`);
@@ -349,25 +441,40 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
 
 // CLI Execution Support
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
-  const command = process.argv[2] || 'list';
-  const target = process.argv[3] || 'all';
+  const rawArgs = process.argv.slice(2);
+  const command = rawArgs[0] || 'list';
 
   if (command === 'list') {
     console.log('AEOS Universal Agent Bridge');
     console.log('Supported AI Coding Agents:', SUPPORTED_AGENTS.join(', '));
+    console.log('Available Presets:', Object.keys(PLUGIN_PRESETS).join(', '));
+    console.log('Available Plugins:', ALL_PLUGINS.join(', '));
     console.log('\nUsage:');
-    console.log('  node tools/agent-bridge.mjs export <agent> [targetDir]');
-    console.log('  node tools/agent-bridge.mjs export all [targetDir]');
+    console.log('  node tools/agent-bridge.mjs export <agent|all> [targetDir] [--preset <name>] [--only <csv>]');
   } else if (command === 'export') {
-    const targetDir = process.argv[4] || process.cwd();
+    const rest = rawArgs.slice(1);
+    let preset = null;
+    let only = null;
+    const pos = [];
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i];
+      if (a === '--preset' && rest[i + 1]) preset = rest[++i];
+      else if (a.startsWith('--preset=')) preset = a.slice('--preset='.length);
+      else if (a === '--only' && rest[i + 1]) only = rest[++i];
+      else if (a.startsWith('--only=')) only = a.slice('--only='.length);
+      else pos.push(a);
+    }
+    const target = pos[0] || 'all';
+    const targetDir = pos[1] || process.cwd();
+    const exportOpts = (preset || only) ? { preset, only } : {};
     if (target === 'all') {
       for (const a of SUPPORTED_AGENTS) {
-        const res = exportAgentConfig(a, targetDir);
-        console.log(`[AEOS] Exported config for ${res.agent}: ${res.files.join(', ')}`);
+        const res = exportAgentConfig(a, targetDir, 'compact', exportOpts);
+        console.log(`[AEOS] Exported config for ${res.agent} (${res.plugins.join(', ')}): ${res.files.join(', ')}`);
       }
     } else {
-      const res = exportAgentConfig(target, targetDir);
-      console.log(`[AEOS] Exported config for ${res.agent}: ${res.files.join(', ')}`);
+      const res = exportAgentConfig(target, targetDir, 'compact', exportOpts);
+      console.log(`[AEOS] Exported config for ${res.agent} (${res.plugins.join(', ')}): ${res.files.join(', ')}`);
     }
   }
 }

@@ -2,6 +2,28 @@
 
 `z-probe` is a zero-dependency Node.js 22+ plugin for `z-plugin` combining fast heuristic scanning, cross-file call-graph taint/guard checks, real coverage & git churn evidence, and opt-in native compiler/AST diagnostics.
 
+> Part of the [`z-plugin` modular suite](../../README.md) — included in `--preset quality`.
+
+## Quick Install
+
+```bash
+# Cursor / Claude Code (z-probe only, or --preset quality)
+npx @kzxl/z-plugin init cursor --only z-probe
+npx @kzxl/z-plugin init cursor --preset quality
+```
+
+From the `z-plugin` monorepo (Antigravity / ZCode):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Plugin z-probe
+# Or full quality preset: powershell -ExecutionPolicy Bypass -File install.ps1 -Preset quality
+```
+
+```bash
+# Linux / macOS
+./install.sh z-probe
+```
+
 ## 3-Layer Hybrid Architecture
 
 1. **Layer 1 — Structural Heuristics & Cross-File Call Graph (`surface-scanner.mjs` + `graph-analyzer.mjs`)**:

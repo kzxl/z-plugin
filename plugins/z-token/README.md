@@ -18,10 +18,23 @@ Language coverage: the guard is language-agnostic; `search` scans any text file,
 
 ## Install
 
-From the `z-plugin` monorepo:
+Install `z-token` standalone (without the other 6 plugins):
+
+```bash
+# Cursor / Claude Code (only z-token, or --preset core for z-token + z-brain)
+npx @kzxl/z-plugin init cursor --only z-token
+npx @kzxl/z-plugin init claude --only z-token
+```
+
+From the `z-plugin` monorepo (Antigravity / ZCode):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1 -Plugin z-token
+```
+
+```bash
+# Linux / macOS
+./install.sh z-token
 ```
 
 Or via marketplace in ZCode:
@@ -30,6 +43,8 @@ Or via marketplace in ZCode:
 /plugin marketplace add kzxl/z-plugin
 /plugin install z-token@z-plugin
 ```
+
+> Part of the [`z-plugin` modular suite](../../README.md) — start with `z-token`, add sibling plugins only when needed.
 
 Start a new task afterwards. Check **Settings → Plugin Management → z-token** to confirm the tools, the agent and both hooks are runnable.
 
