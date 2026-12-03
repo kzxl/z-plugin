@@ -4,7 +4,7 @@
 [![Môi trường](https://img.shields.io/badge/Runtime-Node.js%2022+-339933?logo=node.js)](https://nodejs.org)
 [![Nền tảng](https://img.shields.io/badge/N%E1%BB%81n%20t%E1%BA%A3ng-Cursor%20%7C%20Claude%20Code%20%7C%20Antigravity%20%7C%20ZCode%20%7C%20Qoder%20%7C%20Windsurf-FF6F00)](https://github.com/kzxl/z-plugin)
 [![Giao thức](https://img.shields.io/badge/Giao%20th%E1%BB%A9c-MCP%20JSON--RPC%202.0-8A2BE2)](https://modelcontextprotocol.io)
-[![Kiểm thử](https://img.shields.io/badge/Tests-33%20b%E1%BB%99%20test%20%7C%20840%2B%20assertions-brightgreen)](package.json)
+[![Kiểm thử](https://img.shields.io/badge/Tests-35%20b%E1%BB%99%20test%20%7C%20900%2B%20assertions-brightgreen)](package.json)
 [![Giấy phép](https://img.shields.io/badge/Gi%E1%BA%A5y%20ph%C3%A9p-MIT-blue.svg)](LICENSE)
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [Lộ trình phát triển](ROADMAP.md) · [Lịch sử cập nhật](CHANGELOG.md)
@@ -20,6 +20,7 @@
 | :--- | :--- | :--- | :--- |
 | **Agent đọc cả file lớn / grep làm tốn 40k+ token** | `z-token` | `npx @kzxl/z-plugin init cursor --only z-token` | [z-token](plugins/z-token/README.md) |
 | **Agent hay quên, lặp lại lỗi cũ qua từng phiên chat** | `z-token` + `z-brain` (`core`) | `npx @kzxl/z-plugin init cursor --preset core` | [z-brain](plugins/z-brain/README.md) |
+| **Agent dừng sớm khi chưa test / sửa lặp lại lỗi cũ** | `core` (`z-token` + `z-runtime`) | `npx @kzxl/z-plugin init claude --preset core` | [z-token](plugins/z-token/README.md) |
 | **Refactor hay làm gãy chỗ khác / sót bug & bảo mật** | Gói `quality` | `npx @kzxl/z-plugin init cursor --preset quality` | [z-gate](plugins/z-gate/README.md) |
 | **Agent sinh UI rác (gradient tím neon, nút bấm chết)** | Gói `ui` | `npx @kzxl/z-plugin init cursor --preset ui` | [z-craft](plugins/z-craft/README.md) |
 | **Cần AI điều khiển phần mềm Windows (UIA/OCR/chuột)** | Gói `desktop` (`z-vision`) | `npx @kzxl/z-plugin init cursor --preset desktop` | [z-vision](plugins/z-vision/README.md) |
@@ -92,8 +93,11 @@ npx @kzxl/z-plugin probe src/OrderService.cs
 npx @kzxl/z-plugin lint --diff
 npx @kzxl/z-plugin lint --tokens src/styles/globals.css
 
-# Tóm tắt tác động trước khi sửa file, khám sức khỏe workspace, demo hoặc dashboard
+# Tóm tắt tác động trước khi sửa file, Repo Wiki, Execution/Eval Harness, khám sức khỏe hoặc dashboard
 npx @kzxl/z-plugin preflight src/OrderService.cs
+npx @kzxl/z-plugin wiki map
+npx @kzxl/z-plugin harness status
+npx @kzxl/z-plugin eval
 npx @kzxl/z-plugin doctor
 npx @kzxl/z-plugin demo
 npx @kzxl/z-plugin dashboard --open
@@ -112,6 +116,7 @@ npx @kzxl/z-plugin dashboard --open
 | **Code rác & AI Slop:** Agent tự ý chèn màu gradient tím neon, shadow quá khổ, tạo nút bấm chết (`onClick={() => {}}`). | **Anti-Slop AST Linter (`z-craft`):** Bắt buộc tuân thủ token màu của dự án và ma trận 4 trạng thái giao diện (4-State UX). | **Điểm chuẩn $\ge$ 90/100** |
 | **Tự động hóa Desktop bị mù giao diện:** Agent click lệch DPI, chiếm dụng chuột người dùng hoặc bó tay trước control không có nhãn UIA. | **Cánh tay Desktop Độc lập (`z-vision`):** Host C# 5 tự biên dịch kèm `dhash`, định vị UIA/OCR/SoM, `mode: "auto"` (`virtual`/`pen`/`physical`) và HUD khóa vùng nhập. | **Batch 200 bước 1-RPC** |
 | **Test chỉ phủ Happy-Path & Điểm mù:** Agent sinh test dễ dãi luôn pass, bỏ sót race condition TOCTOU hoặc lỗi tương tác kép. | **Khám phá Rủi ro & Ma trận Test (`z-probe`):** Quét Zwicky 7 trục, phản biện mù, bảo vệ rủi ro thảm họa và đặc tả test bác bỏ lỗi. | **Falsification-First** |
+| **Dừng sớm khi chưa test & Vòng lặp sửa-fail:** Agent sửa code rồi dừng ngang hoặc vá mù quáng một lỗi test lặp đi lặp lại. | **Execution & Eval Harness (`z-runtime` + `z-token`):** Lưu trạng thái phiên không daemon, phát hiện thrash 3 chu kỳ, cổng `Stop` (`off \| warn \| enforce`) có circuit breaker, handover liên phiên và bộ đo A/B 8 kịch bản (`eval:harness`). | **Bắt lỗi 100% / 0% Chặn nhầm** |
 
 ---
 
@@ -196,7 +201,7 @@ Mỗi plugin đều chạy độc lập qua MCP và tự giảm cấp an toàn k
 
 | Thành phần | Loại | Phiên bản | Trọng tâm & Tính năng chính |
 | :--- | :---: | :---: | :--- |
-| [**`z-runtime`**](packages/z-runtime) | **Kernel** | `1.16.0` | **Vi nhân xử lý:** EventBus trong bộ nhớ, Local IPC liên tiến trình, Router nhận thức <1ms, Điều phối ngân sách token linh hoạt. |
+| [**`z-runtime`**](packages/z-runtime) | **Kernel** | `1.16.0` | **Vi nhân điều phối & Execution Harness:** EventBus trong bộ nhớ, Service Registry, Router nhận thức <1ms & `orchestrateTask()`, state/trace phiên không daemon, phát hiện thrash 3 chu kỳ và cổng `Stop` có circuit breaker. |
 | [**`z-token`**](plugins/z-token) | **Plugin** | `1.16.0` | **Tối ưu ngữ cảnh & Call-Graph:** BFS tìm đường gọi hàm <2ms (`trace_path`), Blast radius, AST outline, Capped search, Lọc log build. |
 | [**`z-brain`**](plugins/z-brain) | **Plugin** | `1.16.0` | **Bộ nhớ dài hạn:** SQLite WAL nhúng, Tìm kiếm lai BM25 + Trigram, Đồ thị bài học gotchas, Hàng đợi ghi bất đồng bộ, Lịch sử sửa file và chỉ mục file tự động, Pre-flight Brief giới hạn token, một database dùng chung theo user. |
 | [**`z-mind`**](plugins/z-mind) | **Plugin** | `1.16.0` | **Hệ điều hành nhận thức:** 58 nguyên tắc kỹ thuật chuẩn hóa, Quy trình sửa lỗi 4 pha, Cổng đánh giá Net Engineering Value. |
@@ -242,7 +247,7 @@ Chạy lệnh PowerShell:
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
-Lệnh sẽ đồng bộ (sao chép) plugin vào `~/.gemini/config/plugins/` và `~/.zcode/plugins/`, đăng ký MCP và kích hoạt các hook nguyên bản (`PreToolUse`, `PostToolUse`). Dùng `-Development` nếu muốn tạo liên kết thay vì sao chép.
+Lệnh sẽ đồng bộ plugin đã chọn cùng `packages/z-runtime` vào `~/.gemini/config/` (và `~/.zcode/` khi truyền `-Target zcode|all`), đăng ký MCP và kích hoạt các hook một tiến trình (`PreToolUse`, `PostToolUse`, `Stop`, `SessionStart`). Dùng `-Development` nếu muốn tạo liên kết thay vì sao chép.
 
 ### Codex
 Chạy `node tools/agent-bridge.mjs export codex`. Lệnh tạo `AGENTS.md`, bổ sung các bảng `[mcp_servers.z-*]` còn thiếu vào `.codex/config.toml` (giữ nguyên bảng cũ) và cài `.codex/hooks.json` để mọi lần sửa file qua `apply_patch` được ghi vào z-brain.
@@ -291,14 +296,17 @@ z-plugin dashboard --serve --open
 
 ## 🧪 Kiểm thử & Bằng chứng thực nghiệm (`R_PROOF`)
 
-Toàn bộ các gói và module đều được kiểm chứng độc lập bởi 33 bộ kiểm thử tự động đạt tiêu chuẩn Level 3+:
+Toàn bộ các gói và module đều được kiểm chứng độc lập bởi 35 bộ kiểm thử tự động đạt tiêu chuẩn Level 3+:
 
 ```bash
 # Kiểm tra cú pháp toàn bộ monorepo
 npm run check
 
-# Chạy toàn bộ 33 bộ test (hơn 840 assertions thành công)
+# Chạy toàn bộ 35 bộ test (hơn 900 assertions thành công)
 npm test
+
+# Chạy đánh giá A/B Execution Harness qua 8 kịch bản (off vs warn vs enforce)
+npm run eval:harness
 
 # Đóng gói và kiểm tra ZIP plugin cho Qoder
 npm run package:qoder

@@ -4,7 +4,7 @@
 [![Runtime](https://img.shields.io/badge/Runtime-Node.js%2022+-339933?logo=node.js)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/Platform-Cursor%20%7C%20Claude%20Code%20%7C%20Antigravity%20%7C%20ZCode%20%7C%20Qoder%20%7C%20Windsurf-FF6F00)](https://github.com/kzxl/z-plugin)
 [![Protocol](https://img.shields.io/badge/Protocol-MCP%20JSON--RPC%202.0-8A2BE2)](https://modelcontextprotocol.io)
-[![Tests](https://img.shields.io/badge/Tests-33%20passing%20%7C%20840%2B%20assertions-brightgreen)](package.json)
+[![Tests](https://img.shields.io/badge/Tests-35%20passing%20%7C%20900%2B%20assertions-brightgreen)](package.json)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/kzxl/z-plugin?style=social)](https://github.com/kzxl/z-plugin/stargazers)
 
@@ -21,6 +21,7 @@
 | :--- | :--- | :--- | :--- |
 | **Agent reads giant files / greps burn 40k+ tokens** | `z-token` | `npx @kzxl/z-plugin init cursor --only z-token` | [z-token](plugins/z-token/README.md) |
 | **Agent repeats past mistakes across sessions** | `z-token` + `z-brain` (`core`) | `npx @kzxl/z-plugin init cursor --preset core` | [z-brain](plugins/z-brain/README.md) |
+| **Agent stops without testing / repeats edit-fail loops** | `core` (`z-token` + `z-runtime`) | `npx @kzxl/z-plugin init claude --preset core` | [z-token](plugins/z-token/README.md) |
 | **Refactors break callers / security / missed edge cases** | `quality` preset | `npx @kzxl/z-plugin init cursor --preset quality` | [z-gate](plugins/z-gate/README.md) |
 | **Agent generates AI slop UI (neon gradients, dead buttons)** | `ui` preset | `npx @kzxl/z-plugin init cursor --preset ui` | [z-craft](plugins/z-craft/README.md) |
 | **Agent needs to control Windows desktop apps (UIA/OCR)** | `desktop` preset (`z-vision`) | `npx @kzxl/z-plugin init cursor --preset desktop` | [z-vision](plugins/z-vision/README.md) |
@@ -93,8 +94,11 @@ npx @kzxl/z-plugin probe src/OrderService.cs
 npx @kzxl/z-plugin lint --diff
 npx @kzxl/z-plugin lint --tokens src/styles/globals.css
 
-# Per-file pre-flight brief, workspace doctor, interactive demo, or dashboard
+# Per-file pre-flight brief, workspace doctor, Repo Wiki, or Execution/Eval Harness
 npx @kzxl/z-plugin preflight src/OrderService.cs
+npx @kzxl/z-plugin wiki map
+npx @kzxl/z-plugin harness status
+npx @kzxl/z-plugin eval
 npx @kzxl/z-plugin doctor
 npx @kzxl/z-plugin demo
 npx @kzxl/z-plugin dashboard --open
@@ -113,6 +117,7 @@ npx @kzxl/z-plugin dashboard --open
 | **AI Slop & Gradients:** Agent generates random neon gradients, floaty shadows, and dead click handlers. | **Anti-Slop AST Linter (`z-craft`):** Enforces design tokens, clean enterprise surfaces, and a mandatory 4-state UX matrix. | **Craftsmanship $\ge$ 90/100** |
 | **Blind Desktop GUI Automation:** Agent clicks wrong DPI coordinates, hijacks the user cursor, or fails on unlabelled custom canvases. | **Sovereign Desktop Arm (`z-vision`):** On-the-fly C# 5 host with `dhash`, UIA/OCR/SoM targeting, `mode: "auto"` (`virtual`/`pen`/`physical`), and region input-lock HUD. | **200-Step 1-RPC Arm** |
 | **Happy-Path-Only Tests & Blind Spots:** Agent writes trivial tests that always pass while missing TOCTOU races or compound failures. | **Adversarial Risk & Test Matrix (`z-probe`):** 7-axis Zwicky scanner, blind cross-review, Catastrophic Severity Floor, and falsification-first test specs. | **Falsification-First** |
+| **Premature Stops & Edit-Fail Thrash Loops:** Agent edits files, stops without testing, or loops blindly on the same failing test. | **Zero-Daemon Execution & Eval Harness (`z-runtime` + `z-token`):** Atomic session contract, 3-cycle thrash detector, circuit-broken `Stop` gate (`off \| warn \| enforce`), cross-session handover, and 8-scenario A/B eval (`eval:harness`). | **100% Catch / 0% False Block** |
 
 ---
 
@@ -197,7 +202,7 @@ Every plugin runs independently over MCP and degrades gracefully when sibling pl
 
 | Component | Type | Version | Focus & Core Capabilities |
 | :--- | :---: | :---: | :--- |
-| [**`z-runtime`**](packages/z-runtime) | **Kernel** | `1.16.0` | **Core Micro-Kernel:** In-memory EventBus, Cross-Process Local IPC, <1ms Cognitive Router, Adaptive Token Budgeter, and <5ms Hot-Reload Manager. |
+| [**`z-runtime`**](packages/z-runtime) | **Kernel** | `1.16.0` | **Core Micro-Kernel & Execution Harness:** In-memory EventBus, Service Registry, <1ms Cognitive Router & `orchestrateTask()`, zero-daemon session state/trace, 3-cycle thrash detector, and circuit-broken `Stop` gate. |
 | [**`z-token`**](plugins/z-token) | **Plugin** | `1.16.0` | **Context Diet & Call-Graph:** Sub-2ms shortest-path BFS (`trace_path`), blast radius, AST outline, capped search, and lean build log filter. |
 | [**`z-brain`**](plugins/z-brain) | **Plugin** | `1.16.0` | **Episodic Memory:** Embedded SQLite WAL, hybrid BM25 + Trigram search, code gotchas graph, async harvest queue, automatic edit history + workspace file index, token-capped pre-flight briefs, and one shared per-user database. |
 | [**`z-mind`**](plugins/z-mind) | **Plugin** | `1.16.0` | **Cognitive OS & Invariants:** 58 canonical rules across 6 engineering pillars, 4-phase bug diagnosis, and Net Engineering Value refactor gate. |
@@ -222,7 +227,7 @@ Run `npx @kzxl/z-plugin init claude`. This creates:
 - `.claude_mcp.json`: MCP server endpoints.
 
 ### Google Antigravity 2.0 & ZCode
-Run `powershell -ExecutionPolicy Bypass -File install.ps1`. This synchronizes all plugins to `~/.gemini/config/plugins/` (with native Antigravity subagent schemas) and `~/.zcode/plugins/` (automatically adapting subagent frontmatter for ZCode CLI), registers MCP servers, and activates `PreToolUse` / `PostToolUse` guards.
+Run `powershell -ExecutionPolicy Bypass -File install.ps1` (add `-Target zcode|all` to include ZCode CLI). This synchronizes selected plugins plus shared `packages/z-runtime` to `~/.gemini/config/` (with native Antigravity subagent schemas) and `~/.zcode/`, registers MCP servers, and activates single-process `PreToolUse` / `PostToolUse` / `Stop` + `SessionStart` handover hooks.
 
 For a per-project Antigravity setup, run `node tools/agent-bridge.mjs export antigravity`. It merges (never overwrites) `.agents/hooks.json` under the `z-brain` group and registers MCP servers in `.agents/mcp_config.json`, so file edits are recorded automatically.
 
@@ -294,8 +299,11 @@ All modules are backed by rigorous automated test suites adhering to Level 3+ em
 # Check syntax across all packages & plugins
 npm run check
 
-# Run all 33 test suites (840+ passing assertions)
+# Run all 35 test suites (900+ passing assertions)
 npm test
+
+# Run 8-scenario Execution Harness A/B evaluation (off vs warn vs enforce)
+npm run eval:harness
 
 # Build and verify the Qoder plugin ZIP
 npm run package:qoder
