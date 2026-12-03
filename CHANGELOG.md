@@ -1,16 +1,21 @@
 # Changelog
 
-## 1.15.0 (2026-12-02)
+## 1.15.0 (2026-12-03)
 
 - **Opt-In Advisory User-Simulation & Cross-App Design DNA (`z-probe`)**:
   - Added `mode: "advisor"` (`plugins/z-probe/scripts/lib/advisor-engine.mjs`, `design-dna.mjs`) across the 5 existing `zprobe_*` MCP tools while keeping default `mode: "risk"` 100% isolated (`T1`–`T27` unchanged).
   - Implemented feature/UI archetype detection (`HIGH_VOLUME_GRID`, `FILTER_TOOLBAR`, `MODAL_DIALOG_FLOW`, `DASHBOARD_METRICS`, `DESTRUCTIVE_ACTION`, `CLI_WORKFLOW`, etc.), context inference (`platform`, `audience`, `risk_profile`), 8 advisory axes (adding `UI_LAYOUT_DENSITY` and `UI_VISUAL_HIERARCHY`), 5 personas (adding `UI_VISUAL_CRAFT` and 1 capped `[Alt Perspective]` slot), Anti-Bloat Skeptic prompting, and bounded Proposal Matrix output (`<= 5` proposals).
 - **Comment-Aware Multi-File UX/UI Inspection & `z-craft` Bridge (`z-probe`)**:
-  - Added `extractUiStructuralSignals` with newline-preserving HTML/block/line comment stripping, cross-file CSS/component capability sharing (`tabular-nums`, `:focus-visible`, `keydown`, 4-state coverage, inline filter), ±5-line primary-vs-destructive button proximity checks (excluding `<style>`/`.css` declarations), `ui_snapshot` grounding, and optional one-way `z-craft` `lintUiFiles` integration (`craft_lint`).
+  - Added `extractUiStructuralSignals` with newline-preserving HTML/block/line comment stripping, cross-file CSS/component capability sharing (`tabular-nums`, `:focus-visible`, `keydown`, 4-state coverage, inline filter, `sharedHasUndo`), ±5-line primary-vs-destructive button proximity checks (excluding `<style>`/`.css` declarations), `ui_snapshot` grounding, and optional one-way `z-craft` `lintUiFiles` integration (`craft_lint`).
 - **Context-Gated Cross-App Design DNA & CLI Management (`z-probe`)**:
   - Added global Design DNA store (`~/.z-plugin/z-probe-design-dna.sqlite`, overrideable via `ZPROBE_DNA_PATH`) supporting `PREFER`/`AVOID` atoms, platform/audience transfer scoring (`DIRECT_TRANSFER`, `PRINCIPLE_TRANSFER`, `BLOCKED_BY_SCOPE`) with 180-day decay, trigram + synonym token-overlap anti-drift matching (`TOKEN_OVERLAP`), chronological `repeat_reject_count`, polarity conflict narrowing, 5 decision outcomes (`ACCEPTED`, `ACCEPTED_MODIFIED`, `DEFERRED`, `REJECTED_CONTEXT`, `REJECTED_BLOAT`), and `cli.mjs dna [stats|list|add|forget]`.
+- **Advisory & Design DNA Hardening (`z-probe`)**:
+  - Resolved polarity re-acceptance deadlock in `design-dna.mjs` (clears `excluded_contexts`, restores `NARROWED` → `ACTIVE`, symmetrically narrows conflicting polarity), added cross-archetype exact `pattern_key` matching, and deterministic `rowid` tie-breaking in `getStats()`.
+  - Eliminated React/TSX false positives in `advisor-engine.mjs` (`onKeyDown`/WPF/WinForms keyboard detection, template-literal `${...}` exclusion in `numericMoneyRe`, button-control-aware proximity matching, cross-file `sharedHasUndo`, static component gating), raised advisor read limit to 200 KB with inline `diff` fallback, and forwarded `--max-proposals` in `cli.mjs testplan`.
+- **CLI Install Presets & Onboarding (`bin/z-plugin.mjs`, `install.ps1`, `install.sh`, `README*.md`)**:
+  - Added preset installation bundles (`core`, `quality`, `ui`, `desktop`, `full`) and streamlined user-journey onboarding docs.
 - **Verification & Benchmark Suites (`bench/`)**:
-  - Added `bench/probe-advisor-test.mjs` (`A1`–`A7`), `bench/probe-ui-experiment.mjs` (`U1`–`U9`), and browser-runnable reference UIs (`bench/sample-ui/erp-orders-v1.html` and `erp-orders-v2-clean.html` scoring `0/100 -> 100/100` on `z-craft` and `100%` recall / `0%` false-positive rate).
+  - Added `bench/probe-advisor-test.mjs` (`A1`–`A8`), `bench/probe-ui-experiment.mjs` (`U1`–`U10`), and browser-runnable reference UIs (`bench/sample-ui/erp-orders-v1.html` and `erp-orders-v2-clean.html` scoring `0/100 -> 100/100` on `z-craft` and `100%` recall / `0%` false-positive rate).
 
 ## 1.14.0 (2026-12-02)
 
