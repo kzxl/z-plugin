@@ -629,6 +629,94 @@ try {
     'U9b polarity contradiction resolved cleanly (explicit REJECTED_BLOAT excludes conflicting PREFER for same context)'
   );
 
+  // U10: Anti-FP regressions (React onKeyDown/TS union/template $, cross-file undo, >24KB file, static component)
+  const u10Dir = path.join(tmpRoot, 'u10-regressions');
+  fs.mkdirSync(u10Dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(u10Dir, 'UserList.tsx'),
+    [
+      'import React from "react";',
+      'export function UserList({ items }: { items: { id: string; name: string }[] }) {',
+      '  const onKeyDown = (e: React.KeyboardEvent) => { if (e.key === "/") {} };',
+      '  const actionType: "Save" | "Delete" = "Save";',
+      '  return (',
+      '    <div onKeyDown={onKeyDown} data-action={actionType}>',
+      '      <div className="skeleton empty-state error-state" data-retry="retry" />',
+      '      <table><tbody>{items.map((i) => <tr key={i.id} className={`row-${i.id}`}><td>{i.name}</td></tr>)}</tbody></table>',
+      '    </div>',
+      '  );',
+      '}'
+    ].join('\n'),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(u10Dir, 'OrdersActions.tsx'),
+    [
+      'export function OrdersActions({ onDelete }: { onDelete: (id: string) => void }) {',
+      '  const deleteRow = (id: string) => { if (window.confirm("Remove?")) onDelete(id); };',
+      '  return <button className="btn-danger" onClick={() => deleteRow("1")}>Delete</button>;',
+      '}'
+    ].join('\n'),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(u10Dir, 'UndoToast.tsx'),
+    [
+      'export function UndoToast({ onUndo }: { onUndo: () => void }) {',
+      '  return <div className="undo-toast"><button onClick={onUndo}>Undo softDelete</button></div>;',
+      '}'
+    ].join('\n'),
+    'utf8'
+  );
+  const paddingRows = Array.from({ length: 500 }, (_, idx) => `  const row${idx} = "padding_column_${idx}_data_value";`).join('\n');
+  fs.writeFileSync(
+    path.join(u10Dir, 'LargeOrdersGrid.tsx'),
+    [
+      'export function LargeOrdersGrid({ rows }: { rows: any[] }) {',
+      paddingRows,
+      '  const onKeyDown = (e: KeyboardEvent) => { if (e.key === "/") {} };',
+      '  return (',
+      '    <div onKeyDown={onKeyDown}>',
+      '      <div className="skeleton empty-state error-state" data-retry="retry" />',
+      '      <table style={{ fontVariantNumeric: "tabular-nums" }}><tbody>{rows.map((r) => <tr key={r.id}><td>{r.amount}</td></tr>)}</tbody></table>',
+      '    </div>',
+      '  );',
+      '}'
+    ].join('\n'),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(u10Dir, 'StaticBanner.tsx'),
+    'export function StaticBanner() { return <header className="brand">Orders Overview</header>; }\n',
+    'utf8'
+  );
+
+  const engineU10 = createProbeEngine({ cwd: u10Dir, dnaPath: path.join(tmpRoot, 'u10-dna.sqlite') });
+  process.env.ZPROBE_DB_PATH = path.join(tmpRoot, 'u10-local.sqlite');
+
+  const surfU10a = await engineU10.surface({ mode: 'advisor', files: ['UserList.tsx'], skip_craft_lint: true });
+  ok(surfU10a.ui_signals.length === 0, `U10a clean React TSX (onKeyDown, template \${}, TS union) has 0 FP (got ${surfU10a.ui_signals.length})`);
+
+  const surfU10b = await engineU10.surface({ mode: 'advisor', files: ['OrdersActions.tsx', 'UndoToast.tsx'], skip_craft_lint: true });
+  ok(
+    !surfU10b.ui_signals.some((s) => s.signal_id === 'DESTRUCTIVE_WITHOUT_SAFE_RECOVERY'),
+    'U10b cross-file UndoToast suppresses false DESTRUCTIVE_WITHOUT_SAFE_RECOVERY'
+  );
+
+  const largeBytes = fs.statSync(path.join(u10Dir, 'LargeOrdersGrid.tsx')).size;
+  const surfU10c = await engineU10.surface({ mode: 'advisor', files: ['LargeOrdersGrid.tsx'], skip_craft_lint: true });
+  ok(
+    largeBytes > 24000 && surfU10c.ui_signals.length === 0,
+    `U10c large UI file (${largeBytes} B > 24 KB) scanned past old truncation cap with 0 FP`
+  );
+
+  const surfU10d = await engineU10.surface({ mode: 'advisor', files: ['StaticBanner.tsx'], skip_craft_lint: true });
+  ok(
+    !surfU10d.ui_signals.some((s) => s.signal_id === 'MISSING_KEYBOARD_ACCESS'),
+    'U10d static non-interactive banner does not emit MISSING_KEYBOARD_ACCESS'
+  );
+  engineU10.close();
+
   console.log('\n=== Accuracy & Feasibility Summary ===');
   console.log(`- v1 UI Signal Recall: ${recallPct}% (${v1Matched.length}/${EXPECTED_V1_SIGNALS.length})`);
   console.log(`- v2-clean False Positive Rate: ${fprPct}% (${surfV2.ui_signals.length}/${EXPECTED_V1_SIGNALS.length})`);

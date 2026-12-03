@@ -337,20 +337,25 @@ export function extractUiStructuralSignals({ targetFiles = [], contentByFile = {
   const allCleanedValues = Object.values(cleanedByFile);
   const sharedHasTabularNums = allCleanedValues.some((c) => /(tabular-nums|font-variant-numeric)/i.test(c));
   const sharedHasFocusVisible = allCleanedValues.some((c) => /:focus-visible\b/i.test(c));
-  const sharedHasKeyboard = allCleanedValues.some((c) => /\b(keydown|KeyDown)\b/.test(c));
+  const sharedHasKeyboard = allCleanedValues.some((c) =>
+    /(?:\b(?:on)?keydown\b|\b(?:Preview)?KeyDown\b|\b(?:KeyBinding|InputBindings|ProcessCmdKey|ShortcutKeys|KeyPreview|HotKey|useHotkeys)\b)/i.test(c)
+  );
   const sharedHasLoading = allCleanedValues.some((c) => /(skeleton|loading-state|aria-busy)/i.test(c));
   const sharedHasEmpty = allCleanedValues.some((c) => /(empty-state|no-results|no-records)/i.test(c));
   const sharedHasErrorRetry = allCleanedValues.some((c) => /(error-state|onRetry|\bretry\b)/i.test(c));
   const sharedHasInlineFilter = allCleanedValues.some((c) => /(inline-filter|inlineFilter|data-inline-filter)/i.test(c));
+  const sharedHasUndo = allCleanedValues.some((c) => /\b(undo|restore|softDelete)\b/i.test(c));
 
   const signals = [];
   const tableRe = /(<table\b|GridView|DataGrid)/i;
-  const numericMoneyRe = /\b(amount|price|total|qty|balance|currency)\b|\$/i;
+  const numericMoneyRe = /\b(amount|price|total|qty|balance|currency)\b|\$(?!\{)|[€£¥₫]/i;
   const modalFilterRe = /\b(filterModal|openFilterModal|FilterDialog|showFilterDialog)\b/i;
   const destructiveRe = /\b(deleteOrder|deleteRow|voidInvoice|removeRow)\b/i;
   const hardConfirmRe = /window\.confirm|\.splice\s*\(|hardDelete/i;
-  const primaryBtnRe = /\b(btn-primary|Approve|Save)\b/;
-  const dangerBtnRe = /\b(btn-danger|Delete|Void)\b/;
+  const btnControlTokenRe = /(?:<(?:button|Button|a|input|SimpleButton|ToolStripButton|IconButton|ActionButton)\b|role\s*=\s*["']button["']|\b(?:onClick|onclick|@click)\s*=|Click\s*\+=|\bnew\s+(?:Button|SimpleButton)\b)/;
+  const isPrimaryBtnLine = (line) => /\bbtn-primary\b/.test(line) || (btnControlTokenRe.test(line) && /\b(Approve|Save)\b/.test(line));
+  const isDangerBtnLine = (line) => /\bbtn-danger\b/.test(line) || (btnControlTokenRe.test(line) && /\b(Delete|Void)\b/.test(line));
+  const interactiveUiRe = /<table\b|GridView|DataGrid|GridControl|<(?:button|input|select|textarea|form)\b|\b(?:onClick|onclick|@click|filterModal|openFilterModal)\b/i;
   const decoRe = /linear-gradient\(|box-shadow:\s*0\s+(?:1[6-9]|2\d)px|[📊💰🚀✨🔥⚡]/u;
 
   for (const file of uiFiles) {
@@ -383,7 +388,7 @@ export function extractUiStructuralSignals({ targetFiles = [], contentByFile = {
     }
 
     // 3. Destructive action using window.confirm / hard delete without undo or soft-delete
-    if (destructiveRe.test(content) && hardConfirmRe.test(content) && !/\b(undo|restore|softDelete)\b/i.test(content)) {
+    if (destructiveRe.test(content) && hardConfirmRe.test(content) && !sharedHasUndo) {
       const line = findFirstLine(content, hardConfirmRe) || findFirstLine(content, destructiveRe);
       signals.push({
         epistemic_class: 'FACT',
@@ -400,12 +405,13 @@ export function extractUiStructuralSignals({ targetFiles = [], contentByFile = {
       const markupOnly = content.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, (m) => m.replace(/[^\r\n]/g, ' '));
       const lines = markupOnly.split(/\r?\n/);
       for (let i = 0; i < lines.length; i += 1) {
-        if (!dangerBtnRe.test(lines[i])) continue;
+        if (!isDangerBtnLine(lines[i])) continue;
         const start = Math.max(0, i - 5);
         const end = Math.min(lines.length - 1, i + 5);
-        const windowText = lines.slice(start, end + 1).join('\n');
+        const windowLines = lines.slice(start, end + 1);
+        const windowText = windowLines.join('\n');
         if (
-          primaryBtnRe.test(windowText) &&
+          windowLines.some(isPrimaryBtnLine) &&
           !/(action-divider|btn-group-separated|data-action-separated)/.test(windowText)
         ) {
           signals.push({
@@ -456,7 +462,7 @@ export function extractUiStructuralSignals({ targetFiles = [], contentByFile = {
     // 7. Missing keyboard access (on interactive markup/code) or suppressed focus outline without :focus-visible
     const isStyleOnly = STYLE_ONLY_EXT_RE.test(file);
     const killsOutline = /outline:\s*(?:none|0)\b/i.test(content);
-    const missingKb = !isStyleOnly && !sharedHasKeyboard;
+    const missingKb = !isStyleOnly && interactiveUiRe.test(content) && !sharedHasKeyboard;
     const missingFocusRing = killsOutline && !sharedHasFocusVisible;
     if (missingKb || missingFocusRing) {
       const line = missingFocusRing ? findFirstLine(content, /outline:\s*(?:none|0)\b/i) : 1;

@@ -61,14 +61,19 @@ async function main() {
     if (cmd === 'testplan') {
       const sessionId = positional[1];
       if (!sessionId) {
-        console.error('Usage: cli.mjs testplan <session_id> [--format markdown|json]');
+        console.error('Usage: cli.mjs testplan <session_id> [--format markdown|json] [--max-proposals <n>]');
         process.exitCode = 1;
         return;
       }
+      const maxProposalsRaw = flags['max-proposals'] ?? flags.max_proposals;
+      const maxProposals = maxProposalsRaw !== undefined && Number.isFinite(Number(maxProposalsRaw)) && Number(maxProposalsRaw) > 0
+        ? Number(maxProposalsRaw)
+        : undefined;
       const plan = engine.testplan({
         session_id: sessionId,
         framework: typeof flags.framework === 'string' ? flags.framework : undefined,
-        format: flags.format === 'markdown' ? 'markdown' : 'json'
+        format: flags.format === 'markdown' ? 'markdown' : 'json',
+        ...(maxProposals !== undefined ? { max_proposals: maxProposals } : {})
       });
       console.log(plan.markdown ? plan.markdown : JSON.stringify(plan, null, 2));
       return;

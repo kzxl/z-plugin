@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { createProbeEngine } from '../plugins/z-probe/scripts/lib/probe-engine.mjs';
@@ -768,6 +768,103 @@ try {
     mcpOut.planData.proposed_count === 1 &&
     mcpOut.recData.dna_update.atom.status === 'ACTIVE',
     `A7 live MCP 5-tool advisor E2E passed (tools=${mcpOut.liveTools.length}, dna_status=${mcpOut.recData.dna_update.atom.status})`
+  );
+
+  // A8a: Re-accepting a previously rejected pattern unblocks PREFER and narrows conflicting AVOID
+  const reacceptDna = openDesignDnaStore(path.join(tmpRoot, 'a8-reaccept-dna.sqlite'));
+  const reacceptCtx = { platform: 'desktop_erp', audience: 'operator', risk_profile: 'financial' };
+  reacceptDna.recordDecision({
+    workspace: 'appA',
+    session_id: 's1',
+    node_id: 'n1',
+    archetype: 'FILTER_TOOLBAR',
+    pattern_key: 'inline_filter',
+    title: 'Inline Filter',
+    outcome: 'ACCEPTED',
+    contextProfile: reacceptCtx,
+    explicit_rule: true
+  });
+  reacceptDna.recordDecision({
+    workspace: 'appA',
+    session_id: 's2',
+    node_id: 'n2',
+    archetype: 'FILTER_TOOLBAR',
+    pattern_key: 'inline_filter',
+    title: 'Inline Filter',
+    outcome: 'REJECTED_BLOAT',
+    contextProfile: reacceptCtx,
+    explicit_rule: true
+  });
+  reacceptDna.recordDecision({
+    workspace: 'appA',
+    session_id: 's3',
+    node_id: 'n3',
+    archetype: 'FILTER_TOOLBAR',
+    pattern_key: 'inline_filter',
+    title: 'Inline Filter',
+    outcome: 'ACCEPTED',
+    contextProfile: reacceptCtx,
+    explicit_rule: true
+  });
+  const preferAfterReaccept = reacceptDna.getAtomByKey('inline_filter', 'FILTER_TOOLBAR', 'PREFER');
+  const avoidAfterReaccept = reacceptDna.getAtomByKey('inline_filter', 'FILTER_TOOLBAR', 'AVOID');
+  const preferTransfer = computeTransferScore(preferAfterReaccept, reacceptCtx);
+  const avoidTransfer = computeTransferScore(avoidAfterReaccept, reacceptCtx);
+  ok(
+    preferAfterReaccept.status === 'ACTIVE' &&
+    preferAfterReaccept.excluded_contexts.length === 0 &&
+    preferTransfer.score > 0 &&
+    avoidTransfer.compatibility === 'BLOCKED_BY_SCOPE',
+    `A8a re-accept unblocks PREFER (status=${preferAfterReaccept.status}, score=${preferTransfer.score}) and narrows AVOID (${avoidTransfer.compatibility})`
+  );
+
+  // A8b: Cross-archetype exact pattern_key match works across related archetypes
+  reacceptDna.recordDecision({
+    workspace: 'appA',
+    session_id: 's4',
+    node_id: 'n4',
+    archetype: 'HIGH_VOLUME_GRID',
+    pattern_key: 'cross_arch_sticky_headers',
+    title: 'Sticky Table Headers',
+    outcome: 'ACCEPTED',
+    contextProfile: reacceptCtx,
+    explicit_rule: true
+  });
+  const crossArchMatch = reacceptDna.matchProposalAgainstDna({
+    pattern_key: 'cross_arch_sticky_headers',
+    archetype: 'FILTER_TOOLBAR',
+    title: 'Sticky Table Headers',
+    contextProfile: reacceptCtx
+  });
+  reacceptDna.close();
+  ok(
+    crossArchMatch.matched_prefer.length === 1 &&
+    crossArchMatch.matched_prefer[0].match_type === 'EXACT_PATTERN_KEY' &&
+    crossArchMatch.matched_prefer[0].archetype === 'HIGH_VOLUME_GRID' &&
+    crossArchMatch.score_delta > 0,
+    `A8b cross-archetype exact pattern_key match succeeded (delta=${crossArchMatch.score_delta})`
+  );
+
+  // A8c: CLI testplan forwards --max-proposals
+  const cliPath = path.join(pluginDir, 'scripts', 'cli.mjs');
+  const cliPlanOut = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [cliPath, 'testplan', liveGuidedSurf.session_id, '--max-proposals', '2'],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          ZPROBE_DB_PATH: path.join(tmpRoot, 'replay-guided-local.sqlite'),
+          ZPROBE_DNA_PATH: path.join(tmpRoot, 'replay-guided-dna.sqlite')
+        },
+        encoding: 'utf8'
+      }
+    )
+  );
+  ok(
+    cliPlanOut.proposed_count === 2 && cliPlanOut.proposals.length === 2,
+    `A8c CLI testplan forwarded --max-proposals 2 (proposed_count=${cliPlanOut.proposed_count})`
   );
 
   console.log('\n[Replay Summary]', JSON.stringify(replayReport));

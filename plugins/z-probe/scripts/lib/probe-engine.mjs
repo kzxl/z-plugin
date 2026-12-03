@@ -139,8 +139,36 @@ export function createProbeEngine(options = {}) {
       const absPath = resolveWorkspaceFile(targetCwd, relFile);
       if (!absPath || SENSITIVE_FILE_RE.test(absPath) || !fs.existsSync(absPath)) continue;
       try {
-        out[relFile] = fs.readFileSync(absPath, 'utf8').slice(0, 24000);
+        out[relFile] = fs.readFileSync(absPath, 'utf8').slice(0, 200000);
       } catch {}
+    }
+    return out;
+  }
+
+  function extractDiffContentByFile(diffText) {
+    const byFile = {};
+    let currentFile = null;
+    for (const line of String(diffText || '').split(/\r?\n/)) {
+      if (line.startsWith('+++ ')) {
+        const raw = line.slice(4).trim();
+        currentFile = raw === '/dev/null' ? null : raw.replace(/^b\//, '');
+        if (currentFile && !(currentFile in byFile)) {
+          byFile[currentFile] = [];
+        }
+        continue;
+      }
+      if (!currentFile || line.startsWith('--- ') || line.startsWith('@@ ') || line.startsWith('diff --git ') || line.startsWith('-')) {
+        continue;
+      }
+      if (line.startsWith('+') || line.startsWith(' ')) {
+        byFile[currentFile].push(line.slice(1));
+      } else {
+        byFile[currentFile].push(line);
+      }
+    }
+    const out = {};
+    for (const [file, lines] of Object.entries(byFile)) {
+      out[file] = lines.join('\n').slice(0, 200000);
     }
     return out;
   }
@@ -180,6 +208,14 @@ export function createProbeEngine(options = {}) {
 
     if (mode === 'advisor') {
       const contentByFile = readAdvisorFileContents(targetCwd, scan.target_files);
+      if (args.diff) {
+        const diffByFile = extractDiffContentByFile(args.diff);
+        for (const [file, diffBody] of Object.entries(diffByFile)) {
+          if (!contentByFile[file] && diffBody) {
+            contentByFile[file] = diffBody;
+          }
+        }
+      }
       const contextProfile = inferContextProfile({
         cwd: targetCwd,
         targetFiles: scan.target_files,

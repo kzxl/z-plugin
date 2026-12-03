@@ -361,6 +361,7 @@ export function openDesignDnaStore(overridePath = null) {
     const normKey = normalizePatternKey(pattern_key, title);
     const normArch = normalizeArchetype(archetype);
     const normCtx = normalizeContextProfile(contextProfile);
+    const contextKey = `${normCtx.platform}:${normCtx.audience}`;
     const ts = nowIso();
     const existing = getAtomByKey(normKey, normArch, polarity);
 
@@ -414,8 +415,12 @@ export function openDesignDnaStore(overridePath = null) {
     }
 
     const nextEvidence = existing.evidence_count + 1;
+    const prevExcluded = Array.isArray(existing.excluded_contexts) ? existing.excluded_contexts : [];
+    const nextExcluded = prevExcluded.filter((c) => c !== contextKey);
     let nextStatus = existing.status;
     if (nextStatus === 'CANDIDATE' && (nextEvidence >= 2 || explicit_rule === true)) {
+      nextStatus = 'ACTIVE';
+    } else if (nextStatus === 'NARROWED' && nextExcluded.length === 0 && (nextEvidence >= 2 || explicit_rule === true)) {
       nextStatus = 'ACTIVE';
     }
     const nextWorkspaces = Array.isArray(existing.source_workspaces) ? [...existing.source_workspaces] : [];
@@ -437,13 +442,14 @@ export function openDesignDnaStore(overridePath = null) {
 
     db.prepare(
       `UPDATE dna_atoms SET
-        title = ?, rationale = ?, status = ?, evidence_count = ?,
+        title = ?, rationale = ?, excluded_contexts = ?, status = ?, evidence_count = ?,
         accept_count = ?, modify_count = ?, defer_count = ?, reject_bloat_count = ?, reject_context_count = ?,
         source_workspaces = ?, trigrams = ?, last_reinforced_at = ?, updated_at = ?
        WHERE id = ?`
     ).run(
       nextTitle,
       nextRationale,
+      JSON.stringify(nextExcluded),
       nextStatus,
       nextEvidence,
       nextCounts.accept_count,
@@ -524,10 +530,15 @@ export function openDesignDnaStore(overridePath = null) {
     const normArch = normalizeArchetype(archetype);
     const archCandidates = normArch === 'GENERAL' ? ['GENERAL'] : [normArch, 'GENERAL'];
     const placeholders = archCandidates.map(() => '?').join(', ');
-    const atoms = db
-      .prepare(`SELECT * FROM dna_atoms WHERE archetype IN (${placeholders})`)
-      .all(...archCandidates)
-      .map(deserializeAtom);
+    const atoms = normKey
+      ? db
+          .prepare(`SELECT * FROM dna_atoms WHERE archetype IN (${placeholders}) OR pattern_key = ?`)
+          .all(...archCandidates, normKey)
+          .map(deserializeAtom)
+      : db
+          .prepare(`SELECT * FROM dna_atoms WHERE archetype IN (${placeholders})`)
+          .all(...archCandidates)
+          .map(deserializeAtom);
 
     const candidateTrigrams = buildTrigrams(`${normKey} ${title || ''} ${mechanism || ''}`);
     const candidateTokens = tokenizeDesignText(`${normKey} ${title || ''}`);
@@ -683,7 +694,7 @@ export function openDesignDnaStore(overridePath = null) {
           explicit_rule,
           countField: 'accept_count'
         });
-        if (explicit_rule === true && updatedAtom?.status === 'ACTIVE') {
+        if (updatedAtom && updatedAtom.status !== 'CANDIDATE') {
           const conflictingAvoid = getAtomByKey(normKey, normArch, 'AVOID');
           if (conflictingAvoid) {
             excludeContextOnAtom(conflictingAvoid, contextKey);
@@ -757,7 +768,7 @@ export function openDesignDnaStore(overridePath = null) {
           explicit_rule,
           countField: 'reject_bloat_count'
         });
-        if (updatedAtom?.status === 'ACTIVE') {
+        if (updatedAtom && updatedAtom.status !== 'CANDIDATE') {
           const conflictingPrefer = getAtomByKey(normKey, normArch, 'PREFER');
           if (conflictingPrefer) {
             excludeContextOnAtom(conflictingPrefer, contextKey);
@@ -789,7 +800,7 @@ export function openDesignDnaStore(overridePath = null) {
 
   function getStats() {
     const atoms = listAllAtoms();
-    const events = db.prepare('SELECT * FROM dna_events ORDER BY created_at ASC').all();
+    const events = db.prepare('SELECT * FROM dna_events ORDER BY created_at ASC, rowid ASC').all();
 
     let activePrefer = 0;
     let activeAvoid = 0;
