@@ -253,6 +253,14 @@ console.log("5. Single-process hooks consolidation, MCP config, & installer hygi
     tokenHooks["z-token-guard"]?.PreToolUse?.[0]?.hooks?.[0]?.command?.includes("unified-hook.mjs pre"),
     "z-token/hooks.json must invoke unified-hook.mjs pre"
   );
+  assert.ok(
+    tokenHooks["z-token-guard"]?.PostToolUse?.[0]?.hooks?.[0]?.command?.includes("unified-hook.mjs post"),
+    "z-token/hooks.json must invoke unified-hook.mjs post"
+  );
+  assert.ok(
+    tokenHooks["z-token-guard"]?.Stop?.[0]?.hooks?.[0]?.command?.includes("unified-hook.mjs stop"),
+    "z-token/hooks.json must invoke unified-hook.mjs stop"
+  );
   const gateHooks = JSON.parse(fs.readFileSync(path.join(root, "plugins", "z-gate", "hooks.json"), "utf8"));
   assert.equal(gateHooks["z-gate-guard"]?.enabled, false, "z-gate/hooks.json must be disabled after consolidation");
   assert.equal(gateHooks["z-gate-guard"]?.PreToolUse?.length || 0, 0, "z-gate/hooks.json must not spawn a 2nd PreToolUse process");
