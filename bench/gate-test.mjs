@@ -487,6 +487,80 @@ ok(fs.readFileSync(cliOutFile, "utf8").includes("Z-Gate Code Review Report"), "w
 ok(cliStdout.includes("Report written to:") && !cliStdout.includes("## Summary"), "stdout prints compact summary + path without full dump");
 fs.rmSync(cliGitRepo, { recursive: true, force: true });
 
+// 13. Blast Radius God Node scoping: ignore cross-file same-name collisions and non-production bench/test files
+console.log("z-gate: blast radius scoping regression tests");
+const benchDir = path.join(tempRepo, "bench");
+fs.mkdirSync(benchDir, { recursive: true });
+const measureFile = path.join(benchDir, "measure.mjs");
+fs.writeFileSync(measureFile, "function main() {} function runBenchmark() {}", "utf8");
+const measureStat = fs.statSync(measureFile);
+storeSymbolsForFile(tempRepo, "bench/measure.mjs", [
+  {
+    name: "main",
+    kind: "function",
+    line: 1,
+    signature: "function main()",
+    calls: ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"]
+  },
+  {
+    name: "runBenchmark",
+    kind: "function",
+    line: 1,
+    signature: "function runBenchmark()",
+    calls: ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10"]
+  }
+], measureStat.mtimeMs);
+
+const otherServiceFile = path.join(coreHubDir, "OtherService.cs");
+fs.writeFileSync(otherServiceFile, "public class OtherService { public void RunTask() {} }", "utf8");
+const otherStat = fs.statSync(otherServiceFile);
+storeSymbolsForFile(tempRepo, "Services/OtherService.cs", [
+  {
+    name: "RunTask",
+    kind: "method",
+    line: 1,
+    signature: "public void RunTask()",
+    calls: ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10"]
+  }
+], otherStat.mtimeMs);
+
+// Case 1: Editing Services/NewWorker.mjs with same symbol names (main / RunTask) must NOT flag unrelated God Nodes
+const crossFileDiff = `
+diff --git a/Services/NewWorker.mjs b/Services/NewWorker.mjs
+--- a/Services/NewWorker.mjs
++++ b/Services/NewWorker.mjs
+@@ -1,2 +1,4 @@
++async function main() {}
++public void RunTask() {}
+`;
+const crossFileReview = await reviewCode({
+  diff: crossFileDiff,
+  commitMessage: "feat(worker): add isolated worker entrypoint",
+  cwd: tempRepo
+});
+ok(
+  !crossFileReview.findings.some(f => f.severity === "P0" && f.rule.includes("God Node")),
+  "must NOT report P0 God Node when diff only modifies Services/NewWorker.mjs, not bench/measure.mjs or Services/OtherService.cs"
+);
+
+// Case 2: Editing bench/measure.mjs itself must NOT trigger P0 God Node hazard
+const benchOnlyDiff = `
+diff --git a/bench/measure.mjs b/bench/measure.mjs
+--- a/bench/measure.mjs
++++ b/bench/measure.mjs
+@@ -1,2 +1,3 @@
++function runBenchmark() { return 42; }
+`;
+const benchOnlyReview = await reviewCode({
+  diff: benchOnlyDiff,
+  commitMessage: "test(bench): update benchmark harness",
+  cwd: tempRepo
+});
+ok(
+  !benchOnlyReview.findings.some(f => f.severity === "P0" && f.rule.includes("God Node")),
+  "must NOT report P0 God Node for non-production bench/ file"
+);
+
 // Cleanup
 fs.rmSync(tempRepo, { recursive: true, force: true });
 

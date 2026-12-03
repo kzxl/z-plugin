@@ -112,6 +112,30 @@ async function lookupBrainGotchas(files) {
 
 const COMPOSITION_ROOT_RE = /(?:Program|Startup|Registrar|Bootstrapper|ServiceCollectionExtensions?|ServiceExtensions?|Module|Router|ContainerConfig|Registry)\.(?:cs|ts|js|jsx|tsx)$/i;
 const COMPOSITION_DIR_RE = /(?:^|\/|\\)(?:Composition|Bootstrap|Registrations?|DI|Setup)(?:$|\/|\\)/i;
+const TEST_FILE_RE = /(?:test|spec)s?[\/\._-]|(?:tests?|specs?)\.(?:cs|ts|js|jsx|tsx|py)$|Tests\.cs$/i;
+const NON_PROD_BLAST_RE = /(?:^|\/)(?:bench|tests?|__tests__|specs?|fixtures?)\//i;
+
+function normRelPath(p) {
+  return String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function isNonProdBlastPath(filePath) {
+  const norm = normRelPath(filePath);
+  return !norm || NON_PROD_BLAST_RE.test(norm) || TEST_FILE_RE.test(norm);
+}
+
+function matchesModifiedFile(definingFile, candidateFiles) {
+  const defNorm = normRelPath(definingFile).toLowerCase();
+  if (!defNorm) return false;
+  for (const cand of candidateFiles) {
+    const cNorm = normRelPath(cand).toLowerCase();
+    if (!cNorm) continue;
+    if (defNorm === cNorm || defNorm.endsWith('/' + cNorm) || cNorm.endsWith('/' + defNorm)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Safely analyze Blast Radius & God Node sensitivity via z-token call graph
@@ -130,16 +154,26 @@ async function analyzeBlastRadius(files, addedLines, cwd) {
     if (typeof getBlastRadiusFn !== 'function') return blastFindings;
 
     const targetSymbols = new Set();
+    const symbolFiles = new Map();
+    const addTargetSymbol = (sym, file) => {
+      if (!sym) return;
+      targetSymbols.add(sym);
+      if (!symbolFiles.has(sym)) symbolFiles.set(sym, new Set());
+      if (file) symbolFiles.get(sym).add(normRelPath(file));
+    };
+
     for (const l of addedLines) {
+      if (isNonProdBlastPath(l.file)) continue;
       const code = l.code;
       const methodMatch = code.match(/(?:public|private|protected|internal|static|async|virtual|override)\s+(?:[\w<>[\],.?*&]+\s+)+([A-Za-z_$][\w$]*)\s*\(/);
-      if (methodMatch) targetSymbols.add(methodMatch[1]);
+      if (methodMatch) addTargetSymbol(methodMatch[1], l.file);
       const fnMatch = code.match(/\b(?:function|def|defp|defn|func|fn)\s+([A-Za-z_$][\w$]*)/);
-      if (fnMatch) targetSymbols.add(fnMatch[1]);
+      if (fnMatch) addTargetSymbol(fnMatch[1], l.file);
       const clsMatch = code.match(/\b(?:class|interface|record)\s+([A-Za-z_$][\w$]*)/);
-      if (clsMatch) targetSymbols.add(clsMatch[1]);
+      if (clsMatch) addTargetSymbol(clsMatch[1], l.file);
     }
 
+    const prodModifiedFiles = (files || []).map(normRelPath).filter(f => !isNonProdBlastPath(f));
     const analyzed = new Set();
     for (const sym of targetSymbols) {
       if (analyzed.has(sym.toLowerCase())) continue;
@@ -147,16 +181,23 @@ async function analyzeBlastRadius(files, addedLines, cwd) {
 
       const res = getBlastRadiusFn(cwd, sym);
       if (res && !res.error) {
-        const definingFiles = res.definingFiles || [];
-        const isCompositionRoot = definingFiles.some(f => COMPOSITION_ROOT_RE.test(path.basename(f)) || COMPOSITION_DIR_RE.test(f)) ||
-          files.some(f => COMPOSITION_ROOT_RE.test(path.basename(f)) || COMPOSITION_DIR_RE.test(f));
+        const definingFiles = (res.definingFiles || []).map(normRelPath);
+        const touchedForSym = symbolFiles.get(sym);
+        const scopedFiles = touchedForSym && touchedForSym.size > 0 ? touchedForSym : new Set(prodModifiedFiles);
+        const prodDefiningFiles = definingFiles.filter(
+          f => !isNonProdBlastPath(f) && matchesModifiedFile(f, scopedFiles)
+        );
+        if (prodDefiningFiles.length === 0) continue;
+
+        const isCompositionRoot = prodDefiningFiles.some(f => COMPOSITION_ROOT_RE.test(path.basename(f)) || COMPOSITION_DIR_RE.test(f)) ||
+          prodModifiedFiles.some(f => COMPOSITION_ROOT_RE.test(path.basename(f)) || COMPOSITION_DIR_RE.test(f));
 
         if (isCompositionRoot) {
           if (res.isGodNode || res.totalDegree >= 8) {
             blastFindings.push({
               severity: 'P2',
               category: 'BLAST_RADIUS',
-              file: definingFiles[0] || 'GRAPH',
+              file: prodDefiningFiles[0] || 'GRAPH',
               line: 1,
               rule: 'Composition Root Wiring Update (Graphify Blast Radius)',
               message: `Composition Root update: '${sym}' wires ${res.outDegree} dependencies (total degree ${res.totalDegree}, risk score ${res.riskScore ?? 0}/100). Exempt from P0 God Node check.`,
@@ -168,7 +209,7 @@ async function analyzeBlastRadius(files, addedLines, cwd) {
           blastFindings.push({
             severity: 'P0',
             category: 'BLAST_RADIUS',
-            file: definingFiles[0] || 'GRAPH',
+            file: prodDefiningFiles[0] || 'GRAPH',
             line: 1,
             rule: 'God Node Modification Hazard (Graphify Blast Radius)',
             message: `High architectural risk (Score: ${score}/100): '${sym}' is a God Node with total degree ${res.totalDegree} (calls/called by ${res.impactedSymbols?.length || 0} symbols across ${res.impactedFiles?.length || 0} files).`,
@@ -178,7 +219,7 @@ async function analyzeBlastRadius(files, addedLines, cwd) {
           blastFindings.push({
             severity: 'P1',
             category: 'BLAST_RADIUS',
-            file: definingFiles[0] || 'GRAPH',
+            file: prodDefiningFiles[0] || 'GRAPH',
             line: 1,
             rule: 'Wide Blast Radius Impact (Graphify Blast Radius)',
             message: `Wide blast radius: Modifying '${sym}' impacts ${res.impactedFiles.length} files (${res.impactedFiles.slice(0, 3).join(', ')}...).`,
@@ -195,7 +236,7 @@ async function analyzeBlastRadius(files, addedLines, cwd) {
               blastFindings.push({
                 severity: 'P1',
                 category: 'SECURITY',
-                file: definingFiles[0] || 'GRAPH',
+                file: prodDefiningFiles[0] || 'GRAPH',
                 line: 1,
                 rule: `Taint Sink Hazard (Graphify Data-Flow: ${worstSink.sinkType})`,
                 message: `Untrusted data-flow: Symbol '${sym}' reaches sensitive sink '${worstSink.sinkMethod}' (${worstSink.sinkType}) via [${worstSink.path.join(' -> ')}] without detected validation.`,
@@ -215,7 +256,6 @@ const UI_LINT_FILE_RE = /\.(tsx|jsx|html|vue|svelte|xaml|css|scss|cs)$/i;
 const WEB_UI_FILE_RE = /\.(tsx|jsx|html|vue|svelte|xaml|css|scss)$/i;
 const CANONICAL_UI_ERROR_RE = /^(?:AS-0[1-9](?:[a-z])?|AS-I1|AS-D[13]|AS-C[23])$/;
 const DESKTOP_CS_RULE_RE = /^AS-D[1-4]$/;
-const TEST_FILE_RE = /(?:test|spec)s?[\/\._-]|(?:tests?|specs?)\.(?:cs|ts|js|jsx|tsx|py)$|Tests\.cs$/i;
 
 /**
  * Lazy-load z-craft's canonical Anti-Slop linter from repo-relative or installed plugin paths.
