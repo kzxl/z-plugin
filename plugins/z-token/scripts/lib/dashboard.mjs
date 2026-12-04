@@ -830,16 +830,41 @@ export function renderDashboardHtml(metrics, opts = {}) {
     let currentUiState = "populated";
 
     function fmtTok(n) {
-      const val = Number(n || 0);
-      if (val >= 1_000_000) return (val / 1_000_000).toFixed(2) + "M";
-      if (val >= 1_000) return (val / 1_000).toFixed(1) + "k";
-      return String(Math.round(val));
+      const raw = Number(n || 0);
+      if (!Number.isFinite(raw)) return "0";
+      const sign = raw < 0 ? "-" : "";
+      const v = Math.abs(raw);
+      if (v >= 999_950_000_000) {
+        const t = v / 1e12;
+        return sign + (t >= 100 ? t.toFixed(0) : (t >= 10 ? t.toFixed(1) : t.toFixed(2))) + "T";
+      }
+      if (v >= 999_950_000) {
+        const b = v / 1e9;
+        return sign + (b >= 100 ? b.toFixed(0) : (b >= 10 ? b.toFixed(1) : b.toFixed(2))) + "B";
+      }
+      if (v >= 999_950) {
+        const m = v / 1e6;
+        return sign + (m >= 100 ? m.toFixed(1) : m.toFixed(2)) + "M";
+      }
+      if (v >= 1_000) return sign + (v / 1_000).toFixed(1) + "k";
+      return sign + Math.round(v);
+    }
+
+    function fmtInt(n) {
+      const raw = Math.round(Number(n || 0));
+      if (!Number.isFinite(raw)) return "0";
+      return String(raw).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
     }
 
     function fmtUsd(n) {
-      const val = Number(n || 0);
-      if (val < 0.01 && val > 0) return "<$0.01";
-      return "$" + val.toFixed(2);
+      const v = Number(n || 0);
+      if (!Number.isFinite(v)) return "$0.00";
+      const sign = v < 0 ? "-" : "";
+      const abs = Math.abs(v);
+      if (abs < 0.01 && abs > 0) return sign + "<$0.01";
+      const fixed = abs.toFixed(2);
+      const dot = fixed.indexOf(".");
+      return sign + "$" + fixed.slice(0, dot).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",") + fixed.slice(dot);
     }
 
     function esc(s) {
@@ -995,7 +1020,7 @@ export function renderDashboardHtml(metrics, opts = {}) {
           '<tr class="hover:opacity-90">' +
           '<td class="py-2 pr-3 font-mono font-medium" title="' + esc(s.fullId) + '">' + esc(s.id) + "</td>" +
           '<td class="py-2 px-3 font-mono">' + esc(s.model) + "</td>" +
-          '<td class="py-2 px-3 text-right tabular-nums">' + (s.steps || 0) + "</td>" +
+          '<td class="py-2 px-3 text-right tabular-nums">' + fmtInt(s.steps || 0) + "</td>" +
           '<td class="py-2 px-3 text-right tabular-nums">' + cmpBadge + "</td>" +
           '<td class="py-2 px-3 text-right tabular-nums muted-text">' + fmtTok(s.lastPromptTokens) + " / " + fmtTok(s.maxPromptTokens) + "</td>" +
           '<td class="py-2 px-3 text-right tabular-nums font-medium">' + fmtTok(s.totalTokens) + "</td>" +
@@ -1036,7 +1061,7 @@ export function renderDashboardHtml(metrics, opts = {}) {
       const roiBadgeEl = document.getElementById("usage-roi-badge");
       if (u.available && uw) {
         usageSubEl.textContent =
-          (u.sessionsTotal || 0) + " local transcripts (" + (u.cachedFiles || 0) + " cached, " + (u.parsedFiles || 0) + " parsed)" + (u.partial ? " · partial cold scan" : "");
+          fmtInt(u.sessionsTotal || 0) + " local transcripts (" + fmtInt(u.cachedFiles || 0) + " cached, " + fmtInt(u.parsedFiles || 0) + " parsed)" + (u.partial ? " · partial cold scan" : "");
         document.getElementById("usage-total-tokens").textContent = fmtTok(uw.totalTokens);
         document.getElementById("usage-token-split").textContent =
           "in " + fmtTok(uw.inputTokens) + " · out " + fmtTok(uw.outputTokens);
@@ -1053,9 +1078,9 @@ export function renderDashboardHtml(metrics, opts = {}) {
         document.getElementById("usage-roi-sub").textContent =
           fmtTok(w.savedTokens) + " saved vs " + fmtTok(uw.totalTokens) + " used";
         document.getElementById("usage-sessions-steps").textContent =
-          (uw.sessions || 0) + " / " + (uw.steps || 0);
+          fmtInt(uw.sessions || 0) + " / " + fmtInt(uw.steps || 0);
         document.getElementById("usage-avg-step").textContent =
-          (uw.toolCalls || 0) + " tools · avg " + fmtTok(uw.avgTokensPerStep || 0) + "/step";
+          fmtInt(uw.toolCalls || 0) + " tools · avg " + fmtTok(uw.avgTokensPerStep || 0) + "/step";
 
         const mixTotal = (uw.cacheReadTokens || 0) + (uw.inputTokens || 0) + (uw.outputTokens || 0) + (w.savedTokens || 0);
         const mixParts = [
@@ -1082,7 +1107,7 @@ export function renderDashboardHtml(metrics, opts = {}) {
               return (
                 "<tr>" +
                 '<td class="py-1.5 pr-3 font-mono font-medium">' + esc(m.model) + "</td>" +
-                '<td class="py-1.5 px-3 text-right tabular-nums">' + (m.steps || 0) + "</td>" +
+                '<td class="py-1.5 px-3 text-right tabular-nums">' + fmtInt(m.steps || 0) + "</td>" +
                 '<td class="py-1.5 px-3 text-right tabular-nums">' + fmtTok(m.inputTokens) + "</td>" +
                 '<td class="py-1.5 px-3 text-right tabular-nums text-emerald-400">' + ((m.cacheHitRate || 0) * 100).toFixed(1) + "%</td>" +
                 '<td class="py-1.5 px-3 text-right tabular-nums">' + fmtTok(m.outputTokens) + "</td>" +
@@ -1100,7 +1125,7 @@ export function renderDashboardHtml(metrics, opts = {}) {
               const pct = Math.max(4, Math.round(((t.calls || 0) / maxToolCalls) * 100));
               return (
                 '<div class="space-y-0.5">' +
-                '<div class="flex justify-between text-xs"><span class="font-mono truncate">' + esc(t.tool) + '</span><span class="tabular-nums font-medium">' + t.calls + "</span></div>" +
+                '<div class="flex justify-between text-xs"><span class="font-mono truncate">' + esc(t.tool) + '</span><span class="tabular-nums font-medium">' + fmtInt(t.calls) + "</span></div>" +
                 '<div class="w-full h-1 rounded surface-subtle overflow-hidden"><div class="h-full bar-input rounded" style="width:' + pct + '%"></div></div>' +
                 "</div>"
               );
@@ -1196,17 +1221,17 @@ export function renderDashboardHtml(metrics, opts = {}) {
 
       document.getElementById("kpi-saved-tokens").textContent = fmtTok(w.savedTokens);
       document.getElementById("kpi-saved-sub").textContent =
-        w.blockedCalls + " blocked calls · " + Math.round((w.blockedBytes || 0) / 1024) + " KB kept out";
+        fmtInt(w.blockedCalls) + " blocked calls · " + fmtInt(Math.round((w.blockedBytes || 0) / 1024)) + " KB kept out";
 
       document.getElementById("kpi-diet-tokens").textContent = fmtTok(METRICS.diet.estTokens) + " tok";
       document.getElementById("kpi-diet-sub").textContent =
-        METRICS.diet.skills + " skills · Rules: " + fmtTok(METRICS.diet.rulesTokens) + " · MCP: " + fmtTok(METRICS.diet.schemaTokens);
+        fmtInt(METRICS.diet.skills) + " skills · Rules: " + fmtTok(METRICS.diet.rulesTokens) + " · MCP: " + fmtTok(METRICS.diet.schemaTokens);
 
       if (METRICS.brain.available) {
-        document.getElementById("kpi-brain-atoms").textContent = String(METRICS.brain.totalAtoms) + " atoms";
+        document.getElementById("kpi-brain-atoms").textContent = fmtInt(METRICS.brain.totalAtoms) + " atoms";
         document.getElementById("kpi-brain-sub").textContent =
-          METRICS.brain.verifiedFacts + " verified facts · " + METRICS.brain.totalObservations + " session logs"
-          + " · " + ((METRICS.brain.edits || {}).editsToday || 0) + " edits today";
+          fmtInt(METRICS.brain.verifiedFacts) + " verified facts · " + fmtInt(METRICS.brain.totalObservations) + " session logs"
+          + " · " + fmtInt((METRICS.brain.edits || {}).editsToday || 0) + " edits today";
       } else {
         document.getElementById("kpi-brain-atoms").textContent = "Offline";
         document.getElementById("kpi-brain-sub").textContent = "No brain.sqlite detected";
@@ -1269,9 +1294,9 @@ export function renderDashboardHtml(metrics, opts = {}) {
             return (
               "<tr>" +
               '<td class="py-2 pr-3 font-mono font-medium">' + esc(t.tool) + "</td>" +
-              '<td class="py-2 px-3 text-right tabular-nums">' + t.calls + "</td>" +
+              '<td class="py-2 px-3 text-right tabular-nums">' + fmtInt(t.calls) + "</td>" +
               '<td class="py-2 px-3 text-right tabular-nums">' + fmtTok(t.outTokens) + "</td>" +
-              '<td class="py-2 pl-3 text-right muted-text tabular-nums">' + t.avgMs + " ms</td>" +
+              '<td class="py-2 pl-3 text-right muted-text tabular-nums">' + fmtInt(t.avgMs) + " ms</td>" +
               "</tr>"
             );
           })

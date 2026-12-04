@@ -9,6 +9,8 @@
  * - Mock-DOM safe ES5 controller script for bench/panel-test.mjs.
  */
 
+import { fmtTok, fmtInt, fmtUsd } from "./usage-reader.mjs";
+
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;",
@@ -19,11 +21,9 @@ function esc(s) {
   }[c]));
 }
 
-function fmtTok(tokens) {
-  const n = Number(tokens || 0);
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(Math.round(n));
+function fmtApproxUsd(v) {
+  const s = fmtUsd(v);
+  return s.startsWith("<") || s.startsWith("-<") ? s : `~${s}`;
 }
 
 export function renderPanelHtml(initialMetrics, opts = {}) {
@@ -47,9 +47,9 @@ export function renderPanelHtml(initialMetrics, opts = {}) {
   const modelRows = (u.byModel || [])
     .map(
       (mod) =>
-        `<li><div class="row-l"><span class="row-t" title="${esc(mod.model)}">${esc(mod.model)}</span><span class="row-s">${
+        `<li><div class="row-l"><span class="row-t" title="${esc(mod.model)}">${esc(mod.model)}</span><span class="row-s">${fmtInt(
           mod.steps || 0
-        } steps · ~$${Number(mod.estCostUsd || 0).toFixed(2)}</span></div><div class="row-r">${fmtTok(
+        )} steps · ${fmtApproxUsd(mod.estCostUsd || 0)}</span></div><div class="row-r">${fmtTok(
           mod.totalTokens || 0
         )}<span class="row-rs">${Math.round(Number(mod.cacheHitRate || 0) * 100)}% cache</span></div></li>`
     )
@@ -304,7 +304,7 @@ li:last-child{border-bottom:0}
           <div class="ring-meta">
             <div class="ring-k">Cache Hit</div>
             <div class="ring-v v-jade" id="cacheHit">${u.available ? `${(Number(u.cacheHitRate || 0) * 100).toFixed(1)}%` : "0.0%"}</div>
-            <div class="ring-u" id="cacheSaved">saved ~$${Number(u.cacheSavedUsd || 0).toFixed(2)}</div>
+            <div class="ring-u" id="cacheSaved">saved ${fmtApproxUsd(u.cacheSavedUsd || 0)}</div>
           </div>
         </div>
       </div>
@@ -315,22 +315,22 @@ li:last-child{border-bottom:0}
         <div class="card">
           <div class="k">Actual Tokens</div>
           <div class="v" id="actualTok">${u.available ? fmtTok(u.totalTokens || 0) : "0"}</div>
-          <div class="u" id="actualSub">${u.sessions || 0} sess · ${u.steps || 0} steps</div>
+          <div class="u" id="actualSub">${fmtInt(u.sessions || 0)} sess · ${fmtInt(u.steps || 0)} steps</div>
         </div>
         <div class="card">
           <div class="k">Est. API Cost</div>
-          <div class="v v-steel" id="estCost">~$${Number(u.estCostUsd || 0).toFixed(2)}</div>
-          <div class="u" id="toolTotal">${u.toolCalls || 0} tool calls</div>
+          <div class="v v-steel" id="estCost">${fmtApproxUsd(u.estCostUsd || 0)}</div>
+          <div class="u" id="toolTotal">${fmtInt(u.toolCalls || 0)} tool calls</div>
         </div>
         <div class="card">
           <div class="k">Guard Kept Out</div>
           <div class="v v-jade" id="hero">${fmtTok(savedTok)}</div>
-          <div class="u" id="heroSub">${m.blockedCalls || 0} blocked call${m.blockedCalls === 1 ? "" : "s"}${u.available ? ` · ${u.savedVsUsedPct}% avoided` : ""}</div>
+          <div class="u" id="heroSub">${fmtInt(m.blockedCalls || 0)} blocked call${m.blockedCalls === 1 ? "" : "s"}${u.available ? ` · ${u.savedVsUsedPct}% avoided` : ""}</div>
         </div>
         <div class="card">
           <div class="k">Session Tax</div>
           <div class="v" id="taxKpi">${fmtTok(d.estTokens || 0)}</div>
-          <div class="u" id="taxSub">${d.skills || 0} skills · per turn</div>
+          <div class="u" id="taxSub">${fmtInt(d.skills || 0)} skills · per turn</div>
         </div>
       </div>
 
@@ -408,10 +408,10 @@ li:last-child{border-bottom:0}
       </div>
 
       <div id="pane-guard" class="pane-hidden nt-guard">
-        <div class="kpis" style="grid-template-columns:1fr 1fr">
-          <div class="card"><div class="k">Blocks</div><div class="v" id="blocks">${m.blockedCalls || 0}</div></div>
-          <div class="card"><div class="k">Files</div><div class="v" id="files">${m.files || 0}</div></div>
-          <div class="card"><div class="k">Tool calls</div><div class="v" id="calls">${m.toolCalls || 0}</div></div>
+        <div class="kpis" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr)">
+          <div class="card"><div class="k">Blocks</div><div class="v" id="blocks">${fmtInt(m.blockedCalls || 0)}</div></div>
+          <div class="card"><div class="k">Files</div><div class="v" id="files">${fmtInt(m.files || 0)}</div></div>
+          <div class="card"><div class="k">Tool calls</div><div class="v" id="calls">${fmtInt(m.toolCalls || 0)}</div></div>
           <div class="card"><div class="k">Tool output</div><div class="v" id="output">${fmtTok((m.outChars || 0) / 3.6)}</div><div class="u">tokens</div></div>
         </div>
         <div class="sec">
@@ -464,10 +464,43 @@ li:last-child{border-bottom:0}
   }
   function fmt(chars) { return fmtTok(chars / 3.6); }
   function fmtTok(t) {
-    var n = Number(t || 0);
-    if (n >= 1000000) return (n / 1000000).toFixed(2) + "M";
-    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
-    return String(Math.round(n));
+    var raw = Number(t || 0);
+    if (!isFinite(raw)) return "0";
+    var sign = raw < 0 ? "-" : "";
+    var v = Math.abs(raw);
+    if (v >= 999950000000) {
+      var tr = v / 1e12;
+      return sign + (tr >= 100 ? tr.toFixed(0) : (tr >= 10 ? tr.toFixed(1) : tr.toFixed(2))) + "T";
+    }
+    if (v >= 999950000) {
+      var bi = v / 1e9;
+      return sign + (bi >= 100 ? bi.toFixed(0) : (bi >= 10 ? bi.toFixed(1) : bi.toFixed(2))) + "B";
+    }
+    if (v >= 999950) {
+      var mi = v / 1e6;
+      return sign + (mi >= 100 ? mi.toFixed(1) : mi.toFixed(2)) + "M";
+    }
+    if (v >= 1000) return sign + (v / 1000).toFixed(1) + "k";
+    return sign + Math.round(v);
+  }
+  function fmtInt(n) {
+    var raw = Math.round(Number(n || 0));
+    if (!isFinite(raw)) return "0";
+    return String(raw).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+  }
+  function fmtUsd(u) {
+    var v = Number(u || 0);
+    if (!isFinite(v)) return "$0.00";
+    var sign = v < 0 ? "-" : "";
+    var abs = Math.abs(v);
+    if (abs > 0 && abs < 0.01) return sign + "<$0.01";
+    var fixed = abs.toFixed(2);
+    var dot = fixed.indexOf(".");
+    return sign + "$" + fixed.slice(0, dot).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",") + fixed.slice(dot);
+  }
+  function fmtApproxUsd(u) {
+    var s = fmtUsd(u);
+    return (s.indexOf("<") === 0 || s.indexOf("-<") === 0) ? s : "~" + s;
   }
   function fmtAgo(ms) {
     if (!ms) return "-";
@@ -577,7 +610,7 @@ li:last-child{border-bottom:0}
           var cpTxt = s.compactions ? " · " + s.compactions + " compact" : "";
           return '<li class="sess-item' + (isSel ? " selected" : "") + '" data-session-id="' + esc(s.fullId) + '">' +
             '<div class="row-l"><span class="row-t" title="' + esc(s.fullId) + '">' + esc(s.id) + " · " + esc(s.model) +
-            '</span><span class="row-s">' + s.steps + " steps" + cpTxt + " · " + fmtAgo(s.lastAt) + " · ~$" + Number(s.estCostUsd || 0).toFixed(2) +
+            '</span><span class="row-s">' + fmtInt(s.steps) + " steps" + cpTxt + " · " + fmtAgo(s.lastAt) + " · " + fmtApproxUsd(s.estCostUsd) +
             '</span></div><div class="row-r">' + fmtTok(s.totalTokens) +
             '<span class="row-rs">' + Math.round(Number(s.cacheHitRate || 0) * 100) + '% cache</span></div></li>';
         }).join("") + "</ul>"
@@ -634,7 +667,7 @@ li:last-child{border-bottom:0}
       setHtml("ctxChartWrap", '<div class="empty">No token steps in transcript.</div>');
     }
 
-    setText("stepsMeta", steps.length + " / " + detail.totalSteps + " steps");
+    setText("stepsMeta", fmtInt(steps.length) + " / " + fmtInt(detail.totalSteps) + " steps");
     var recentSteps = steps.slice(-20).reverse();
     setHtml("stepsWrap", recentSteps.length
       ? '<table class="step-table"><thead><tr><th>#</th><th>Model</th><th class="step-num">Ctx</th><th class="step-num">Cache</th><th class="step-num">Out</th></tr></thead><tbody>' +
@@ -642,7 +675,7 @@ li:last-child{border-bottom:0}
           var badge = st.isCheckpoint ? ' <span class="tag-cp">CP</span>' : (st.isCacheMiss ? ' <span class="tag-miss">MISS</span>' : "");
           var toolInfo = st.tools && st.tools.length ? ' · ' + st.tools.slice(0, 2).join(", ") : "";
           return '<tr title="' + esc(st.model + toolInfo) + '">' +
-            '<td>' + st.idx + badge + '</td>' +
+            '<td>' + fmtInt(st.idx) + badge + '</td>' +
             '<td class="row-t" style="max-width:110px">' + esc(st.model) + '</td>' +
             '<td class="step-num">' + fmtTok(st.promptTokens) + '</td>' +
             '<td class="step-num">' + Math.round((st.cacheHitRate || 0) * 100) + '%</td>' +
@@ -674,19 +707,19 @@ li:last-child{border-bottom:0}
     var winLabel = (d.days === 0) ? "Today (since 00:00)" : ((d.days === 30) ? "Last 30 days" : ((d.days === 7) ? "Last 7 days" : "Last 24 hours"));
     setText("winSub", winLabel + " · updated " + new Date(d.updatedAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
     setText("hero", fmt(d.blockedBytes));
-    setText("heroSub", d.blockedCalls + " blocked" +
+    setText("heroSub", fmtInt(d.blockedCalls) + " blocked" +
       (d.avgBytes > 0 ? " · avg " + fmt(d.avgBytes) : "") +
       (u.available ? " · " + Number(u.savedVsUsedPct || 0).toFixed(1) + "% avoided" : " · upper bound"));
     setText("actualTok", u.available ? fmtTok(u.totalTokens || 0) : "0");
     var avgStep = u.avgTokensPerStep ? " · avg " + fmtTok(u.avgTokensPerStep) + "/step" : "";
-    setText("actualSub", (u.sessions || 0) + " sess · " + (u.steps || 0) + " steps" + avgStep);
+    setText("actualSub", fmtInt(u.sessions || 0) + " sess · " + fmtInt(u.steps || 0) + " steps" + avgStep);
     var cachePct = u.available ? Number(u.cacheHitRate || 0) * 100 : 0;
     setText("cacheHit", cachePct.toFixed(1) + "%");
-    setText("cacheSaved", "saved ~$" + Number(u.cacheSavedUsd || 0).toFixed(2) + " via cache");
-    setText("estCost", "~$" + Number(u.estCostUsd || 0).toFixed(2));
-    setText("toolTotal", (u.toolCalls || 0) + " tool calls");
+    setText("cacheSaved", "saved " + fmtApproxUsd(u.cacheSavedUsd) + " via cache");
+    setText("estCost", fmtApproxUsd(u.estCostUsd));
+    setText("toolTotal", fmtInt(u.toolCalls || 0) + " tool calls");
     setText("taxKpi", fmtTok(diet.estTokens || 0));
-    setText("taxSub", (diet.skills || 0) + " skills · per turn");
+    setText("taxSub", fmtInt(diet.skills || 0) + " skills · per turn");
 
     var latest = u.latestSession || null;
     var ctxLast = latest ? Number(latest.lastPromptTokens || 0) : 0;
@@ -724,7 +757,7 @@ li:last-child{border-bottom:0}
     setHtml("modelsWrap", models.length
       ? "<ul>" + models.map(function (mod) {
           return '<li><div class="row-l"><span class="row-t" title="' + esc(mod.model) + '">' + esc(mod.model) +
-            '</span><span class="row-s">' + (mod.steps || 0) + " steps · ~$" + Number(mod.estCostUsd || 0).toFixed(2) +
+            '</span><span class="row-s">' + fmtInt(mod.steps || 0) + " steps · " + fmtApproxUsd(mod.estCostUsd) +
             '</span></div><div class="row-r">' + fmtTok(mod.totalTokens) +
             '<span class="row-rs">' + Math.round(Number(mod.cacheHitRate || 0) * 100) + '% cache</span></div></li>';
         }).join("") + "</ul>"
@@ -736,23 +769,23 @@ li:last-child{border-bottom:0}
       ? "<ul>" + tools.map(function (t) {
           var w = Math.max(4, Math.round((Number(t.calls || 0) / maxTool) * 100));
           return '<li><div class="row-l"><span class="row-t">' + esc(t.tool) +
-            '</span></div><div class="tbar-wrap"><div class="tbar-fill" style="width:' + w + '%"></div></div><div class="row-r">' + t.calls + "</div></li>";
+            '</span></div><div class="tbar-wrap"><div class="tbar-fill" style="width:' + w + '%"></div></div><div class="row-r">' + fmtInt(t.calls) + "</div></li>";
         }).join("") + "</ul>"
       : '<div class="empty">No tool calls recorded.</div>');
 
-    setText("dietSummary", fmtTok(diet.estTokens || 0) + " tok/turn (" + (diet.skills || 0) + " skills)");
+    setText("dietSummary", fmtTok(diet.estTokens || 0) + " tok/turn (" + fmtInt(diet.skills || 0) + " skills)");
     var dGroups = diet.groups || [];
     setHtml("dietWrap", dGroups.length
       ? "<ul>" + dGroups.slice(0, 6).map(function (g) {
-          return '<li><div class="row-l"><span class="row-t">' + esc(g.label) + '</span><span class="row-s">' + (g.items || 0) + ' items</span></div><div class="row-r">' + fmtTok(g.tokens) + '</div></li>';
+          return '<li><div class="row-l"><span class="row-t">' + esc(g.label) + '</span><span class="row-s">' + fmtInt(g.items || 0) + ' items</span></div><div class="row-r">' + fmtTok(g.tokens) + '</div></li>';
         }).join("") + "</ul>"
       : '<div class="empty">No permanent context diet items detected.</div>');
 
     renderSessionsList(d);
 
-    setText("blocks", d.blockedCalls);
-    setText("files", d.files);
-    setText("calls", d.toolCalls);
+    setText("blocks", Number(d.blockedCalls || 0) >= 1000 ? fmtInt(d.blockedCalls) : d.blockedCalls);
+    setText("files", Number(d.files || 0) >= 1000 ? fmtInt(d.files) : d.files);
+    setText("calls", Number(d.toolCalls || 0) >= 1000 ? fmtInt(d.toolCalls) : d.toolCalls);
     setText("output", fmt(d.outChars));
     setHtml("recentWrap", (!d.recent || !d.recent.length)
       ? '<div class="empty">Nothing blocked in this period.</div>'

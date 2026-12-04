@@ -36,15 +36,6 @@ try {
   version = JSON.parse(fs.readFileSync(path.join(here, "..", ".zcode-plugin", "plugin.json"), "utf8")).version;
 } catch {}
 
-function esc(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-
-function fmtTokens(chars) {
-  const t = chars / 3.6;
-  return t >= 1000 ? `${(t / 1000).toFixed(1)}k` : String(Math.round(t));
-}
-
 // The panel is an MCP App: the host reads this resource and renders the HTML in
 // a sandboxed iframe. Content is rebuilt on every read, so reopening it is a
 // refresh. No conversation tokens are involved.

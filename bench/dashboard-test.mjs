@@ -183,6 +183,8 @@ try {
   // Verify HTML rendering & 4-State Matrix + Anti-Slop invariants
   const html = renderDashboardHtml(metrics, { title: "Z-Plugin Telemetry Dashboard" });
   assert.ok(html.includes('id="win-today"'), "Must render Today window button");
+  assert.ok(html.includes("function fmtInt"), "Must include fmtInt digit-grouping helper");
+  assert.ok(html.includes('"B"') && html.includes('"T"'), "Must include B/T compact unit scaling");
   assert.ok(html.includes('id="actual-usage-section"'), "Must render Actual Usage section");
   assert.ok(html.includes('id="health-alerts-bar"'), "Must render Health Alerts bar");
   assert.ok(html.includes('id="usage-mix-bar"'), "Must render Token Composition segmented bar");
@@ -198,10 +200,19 @@ try {
   assert.ok(html.includes('id="edit-recent-list"'), "Must render recent edits container");
   assert.strictEqual(/#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/.test(html), false, "Must contain ZERO hardcoded hex colors (R_ANTI_SLOP)");
 
-  // Compile embedded inline <script> via vm.Script to guarantee zero browser JS syntax errors
+  // Compile embedded inline <script> via vm.Script and verify runtime formatters
   const inlineScripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.strictEqual(inlineScripts.length, 1, "Must include 1 inline dashboard controller script");
   new vm.Script(inlineScripts[0][1]);
+  const stubEl = () => ({ className: "", textContent: "", innerHTML: "", value: "10", style: {}, classList: { toggle() {} }, addEventListener() {} });
+  const dashFns = vm.runInNewContext(inlineScripts[0][1] + "\n;({ fmtTok, fmtInt, fmtUsd });", {
+    document: { getElementById: stubEl, addEventListener: () => {} },
+    window: {},
+    setInterval: () => {},
+  });
+  assert.strictEqual(dashFns.fmtTok(9_724_600_000), "9.72B");
+  assert.strictEqual(dashFns.fmtInt(60404), "60,404");
+  assert.strictEqual(dashFns.fmtUsd(1234.56), "$1,234.56");
 
   // Verify ephemeral HTTP server (/ and /api/metrics) with clean shutdown
   const srv = await startDashboardServer({

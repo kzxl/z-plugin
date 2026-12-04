@@ -102,6 +102,9 @@ try {
     collectUsageMetrics,
     formatUsageTerminalSummary,
     readSessionSteps,
+    fmtTok,
+    fmtInt,
+    fmtUsd,
   } = await import("../plugins/z-token/scripts/lib/usage-reader.mjs");
 
   // 1. Cold parse across 3 conversations
@@ -335,6 +338,24 @@ try {
   assert.strictEqual(mToday.windows.d1.steps, 2, "rolling 24h must include yesterday 22:00 + today 10:00");
   assert.strictEqual(mToday.windows.today.steps, 1, "today window must include only steps since local 00:00");
   assert.strictEqual(mToday.windows.today.totalTokens, 2050);
+
+  // 11. Compact token unit scaling (k/M/B/T) and thousand-digit grouping
+  assert.strictEqual(fmtTok(0), "0");
+  assert.strictEqual(fmtTok(999), "999");
+  assert.strictEqual(fmtTok(10_450), "10.4k");
+  assert.strictEqual(fmtTok(999_949), "999.9k");
+  assert.strictEqual(fmtTok(999_950), "1.00M");
+  assert.strictEqual(fmtTok(369_130_000), "369.1M");
+  assert.strictEqual(fmtTok(9_724_600_000), "9.72B");
+  assert.strictEqual(fmtTok(12_742_370_000), "12.7B");
+  assert.strictEqual(fmtTok(1_250_000_000_000), "1.25T");
+  assert.strictEqual(fmtInt(563), "563");
+  assert.strictEqual(fmtInt(60404), "60,404");
+  assert.strictEqual(fmtInt(1234567), "1,234,567");
+  assert.strictEqual(fmtUsd(0), "$0.00");
+  assert.strictEqual(fmtUsd(0.002), "<$0.01");
+  assert.strictEqual(fmtUsd(3.42), "$3.42");
+  assert.strictEqual(fmtUsd(1234.56), "$1,234.56");
 
   console.log("  ok   incremental byte-offset, partial-line safety, truncation fallback, >4MB OOM guard, maxWallMs budget, cache cap, ttlMs coalescing, and today window verified");
   console.log("\nusage-reader test passed");

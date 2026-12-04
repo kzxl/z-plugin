@@ -941,21 +941,46 @@ export function readSessionSteps(convId, opts = {}) {
   };
 }
 
-function fmtTok(n) {
-  const val = Number(n || 0);
-  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2)}M`;
-  if (val >= 1_000) return `${(val / 1_000).toFixed(1)}k`;
-  return String(Math.round(val));
+export function fmtTok(n) {
+  const raw = Number(n || 0);
+  if (!Number.isFinite(raw)) return "0";
+  const sign = raw < 0 ? "-" : "";
+  const v = Math.abs(raw);
+  if (v >= 999_950_000_000) {
+    const t = v / 1e12;
+    return `${sign}${t >= 100 ? t.toFixed(0) : t >= 10 ? t.toFixed(1) : t.toFixed(2)}T`;
+  }
+  if (v >= 999_950_000) {
+    const b = v / 1e9;
+    return `${sign}${b >= 100 ? b.toFixed(0) : b >= 10 ? b.toFixed(1) : b.toFixed(2)}B`;
+  }
+  if (v >= 999_950) {
+    const m = v / 1e6;
+    return `${sign}${m >= 100 ? m.toFixed(1) : m.toFixed(2)}M`;
+  }
+  if (v >= 1_000) return `${sign}${(v / 1_000).toFixed(1)}k`;
+  return `${sign}${Math.round(v)}`;
+}
+
+export function fmtInt(n) {
+  const raw = Math.round(Number(n || 0));
+  if (!Number.isFinite(raw)) return "0";
+  return String(raw).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
 function fmtPct(ratio) {
   return `${(Number(ratio || 0) * 100).toFixed(1)}%`;
 }
 
-function fmtUsd(usd) {
-  const val = Number(usd || 0);
-  if (val > 0 && val < 0.01) return "<$0.01";
-  return `$${val.toFixed(2)}`;
+export function fmtUsd(usd) {
+  const v = Number(usd || 0);
+  if (!Number.isFinite(v)) return "$0.00";
+  const sign = v < 0 ? "-" : "";
+  const abs = Math.abs(v);
+  if (abs > 0 && abs < 0.01) return `${sign}<$0.01`;
+  const fixed = abs.toFixed(2);
+  const dot = fixed.indexOf(".");
+  return `${sign}$${fixed.slice(0, dot).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${fixed.slice(dot)}`;
 }
 
 export function formatUsageTerminalSummary(dashboardMetrics, opts = {}) {
@@ -978,7 +1003,7 @@ export function formatUsageTerminalSummary(dashboardMetrics, opts = {}) {
 
   if (usage?.available && uw) {
     lines.push(
-      `Actual Usage : ${fmtTok(uw.totalTokens)} tok (${uw.sessions} sessions, ${uw.steps} steps, ${uw.toolCalls} tools)`
+      `Actual Usage : ${fmtTok(uw.totalTokens)} tok (${fmtInt(uw.sessions)} sessions, ${fmtInt(uw.steps)} steps, ${fmtInt(uw.toolCalls)} tools)`
     );
     lines.push(
       `  Breakdown  : in ${fmtTok(uw.inputTokens)} | cache ${fmtTok(uw.cacheReadTokens)} (${fmtPct(uw.cacheHitRate)}) | out ${fmtTok(uw.outputTokens)}`
@@ -996,7 +1021,7 @@ export function formatUsageTerminalSummary(dashboardMetrics, opts = {}) {
     const roiDenom = saved + totalConsumed;
     const roiPct = roiDenom > 0 ? ` (${((saved / roiDenom) * 100).toFixed(1)}% avoided)` : "";
     lines.push(
-      `Z-Token Guard: ${fmtTok(saved)} tok saved (${lw.blockedCalls} blocks, ${lw.toolCalls} compact tools)${roiPct}`
+      `Z-Token Guard: ${fmtTok(saved)} tok saved (${fmtInt(lw.blockedCalls)} blocks, ${fmtInt(lw.toolCalls)} compact tools)${roiPct}`
     );
   }
 
@@ -1013,15 +1038,15 @@ export function formatUsageTerminalSummary(dashboardMetrics, opts = {}) {
   if (uw?.byTool?.length) {
     const topTools = uw.byTool
       .slice(0, 5)
-      .map((t) => `${t.tool}(${t.calls})`)
+      .map((t) => `${t.tool}(${fmtInt(t.calls)})`)
       .join(", ");
     lines.push(`Top Tools    : ${topTools}`);
   }
 
   if (diet || brain) {
     const parts = [];
-    if (diet) parts.push(`Session Tax: ${fmtTok(diet.estTokens)} tok/turn (${diet.skills} skills)`);
-    if (brain?.available) parts.push(`Z-Brain: ${brain.totalAtoms} atoms (${brain.verifiedFacts} verified)`);
+    if (diet) parts.push(`Session Tax: ${fmtTok(diet.estTokens)} tok/turn (${fmtInt(diet.skills)} skills)`);
+    if (brain?.available) parts.push(`Z-Brain: ${fmtInt(brain.totalAtoms)} atoms (${fmtInt(brain.verifiedFacts)} verified)`);
     if (parts.length) lines.push(parts.join(" | "));
   }
 

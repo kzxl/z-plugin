@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fmtTok, fmtInt } from "./usage-reader.mjs";
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const CHARS_PER_TOKEN = 3.6;
@@ -67,8 +68,7 @@ export function readLedger(days = 1) {
 }
 
 function formatTokens(n) {
-  const tokens = Math.round(n / CHARS_PER_TOKEN);
-  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
+  return fmtTok(Math.round(n / CHARS_PER_TOKEN));
 }
 
 export function savingsReport(days = 1) {
@@ -96,8 +96,8 @@ export function savingsReport(days = 1) {
   lines.push(`zero-token ledger — last ${days} day(s)`);
   lines.push(`file: ${ledgerPath()}`);
   lines.push("");
-  lines.push(`Blocked calls: ${denies.length}`);
-  lines.push(`Warned calls: ${warns.length}`);
+  lines.push(`Blocked calls: ${fmtInt(denies.length)}`);
+  lines.push(`Warned calls: ${fmtInt(warns.length)}`);
   if (denies.length || warns.length) {
     if (blockedBytes > 0) {
       lines.push(`  bytes kept out of context: ${(blockedBytes / 1024).toFixed(0)} KB (~${formatTokens(blockedBytes)} tokens)`);
@@ -121,7 +121,7 @@ export function savingsReport(days = 1) {
   } else {
     for (const [tool, v] of [...byTool.entries()].sort((a, b) => b[1].out - a[1].out)) {
       lines.push(
-        `  ${tool.padEnd(8)} ${String(v.calls).padStart(4)} calls  ` +
+        `  ${tool.padEnd(8)} ${fmtInt(v.calls).padStart(4)} calls  ` +
           `out ${formatTokens(v.out)} tok  avg ${Math.round(v.ms / v.calls)} ms`
       );
     }

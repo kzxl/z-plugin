@@ -275,6 +275,48 @@ await tick();
 const win0Calls = sent.filter((m) => m.method === "tools/call");
 check("win0 Today button requests days=0", win0Calls.length === beforeWin0 + 1 && win0Calls[win0Calls.length - 1].params?.arguments?.days === 0);
 
+const win0Req = win0Calls[win0Calls.length - 1];
+handlers.message({
+  data: {
+    jsonrpc: "2.0",
+    id: win0Req.id,
+    result: {
+      structuredContent: {
+        days: 0,
+        blockedCalls: 1200,
+        blockedBytes: 4_320_000,
+        avgBytes: 3600,
+        files: 42,
+        toolCalls: 1500,
+        outChars: 18000,
+        recent: [],
+        usage: {
+          available: true,
+          sessions: 563,
+          steps: 60404,
+          totalTokens: 9_724_600_000,
+          cacheHitRate: 0.91,
+          estCostUsd: 1234.56,
+          cacheSavedUsd: 2450.5,
+          toolCalls: 12500,
+          avgTokensPerStep: 161000,
+          byModel: [],
+          byTool: [],
+          dailySeries: [],
+          recentSessions: [],
+          latestSession: null,
+        },
+        updatedAt: Date.now(),
+      },
+    },
+  },
+});
+await tick();
+await tick();
+check("formats >=1B tokens with B unit", el("actualTok").textContent === "9.72B", el("actualTok").textContent);
+check("formats integer step counts with thousand grouping", el("actualSub").textContent.includes("60,404 steps"), el("actualSub").textContent);
+check("formats USD cost and tool calls with thousand grouping", el("estCost").textContent === "~$1,234.56" && el("toolTotal").textContent === "12,500 tool calls");
+
 el("interval").value = "5000";
 el("interval").listeners.change();
 check("selecting an interval starts the timer", intervalMs === 5000, String(intervalMs));
