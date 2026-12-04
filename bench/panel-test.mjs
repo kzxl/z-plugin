@@ -154,7 +154,13 @@ const livePanel = await rpc("tools/call", { name: "diet", arguments: { scope: "p
 const liveUsage = livePanel.result?.structuredContent?.usage;
 check(
   "diet(scope=panel) returns live transcript usage",
-  Boolean(liveUsage?.available && liveUsage.totalTokens === 10450 && liveUsage.byModel?.[0]?.model === "gemini-4-neon-high")
+  Boolean(
+    liveUsage?.available &&
+      liveUsage.totalTokens === 10450 &&
+      liveUsage.byModel?.[0]?.model === "gemini-4-neon-high" &&
+      liveUsage.cacheSavedUsd > 0 &&
+      liveUsage.recentSessions?.length === 1
+  )
 );
 
 handlers.message({
@@ -175,11 +181,20 @@ handlers.message({
           available: true,
           sessions: 1,
           steps: 2,
+          inputTokens: 1500,
+          cacheReadTokens: 8500,
+          outputTokens: 450,
           totalTokens: 10450,
           cacheHitRate: 0.85,
           estCostUsd: 0.02,
+          cacheSavedUsd: 0.015,
+          avgTokensPerStep: 5225,
           savedVsUsedPct: 65.0,
-          byModel: [{ model: "gemini-4-neon-high", totalTokens: 10450, cacheHitRate: 0.85 }],
+          byModel: [{ model: "gemini-4-neon-high", steps: 2, totalTokens: 10450, cacheHitRate: 0.85, estCostUsd: 0.02 }],
+          byTool: [{ tool: "read_file", calls: 3 }],
+          dailySeries: [{ date: "2026-12-04", totalTokens: 10450, steps: 2 }],
+          recentSessions: [{ id: "conv-pan", fullId: "conv-panel", model: "gemini-4-neon-high", steps: 2, totalTokens: 10450, cacheHitRate: 0.85, estCostUsd: 0.02, lastPromptTokens: 10000, maxPromptTokens: 10000, lastAt: Date.now() }],
+          latestSession: { id: "conv-pan", fullId: "conv-panel", model: "gemini-4-neon-high", lastPromptTokens: 10000, maxPromptTokens: 10000, lastAt: Date.now() },
         },
         updatedAt: Date.now(),
       },
@@ -191,9 +206,16 @@ await tick();
 check("renders the refreshed hero", el("hero").textContent.includes("19.4k"), el("hero").textContent);
 check("renders actual usage tokens", el("actualTok").textContent.includes("10.4k"), el("actualTok").textContent);
 check("renders cache hit percentage", el("cacheHit").textContent === "85.0%", el("cacheHit").textContent);
-check("renders top model breakdown", /gemini-4-neon-high/.test(el("modelsWrap").innerHTML));
+check("renders token mix bar and daily sparkline", el("mixBar").innerHTML.includes("mix-seg") && el("dailySpark").innerHTML.includes("spark-bar"));
+check("renders top model and tool breakdown", /gemini-4-neon-high/.test(el("modelsWrap").innerHTML) && /read_file/.test(el("toolsWrap").innerHTML));
+check("renders recent sessions list", /conv-pan/.test(el("sessionsWrap").innerHTML));
 check("renders the refreshed blocks", el("blocks").textContent === 7, String(el("blocks").textContent));
 check("renders the refreshed file row", /a\.cs/.test(el("recentWrap").innerHTML));
+
+el("tab-sessions").listeners.click();
+check("tab-sessions activates sessions pane", el("pane-sessions").className === "" && el("pane-overview").className === "pane-hidden");
+el("tab-guard").listeners.click();
+check("tab-guard activates guard pane", el("pane-guard").className === "" && el("pane-sessions").className === "pane-hidden");
 
 const before = sent.filter((m) => m.method === "tools/call").length;
 el("reload").listeners.click();

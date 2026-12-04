@@ -121,6 +121,14 @@ try {
   assert.strictEqual(m1.windows.d1.toolCalls, 3);
   assert.ok(Math.abs(m1.windows.d1.cacheHitRate - 17400 / 20500) < 1e-6, "cacheHitRate = cache / (input + cache)");
   assert.ok(m1.windows.d1.estCostUsd > 0, "d1 estCostUsd must be > 0");
+  assert.ok(m1.windows.d1.cacheSavedUsd > 0, "d1 cacheSavedUsd must be > 0");
+  assert.ok(m1.windows.d1.avgTokensPerStep > 0, "d1 avgTokensPerStep must be > 0");
+  assert.ok(Array.isArray(m1.windows.d1.recentSessions) && m1.windows.d1.recentSessions.length === 1);
+  assert.strictEqual(m1.windows.d1.recentSessions[0].fullId, "conv-a");
+  assert.strictEqual(m1.windows.d1.recentSessions[0].model, "gemini-4-neon-high");
+  assert.strictEqual(m1.windows.d1.recentSessions[0].maxPromptTokens, 10000);
+  assert.strictEqual(m1.windows.d1.recentSessions[0].lastPromptTokens, 500);
+  assert.strictEqual(m1.windows.d1.latestSession.fullId, "conv-a");
 
   // d7 = Conv A + B
   assert.strictEqual(m1.windows.d7.sessions, 2, "d7 should include conv-a and conv-b");
@@ -143,6 +151,8 @@ try {
   assert.strictEqual(m1.windows.all.byTool[0].tool, "run_command", "most called tool first");
   assert.strictEqual(m1.windows.all.byTool[0].calls, 2);
   assert.strictEqual(m1.windows.d30.dailySeries.length, 14, "dailySeries must cover 14 days");
+  assert.strictEqual(m1.windows.all.recentSessions.length, 3);
+  assert.strictEqual(m1.windows.all.recentSessions[0].fullId, "conv-a", "recentSessions sorted by lastAt desc");
 
   // 2. Warm cache hit
   assert.ok(fs.existsSync(cacheFile), "persistent usage cache file must be created");

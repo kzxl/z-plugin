@@ -88,8 +88,13 @@ function panelMetrics(days = 1, preloadedUsage = null) {
     cacheHitRate: 0,
     toolCalls: 0,
     estCostUsd: 0,
+    cacheSavedUsd: 0,
+    avgTokensPerStep: 0,
     byModel: [],
     byTool: [],
+    dailySeries: [],
+    recentSessions: [],
+    latestSession: null,
     savedVsUsedPct: 0,
   };
   try {
@@ -99,6 +104,7 @@ function panelMetrics(days = 1, preloadedUsage = null) {
     if (rawUsage.available && uw) {
       const savedTok = Math.round(blocked / 3.6);
       const denom = savedTok + (uw.totalTokens || 0);
+      const dailyLimit = safeDays >= 30 ? 14 : 7;
       usageSummary = {
         available: true,
         sessions: uw.sessions || 0,
@@ -110,8 +116,13 @@ function panelMetrics(days = 1, preloadedUsage = null) {
         cacheHitRate: uw.cacheHitRate || 0,
         toolCalls: uw.toolCalls || 0,
         estCostUsd: uw.estCostUsd || 0,
-        byModel: (uw.byModel || []).slice(0, 5),
-        byTool: (uw.byTool || []).slice(0, 5),
+        cacheSavedUsd: uw.cacheSavedUsd || 0,
+        avgTokensPerStep: uw.avgTokensPerStep || 0,
+        byModel: (uw.byModel || []).slice(0, 6),
+        byTool: (uw.byTool || []).slice(0, 8),
+        dailySeries: (uw.dailySeries || []).slice(-dailyLimit),
+        recentSessions: (uw.recentSessions || []).slice(0, 6),
+        latestSession: uw.latestSession || null,
         savedVsUsedPct: denom > 0 ? Number(((savedTok / denom) * 100).toFixed(1)) : 0,
       };
     }
@@ -139,42 +150,111 @@ function panelHtml() {
     .map((r) => `<li><span title="${esc(r.label)}">${esc(r.label)}</span><b>${r.bytes > 0 ? fmtTokens(r.bytes) : "-"}</b></li>`)
     .join("");
   const modelRows = (u.byModel || [])
-    .map((mod) => `<li><span title="${esc(mod.model)}">${esc(mod.model)}</span><b>${fmtTokens(mod.totalTokens)} · ${(Number(mod.cacheHitRate || 0) * 100).toFixed(0)}%</b></li>`)
+    .map((mod) => `<li><span title="${esc(mod.model)}">${esc(mod.model)}</span><b>${fmtTokens((mod.totalTokens || 0) * 3.6)} · ${(Number(mod.cacheHitRate || 0) * 100).toFixed(0)}%</b></li>`)
     .join("");
 
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Zero Token</title>
 <style>
-:root{color-scheme:light dark;--fg:var(--color-text-primary,#1b1b1f);--mut:var(--color-text-secondary,#6b6b76);--bg:var(--color-background-primary,#fff);--card:var(--color-background-secondary,#f6f6f8);--line:var(--color-border-primary,#e6e6ea);--accent:#2f6f4f}
-@media (prefers-color-scheme:dark){:root{--fg:var(--color-text-primary,#e8e8ee);--mut:var(--color-text-secondary,#9a9aa8);--bg:var(--color-background-primary,#1b1b1f);--card:var(--color-background-secondary,#24242b);--line:var(--color-border-primary,#33333d);--accent:#7fd3a6}}
-*{box-sizing:border-box}html,body{margin:0;height:100%}
-body{background:var(--bg);color:var(--fg);font:13px/1.45 var(--font-sans,system-ui,-apple-system,Segoe UI,sans-serif);padding:14px}
-h1{font-size:15px;margin:0}
-.sub{color:var(--mut);font-size:11px;margin:2px 0 10px}
-.bar{display:flex;align-items:center;gap:6px;margin-bottom:12px;flex-wrap:wrap}
-button,select{font:inherit;font-size:11.5px;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:4px 8px}
-button{cursor:pointer}
-button:hover,button.active{border-color:var(--accent);color:var(--accent)}
-.seg{display:inline-flex;gap:4px}
-.status{color:var(--mut);font-size:10.5px;margin-left:auto}
-.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
-.hero .v{font-size:28px;font-weight:680;letter-spacing:-.02em;color:var(--accent);line-height:1.1;font-variant-numeric:tabular-nums}
-.hero .k{font-size:12px;margin-top:2px}
-.hero .u{color:var(--mut);font-size:11px;margin-top:4px;font-variant-numeric:tabular-nums}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
-.card .k{color:var(--mut);font-size:10px;text-transform:uppercase;letter-spacing:.04em}
-.card .v{font-size:17px;font-weight:640;margin-top:1px;font-variant-numeric:tabular-nums}
-.card .u{font-size:10.5px;color:var(--mut);font-variant-numeric:tabular-nums}
-h2{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:10px 0 6px}
+:root{
+  color-scheme:light dark;
+  --bg:var(--color-background-primary,#f4f6f9);
+  --card:var(--color-background-secondary,#ffffff);
+  --elev:#f8fafc;
+  --fg:var(--color-text-primary,#0f172a);
+  --mut:var(--color-text-secondary,#475569);
+  --line:var(--color-border-primary,#e2e8f0);
+  --line-sub:#edf2f7;
+  --jade:#1f7a40;
+  --steel:#005496;
+  --amethyst:#7c3aed;
+  --gold:#936025;
+  --accent:var(--jade);
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:var(--color-background-primary,#0d0f13);
+    --card:var(--color-background-secondary,#151822);
+    --elev:#1a1e2a;
+    --fg:var(--color-text-primary,#e6e8ee);
+    --mut:var(--color-text-secondary,#9aa1b2);
+    --line:var(--color-border-primary,#242934);
+    --line-sub:#1c212c;
+    --jade:#5ba171;
+    --steel:#7595c3;
+    --amethyst:#a089bc;
+    --gold:#c29f55;
+    --accent:var(--jade);
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{
+  background:var(--bg);
+  color:var(--fg);
+  font:12.5px/1.4 var(--font-sans,"Inter",system-ui,-apple-system,"Segoe UI",sans-serif);
+  padding:12px;
+  font-variant-numeric:tabular-nums;
+}
+:focus-visible{outline:2px solid var(--steel);outline-offset:1px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
+h1{font-size:15px;font-weight:600;margin:0;letter-spacing:-.01em}
+.sub{color:var(--mut);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar{display:flex;align-items:center;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+button,select{
+  font:inherit;font-size:11px;color:var(--fg);background:var(--card);
+  border:1px solid var(--line);border-radius:6px;padding:3px 8px;height:26px
+}
+button{cursor:pointer;font-weight:500}
+button:hover{border-color:var(--steel)}
+button.active{background:var(--elev);border-color:var(--steel);color:var(--steel);font-weight:600}
+.seg{display:inline-flex;gap:3px;background:var(--card);border:1px solid var(--line);border-radius:7px;padding:2px}
+.seg button{border:0;height:20px;padding:0 7px;border-radius:4px;background:transparent}
+.seg button.active{background:var(--elev);color:var(--steel)}
+.status{color:var(--mut);font-size:10.5px;margin-left:auto;white-space:nowrap}
+.kpis{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.card .k{color:var(--mut);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.card .v{font-size:18px;font-weight:700;margin-top:2px;line-height:1.15;letter-spacing:-.01em}
+.card .u{font-size:10.5px;color:var(--mut);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v-jade{color:var(--jade)}.v-steel{color:var(--steel)}
+.sec{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 10px;margin-bottom:10px}
+.sec-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.sec-t{font-size:11px;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.sec-m{font-size:10.5px;color:var(--mut)}
+.mix-bar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:var(--elev);gap:1px;margin-bottom:7px}
+.mix-seg{height:100%;min-width:2px}
+.c-jade{background:var(--jade)}.c-steel{background:var(--steel)}.c-amethyst{background:var(--amethyst)}.c-gold{background:var(--gold)}
+.legend{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;font-size:11px}
+.leg-i{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.leg-l{display:flex;align-items:center;gap:5px;color:var(--mut);min-width:0}
+.dot{width:7px;height:7px;border-radius:2px;flex:none}
+.latest-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px}
+.badge{display:inline-block;padding:1px 6px;border-radius:4px;background:var(--elev);border:1px solid var(--line);font-family:ui-monospace,"Cascadia Code",Consolas,monospace;font-size:10.5px;color:var(--steel);max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:8px;padding-bottom:6px}
+.tabs button{height:24px;padding:0 10px;border-radius:5px;border:1px solid transparent;background:transparent;color:var(--mut)}
+.tabs button.active{background:var(--card);border-color:var(--line);color:var(--fg)}
+.pane-hidden{display:none}
+.spark{display:flex;align-items:flex-end;gap:4px;height:44px;padding-top:4px}
+.spark-col{flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;min-width:6px}
+.spark-bar{width:100%;border-radius:2px 2px 0 0;background:var(--steel);min-height:2px;opacity:.85}
+.spark-bar.today{background:var(--jade);opacity:1}
+.spark-lbl{display:flex;justify-content:space-between;font-size:10px;color:var(--mut);margin-top:3px}
+h2{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:8px 0 5px;font-weight:600}
 ul{list-style:none;margin:0;padding:0}
-li{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid var(--line);font-size:12px}
+li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--line-sub);font-size:11.5px;min-height:26px}
 li:last-child{border-bottom:0}
-li span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums}
-.empty{color:var(--mut);font-size:12px;padding:4px 0}
-.foot{margin-top:14px;padding-top:10px;border-top:1px solid var(--line);color:var(--mut);font-size:10.5px}
+.row-l{min-width:0;flex:1}
+.row-t{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.row-s{display:block;font-size:10.5px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row-r{flex:none;text-align:right;font-weight:600;color:var(--fg)}
+.row-rs{display:block;font-size:10px;color:var(--jade);font-weight:500}
+.tbar-wrap{width:64px;height:5px;border-radius:3px;background:var(--elev);overflow:hidden;flex:none}
+.tbar-fill{height:100%;background:var(--steel)}
+.empty{color:var(--mut);font-size:11.5px;padding:6px 0}
+.foot{margin-top:10px;padding-top:8px;border-top:1px solid var(--line);color:var(--mut);font-size:10px}
 </style></head>
 <body>
 <h1>Z-Token</h1>
@@ -218,7 +298,7 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
 <div class="foot">Local telemetry · zero background daemon · reload or auto-refresh for live updates</div>
 <script>
 (function () {
-  var pending = {}, nextId = 1, target = window.parent, timer = null, activeDays = 1, inFlight = false;
+  var pending = {}, nextId = 1, target = window.parent, timer = null, activeDays = 1, activeTab = "overview", inFlight = false;
   function send(msg) { try { target.postMessage(msg, "*"); } catch (e) {} }
   function applyHostContext(ctx) {
     if (!ctx || typeof ctx !== "object") return;
@@ -258,46 +338,135 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
     if (n >= 1000) return (n / 1000).toFixed(1) + "k";
     return String(Math.round(n));
   }
+  function fmtAgo(ms) {
+    if (!ms) return "-";
+    var diff = Math.max(0, Date.now() - Number(ms));
+    var min = Math.floor(diff / 60000);
+    if (min < 1) return "just now";
+    if (min < 60) return min + "m ago";
+    var hr = Math.floor(min / 60);
+    if (hr < 24) return hr + "h ago";
+    return Math.floor(hr / 24) + "d ago";
+  }
   function esc(v) {
-    return String(v).replace(/[&<>"']/g, function (c) {
+    return String(v || "").replace(/[&<>"']/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
   function setText(id, value) { var el = document.getElementById(id); if (el) el.textContent = value; }
+  function setHtml(id, html) { var el = document.getElementById(id); if (el) el.innerHTML = html; }
+  function renderMix(u, savedTok) {
+    var cRead = Number(u.cacheReadTokens || 0);
+    var cIn = Number(u.inputTokens || 0);
+    var cOut = Number(u.outputTokens || 0);
+    var cSaved = Number(savedTok || 0);
+    var sum = cRead + cIn + cOut + cSaved;
+    setText("mixTotal", fmtTok(Number(u.totalTokens || 0)) + " used");
+    if (sum <= 0) {
+      setHtml("mixBar", "");
+      setHtml("mixLegend", '<div class="empty">No token mix data yet.</div>');
+      return;
+    }
+    var parts = [
+      { label: "Cache Read", val: cRead, cls: "c-jade" },
+      { label: "Uncached In", val: cIn, cls: "c-steel" },
+      { label: "Output", val: cOut, cls: "c-amethyst" },
+      { label: "Guard Saved", val: cSaved, cls: "c-gold" }
+    ];
+    setHtml("mixBar", parts.filter(function (p) { return p.val > 0; }).map(function (p) {
+      var pct = Math.max(2, (p.val / sum) * 100);
+      return '<div class="mix-seg ' + p.cls + '" style="width:' + pct.toFixed(1) + '%" title="' + esc(p.label + ": " + fmtTok(p.val)) + '"></div>';
+    }).join(""));
+    setHtml("mixLegend", parts.map(function (p) {
+      return '<div class="leg-i"><span class="leg-l"><i class="dot ' + p.cls + '"></i>' + esc(p.label) + '</span><b>' + fmtTok(p.val) + '</b></div>';
+    }).join(""));
+  }
   function render(d) {
     var u = d.usage || {};
+    var savedTok = Math.round(Number(d.blockedBytes || 0) / 3.6);
     var winLabel = (d.days === 30) ? "Last 30 days" : ((d.days === 7) ? "Last 7 days" : "Last 24 hours");
     setText("winSub", winLabel + " · updated " + new Date(d.updatedAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
     setText("hero", fmt(d.blockedBytes));
-    setText("heroSub", d.blockedCalls + " blocked call" + (d.blockedCalls === 1 ? "" : "s") +
-      (d.avgBytes > 0 ? " · avg " + fmt(d.avgBytes) + " per file block" : "") +
+    setText("heroSub", d.blockedCalls + " blocked" +
+      (d.avgBytes > 0 ? " · avg " + fmt(d.avgBytes) : "") +
       (u.available ? " · " + Number(u.savedVsUsedPct || 0).toFixed(1) + "% avoided" : " · upper bound"));
     setText("actualTok", u.available ? fmtTok(u.totalTokens || 0) : "0");
-    setText("actualSub", (u.sessions || 0) + " sess · " + (u.steps || 0) + " steps");
+    var avgStep = u.avgTokensPerStep ? " · avg " + fmtTok(u.avgTokensPerStep) + "/step" : "";
+    setText("actualSub", (u.sessions || 0) + " sess · " + (u.steps || 0) + " steps" + avgStep);
     setText("cacheHit", u.available ? (Number(u.cacheHitRate || 0) * 100).toFixed(1) + "%" : "0.0%");
+    setText("cacheSaved", "saved ~$" + Number(u.cacheSavedUsd || 0).toFixed(2) + " via cache");
     setText("estCost", "~$" + Number(u.estCostUsd || 0).toFixed(2));
-    var mWrap = document.getElementById("modelsWrap");
-    if (mWrap) {
-      var models = u.byModel || [];
-      mWrap.innerHTML = models.length
-        ? "<ul>" + models.map(function (mod) {
-            return '<li><span title="' + esc(mod.model) + '">' + esc(mod.model) + "</span><b>" + fmtTok(mod.totalTokens) + " · " + Math.round(Number(mod.cacheHitRate || 0) * 100) + "%</b></li>";
-          }).join("") + "</ul>"
-        : '<div class="empty">No local transcript calls in this period.</div>';
+    setText("toolTotal", (u.toolCalls || 0) + " tool calls");
+
+    renderMix(u, savedTok);
+
+    var latest = u.latestSession || null;
+    if (latest) {
+      setText("latestModel", latest.model || "unknown");
+      setText("latestAge", (latest.id || "") + " · " + fmtAgo(latest.lastAt));
+      setText("latestCtx", "ctx " + fmtTok(latest.lastPromptTokens) + " · peak " + fmtTok(latest.maxPromptTokens));
+    } else {
+      setText("latestModel", "no active session");
+      setText("latestAge", "-");
+      setText("latestCtx", "ctx -");
     }
+
+    var series = u.dailySeries || [];
+    setText("dailyMeta", series.length ? series.length + "d trend" : "no trend");
+    if (series.length) {
+      var maxDay = Math.max.apply(null, [1].concat(series.map(function (s) { return Number(s.totalTokens || 0); })));
+      setHtml("dailySpark", series.map(function (s, idx) {
+        var h = Math.max(4, Math.round((Number(s.totalTokens || 0) / maxDay) * 100));
+        var cls = (idx === series.length - 1) ? "spark-bar today" : "spark-bar";
+        var tip = s.date + ": " + fmtTok(s.totalTokens) + " tok (" + (s.steps || 0) + " steps)";
+        return '<div class="spark-col" title="' + esc(tip) + '"><div class="' + cls + '" style="height:' + h + '%"></div></div>';
+      }).join(""));
+      setHtml("dailyLabels", "<span>" + esc(series[0].date.slice(5)) + "</span><span>" + esc(series[series.length - 1].date.slice(5)) + "</span>");
+    } else {
+      setHtml("dailySpark", '<div class="empty">No daily trend yet.</div>');
+      setHtml("dailyLabels", "");
+    }
+
+    var models = u.byModel || [];
+    setHtml("modelsWrap", models.length
+      ? "<ul>" + models.map(function (mod) {
+          return '<li><div class="row-l"><span class="row-t" title="' + esc(mod.model) + '">' + esc(mod.model) +
+            '</span><span class="row-s">' + (mod.steps || 0) + " steps · ~$" + Number(mod.estCostUsd || 0).toFixed(2) +
+            '</span></div><div class="row-r">' + fmtTok(mod.totalTokens) +
+            '<span class="row-rs">' + Math.round(Number(mod.cacheHitRate || 0) * 100) + '% cache</span></div></li>';
+        }).join("") + "</ul>"
+      : '<div class="empty">No local transcript calls in this period.</div>');
+
+    var tools = u.byTool || [];
+    var maxTool = Math.max.apply(null, [1].concat(tools.map(function (t) { return Number(t.calls || 0); })));
+    setHtml("toolsWrap", tools.length
+      ? "<ul>" + tools.map(function (t) {
+          var w = Math.max(4, Math.round((Number(t.calls || 0) / maxTool) * 100));
+          return '<li><div class="row-l"><span class="row-t">' + esc(t.tool) +
+            '</span></div><div class="tbar-wrap"><div class="tbar-fill" style="width:' + w + '%"></div></div><div class="row-r">' + t.calls + "</div></li>";
+        }).join("") + "</ul>"
+      : '<div class="empty">No tool calls recorded.</div>');
+
+    var sessions = u.recentSessions || [];
+    setHtml("sessionsWrap", sessions.length
+      ? "<ul>" + sessions.map(function (s) {
+          return '<li><div class="row-l"><span class="row-t" title="' + esc(s.fullId) + '">' + esc(s.id) + " · " + esc(s.model) +
+            '</span><span class="row-s">' + s.steps + " steps · " + fmtAgo(s.lastAt) + " · ~$" + Number(s.estCostUsd || 0).toFixed(2) +
+            '</span></div><div class="row-r">' + fmtTok(s.totalTokens) +
+            '<span class="row-rs">' + Math.round(Number(s.cacheHitRate || 0) * 100) + '% cache</span></div></li>';
+        }).join("") + "</ul>"
+      : '<div class="empty">No sessions in this period.</div>');
+
     setText("blocks", d.blockedCalls);
     setText("files", d.files);
     setText("calls", d.toolCalls);
     setText("output", fmt(d.outChars));
-    var wrap = document.getElementById("recentWrap");
-    if (wrap) {
-      wrap.innerHTML = (!d.recent || !d.recent.length)
-        ? '<div class="empty">Nothing blocked in this period.</div>'
-        : "<ul>" + d.recent.map(function (r) {
-            var size = r.bytes > 0 ? fmt(r.bytes) : "-";
-            return '<li><span title="' + esc(r.label) + '">' + esc(r.label) + "</span><b>" + size + "</b></li>";
-          }).join("") + "</ul>";
-    }
+    setHtml("recentWrap", (!d.recent || !d.recent.length)
+      ? '<div class="empty">Nothing blocked in this period.</div>'
+      : "<ul>" + d.recent.map(function (r) {
+          var size = r.bytes > 0 ? fmt(r.bytes) : "-";
+          return '<li><div class="row-l"><span class="row-t" title="' + esc(r.label) + '">' + esc(r.label) + '</span></div><div class="row-r">' + size + "</div></li>";
+        }).join("") + "</ul>");
     setText("status", "updated " + new Date(d.updatedAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
   }
   function refresh() {
@@ -323,6 +492,16 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
     inFlight = false;
     refresh();
   }
+  function setActiveTab(tab) {
+    activeTab = tab;
+    ["overview", "sessions", "guard"].forEach(function (t) {
+      var btn = document.getElementById("tab-" + t);
+      var pane = document.getElementById("pane-" + t);
+      if (btn) btn.className = (t === tab) ? "active" : "";
+      if (pane) pane.className = (t === tab) ? "" : "pane-hidden";
+    });
+    sizeChanged();
+  }
   function applyInterval(ms) {
     if (timer) { clearInterval(timer); timer = null; }
     if (ms > 0) {
@@ -340,6 +519,10 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
   [1, 7, 30].forEach(function (d) {
     var btn = document.getElementById("win" + d);
     if (btn) btn.addEventListener("click", function () { setActiveWindow(d); });
+  });
+  ["overview", "sessions", "guard"].forEach(function (t) {
+    var btn = document.getElementById("tab-" + t);
+    if (btn) btn.addEventListener("click", function () { setActiveTab(t); });
   });
   var reload = document.getElementById("reload");
   if (reload) reload.addEventListener("click", refresh);

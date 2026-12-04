@@ -18,7 +18,7 @@ const SHARED_READ_BUF = Buffer.allocUnsafe(CHUNK_BYTES);
 const MAX_LINE_ACCUM_BYTES = 4 * 1024 * 1024;
 const OVERSIZED_HEAD_BYTES = 16 * 1024;
 const MAX_JSON_PARSE_LINE_LEN = 2 * 1024 * 1024;
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 const DEFAULT_MAX_COLD_FILES = 150;
 const DEFAULT_MAX_COLD_BYTES = 128 * 1024 * 1024;
 const DEFAULT_MAX_WALL_MS = 120;
@@ -70,6 +70,12 @@ export function estimateModelCostUsd(modelName, inputTokens = 0, cacheReadTokens
   );
 }
 
+export function estimateCacheSavingsUsd(modelName, cacheReadTokens = 0) {
+  const m = String(modelName || "");
+  const rule = PRICING_RULES.find((r) => r.match.test(m)) || DEFAULT_PRICING;
+  return (Number(cacheReadTokens || 0) / 1_000_000) * Math.max(0, rule.input - rule.cacheRead);
+}
+
 function getHourStartMs(hourKey) {
   let ms = HOUR_MS_CACHE.get(hourKey);
   if (ms !== undefined) return ms;
@@ -104,9 +110,13 @@ function emptyWindow(nowMs) {
     cacheHitRate: 0,
     toolCalls: 0,
     estCostUsd: 0,
+    cacheSavedUsd: 0,
+    avgTokensPerStep: 0,
     byModel: [],
     byTool: [],
     dailySeries,
+    recentSessions: [],
+    latestSession: null,
   };
 }
 
@@ -216,6 +226,14 @@ function accumulateLine(buckets, parsed, fallbackMs, state) {
     state.lastModel = parsed.model;
   }
 
+  const promptTok = parsed.input + parsed.cacheRead;
+  if (promptTok > 0) {
+    state.lastPromptTokens = promptTok;
+    if (promptTok > (state.maxPromptTokens || 0)) {
+      state.maxPromptTokens = promptTok;
+    }
+  }
+
   const hourKey = new Date(ts).toISOString().slice(0, 13);
   let bucket = buckets[hourKey];
   if (!bucket) {
@@ -296,8 +314,10 @@ function parseTranscriptIncremental(filePath, fallbackMs, existingEntry = null) 
         firstAt: existingEntry.firstAt || 0,
         lastAt: existingEntry.lastAt || 0,
         lastModel: existingEntry.lastModel || "",
+        lastPromptTokens: existingEntry.lastPromptTokens || 0,
+        maxPromptTokens: existingEntry.maxPromptTokens || 0,
       }
-    : { firstAt: 0, lastAt: 0, lastModel: "" };
+    : { firstAt: 0, lastAt: 0, lastModel: "", lastPromptTokens: 0, maxPromptTokens: 0 };
 
   let filePos = startOffset;
   let consumedByteOffset = startOffset;
@@ -396,6 +416,8 @@ function parseTranscriptIncremental(filePath, fallbackMs, existingEntry = null) 
     firstAt: state.firstAt || fallbackMs,
     lastAt: state.lastAt || fallbackMs,
     lastModel: state.lastModel || "",
+    lastPromptTokens: state.lastPromptTokens || 0,
+    maxPromptTokens: state.maxPromptTokens || 0,
     buckets,
     byteOffset: consumedByteOffset,
     bytesRead: totalBytesRead,
@@ -459,6 +481,7 @@ function aggregateWindow(entries, sinceMs, nowMs) {
   const toolMap = new Map();
   const dayMap = new Map(win.dailySeries.map((d) => [d.date, d]));
   const sinceHourFloorMs = sinceMs > 0 ? Math.floor(sinceMs / 3_600_000) * 3_600_000 : 0;
+  const sessionsList = [];
 
   for (const entry of entries) {
     if (sinceHourFloorMs > 0 && entry.lastAt > 0 && entry.lastAt < sinceHourFloorMs) {
@@ -466,6 +489,12 @@ function aggregateWindow(entries, sinceMs, nowMs) {
     }
 
     let sessionActive = false;
+    let sessSteps = 0;
+    let sessInput = 0;
+    let sessCache = 0;
+    let sessOutput = 0;
+    let sessToolCalls = 0;
+    const sessModels = new Map();
     const buckets = entry.buckets || {};
     for (const [hourKey, b] of Object.entries(buckets)) {
       const hourStartMs = getHourStartMs(hourKey);
@@ -473,20 +502,32 @@ function aggregateWindow(entries, sinceMs, nowMs) {
       if (sinceHourFloorMs > 0 && hourStartMs < sinceHourFloorMs) continue;
 
       sessionActive = true;
-      win.steps += b.steps || 0;
-      win.inputTokens += b.inputTokens || 0;
-      win.cacheReadTokens += b.cacheReadTokens || 0;
-      win.outputTokens += b.outputTokens || 0;
-      win.toolCalls += b.toolCalls || 0;
+      const bSteps = b.steps || 0;
+      const bIn = b.inputTokens || 0;
+      const bCache = b.cacheReadTokens || 0;
+      const bOut = b.outputTokens || 0;
+      const bTools = b.toolCalls || 0;
+
+      win.steps += bSteps;
+      win.inputTokens += bIn;
+      win.cacheReadTokens += bCache;
+      win.outputTokens += bOut;
+      win.toolCalls += bTools;
+
+      sessSteps += bSteps;
+      sessInput += bIn;
+      sessCache += bCache;
+      sessOutput += bOut;
+      sessToolCalls += bTools;
 
       const dayKey = hourKey.slice(0, 10);
       const dayBucket = dayMap.get(dayKey);
       if (dayBucket) {
-        dayBucket.steps += b.steps || 0;
-        dayBucket.inputTokens += b.inputTokens || 0;
-        dayBucket.cacheReadTokens += b.cacheReadTokens || 0;
-        dayBucket.outputTokens += b.outputTokens || 0;
-        dayBucket.totalTokens += (b.inputTokens || 0) + (b.cacheReadTokens || 0) + (b.outputTokens || 0);
+        dayBucket.steps += bSteps;
+        dayBucket.inputTokens += bIn;
+        dayBucket.cacheReadTokens += bCache;
+        dayBucket.outputTokens += bOut;
+        dayBucket.totalTokens += bIn + bCache + bOut;
       }
 
       for (const [model, mStats] of Object.entries(b.models || {})) {
@@ -499,6 +540,15 @@ function aggregateWindow(entries, sinceMs, nowMs) {
         cur.inputTokens += mStats.inputTokens || 0;
         cur.cacheReadTokens += mStats.cacheReadTokens || 0;
         cur.outputTokens += mStats.outputTokens || 0;
+
+        let sCur = sessModels.get(model);
+        if (!sCur) {
+          sCur = { model, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0 };
+          sessModels.set(model, sCur);
+        }
+        sCur.inputTokens += mStats.inputTokens || 0;
+        sCur.cacheReadTokens += mStats.cacheReadTokens || 0;
+        sCur.outputTokens += mStats.outputTokens || 0;
       }
 
       for (const [tool, count] of Object.entries(b.tools || {})) {
@@ -507,20 +557,53 @@ function aggregateWindow(entries, sinceMs, nowMs) {
     }
     if (sessionActive) {
       win.sessions += 1;
+      let primaryModel = entry.lastModel || "unknown";
+      let maxModelTok = -1;
+      let sessCost = 0;
+      for (const sm of sessModels.values()) {
+        const smTok = sm.inputTokens + sm.cacheReadTokens + sm.outputTokens;
+        if (smTok > maxModelTok) {
+          maxModelTok = smTok;
+          primaryModel = sm.model;
+        }
+        sessCost += estimateModelCostUsd(sm.model, sm.inputTokens, sm.cacheReadTokens, sm.outputTokens);
+      }
+      const sessPrompt = sessInput + sessCache;
+      sessionsList.push({
+        id: String(entry.convId || "").slice(0, 8),
+        fullId: String(entry.convId || ""),
+        model: primaryModel,
+        steps: sessSteps,
+        inputTokens: sessInput,
+        cacheReadTokens: sessCache,
+        outputTokens: sessOutput,
+        totalTokens: sessInput + sessCache + sessOutput,
+        cacheHitRate: sessPrompt > 0 ? sessCache / sessPrompt : 0,
+        toolCalls: sessToolCalls,
+        estCostUsd: Number(sessCost.toFixed(4)),
+        lastPromptTokens: entry.lastPromptTokens || 0,
+        maxPromptTokens: entry.maxPromptTokens || 0,
+        firstAt: entry.firstAt || 0,
+        lastAt: entry.lastAt || 0,
+      });
     }
   }
 
   win.totalTokens = win.inputTokens + win.cacheReadTokens + win.outputTokens;
   const promptTokens = win.inputTokens + win.cacheReadTokens;
   win.cacheHitRate = promptTokens > 0 ? win.cacheReadTokens / promptTokens : 0;
+  win.avgTokensPerStep = win.steps > 0 ? Math.round(win.totalTokens / win.steps) : 0;
 
   let totalUsd = 0;
+  let totalCacheSavedUsd = 0;
   win.byModel = [...modelMap.values()]
     .map((m) => {
       const total = m.inputTokens + m.cacheReadTokens + m.outputTokens;
       const prompt = m.inputTokens + m.cacheReadTokens;
       const cost = estimateModelCostUsd(m.model, m.inputTokens, m.cacheReadTokens, m.outputTokens);
+      const cacheSaved = estimateCacheSavingsUsd(m.model, m.cacheReadTokens);
       totalUsd += cost;
+      totalCacheSavedUsd += cacheSaved;
       return {
         ...m,
         totalTokens: total,
@@ -532,10 +615,15 @@ function aggregateWindow(entries, sinceMs, nowMs) {
     .slice(0, 10);
 
   win.estCostUsd = Number(totalUsd.toFixed(4));
+  win.cacheSavedUsd = Number(totalCacheSavedUsd.toFixed(4));
   win.byTool = [...toolMap.entries()]
     .map(([tool, calls]) => ({ tool, calls }))
     .sort((a, b) => b.calls - a.calls)
     .slice(0, 12);
+
+  sessionsList.sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+  win.recentSessions = sessionsList.slice(0, 10);
+  win.latestSession = win.recentSessions[0] || null;
 
   return win;
 }
@@ -616,7 +704,7 @@ export function collectUsageMetrics(opts = {}) {
       Math.abs((cached.mtimeMs || 0) - item.stat.mtimeMs) < 1
     ) {
       cachedFiles += 1;
-      activeEntries.push(cached);
+      activeEntries.push({ convId: item.convId, ...cached });
       continue;
     }
 
@@ -636,7 +724,7 @@ export function collectUsageMetrics(opts = {}) {
         performance.now() - startedAt >= maxWallMs)
     ) {
       partial = true;
-      if (cached) activeEntries.push(cached);
+      if (cached) activeEntries.push({ convId: item.convId, ...cached });
       continue;
     }
 
@@ -653,17 +741,19 @@ export function collectUsageMetrics(opts = {}) {
         firstAt: parsed.firstAt,
         lastAt: parsed.lastAt,
         lastModel: parsed.lastModel,
+        lastPromptTokens: parsed.lastPromptTokens,
+        maxPromptTokens: parsed.maxPromptTokens,
         buckets: parsed.buckets,
       };
       cache.entries[item.convId] = record;
-      activeEntries.push(record);
+      activeEntries.push({ convId: item.convId, ...record });
       parsedFiles += 1;
       if (canIncremental) incrementalFiles += 1;
       parsedBytes += deltaBytes;
       bytesRead += parsed.bytesRead;
       cacheDirty = true;
     } catch {
-      if (cached) activeEntries.push(cached);
+      if (cached) activeEntries.push({ convId: item.convId, ...cached });
     }
   }
 

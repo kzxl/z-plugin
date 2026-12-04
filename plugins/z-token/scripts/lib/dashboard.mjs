@@ -411,6 +411,27 @@ export function renderDashboardHtml(metrics, opts = {}) {
     .bar-tool {
       background-color: hsl(217 91% 60%);
     }
+    .bar-cache {
+      background-color: hsl(152 46% 48%);
+    }
+    .bar-input {
+      background-color: hsl(214 55% 55%);
+    }
+    .bar-output {
+      background-color: hsl(268 42% 60%);
+    }
+    .bar-gold {
+      background-color: hsl(40 52% 54%);
+    }
+    :focus-visible {
+      outline: 2px solid var(--brand-primary, hsl(214 55% 55%));
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition: none !important;
+      }
+    }
   </style>
 </head>
 <body class="antialiased p-4 md:p-6 text-sm">
@@ -453,30 +474,30 @@ export function renderDashboardHtml(metrics, opts = {}) {
     </header>
 
     <!-- STATE 2: LOADING SKELETON -->
-    <section id="state-loading" class="hidden space-y-4" aria-live="polite">
+    <section id="state-loading" class="hidden space-y-4" aria-live="polite" aria-busy="true">
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div class="surface-card rounded-xl p-4 space-y-2 animate-pulse">
+        <div class="surface-card rounded-xl p-4 space-y-2">
           <div class="h-3 w-24 bg-slate-700/50 rounded"></div>
           <div class="h-7 w-32 bg-slate-700/60 rounded"></div>
           <div class="h-3 w-40 bg-slate-700/40 rounded"></div>
         </div>
-        <div class="surface-card rounded-xl p-4 space-y-2 animate-pulse">
+        <div class="surface-card rounded-xl p-4 space-y-2">
           <div class="h-3 w-24 bg-slate-700/50 rounded"></div>
           <div class="h-7 w-28 bg-slate-700/60 rounded"></div>
           <div class="h-3 w-36 bg-slate-700/40 rounded"></div>
         </div>
-        <div class="surface-card rounded-xl p-4 space-y-2 animate-pulse">
+        <div class="surface-card rounded-xl p-4 space-y-2">
           <div class="h-3 w-28 bg-slate-700/50 rounded"></div>
           <div class="h-7 w-24 bg-slate-700/60 rounded"></div>
           <div class="h-3 w-36 bg-slate-700/40 rounded"></div>
         </div>
-        <div class="surface-card rounded-xl p-4 space-y-2 animate-pulse">
+        <div class="surface-card rounded-xl p-4 space-y-2">
           <div class="h-3 w-24 bg-slate-700/50 rounded"></div>
           <div class="h-7 w-28 bg-slate-700/60 rounded"></div>
           <div class="h-3 w-32 bg-slate-700/40 rounded"></div>
         </div>
       </div>
-      <div class="surface-card rounded-xl p-5 space-y-3 animate-pulse">
+      <div class="surface-card rounded-xl p-5 space-y-3">
         <div class="h-4 w-48 bg-slate-700/50 rounded"></div>
         <div class="h-36 bg-slate-700/30 rounded"></div>
       </div>
@@ -559,7 +580,7 @@ export function renderDashboardHtml(metrics, opts = {}) {
           <div class="surface-subtle rounded-lg p-3">
             <div class="muted-text text-xs uppercase tracking-wider">Cache Hit Rate</div>
             <div class="text-lg font-bold text-emerald-400 mt-0.5 tabular-nums" id="usage-cache-hit">0.0%</div>
-            <div class="muted-text text-xs tabular-nums" id="usage-cache-tokens">0 cached read</div>
+            <div class="muted-text text-xs tabular-nums" id="usage-cache-saved">saved $0.00 via cache</div>
           </div>
           <div class="surface-subtle rounded-lg p-3">
             <div class="muted-text text-xs uppercase tracking-wider">Est. API Cost</div>
@@ -569,8 +590,18 @@ export function renderDashboardHtml(metrics, opts = {}) {
           <div class="surface-subtle rounded-lg p-3">
             <div class="muted-text text-xs uppercase tracking-wider">Sessions &amp; Steps</div>
             <div class="text-lg font-bold mt-0.5 tabular-nums" id="usage-sessions-steps">0 / 0</div>
-            <div class="muted-text text-xs tabular-nums" id="usage-tool-calls">0 tool calls</div>
+            <div class="muted-text text-xs tabular-nums" id="usage-avg-step">0 tools · avg 0/step</div>
           </div>
+        </div>
+
+        <!-- Token Composition Segmented Bar -->
+        <div class="surface-subtle rounded-lg p-3 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="font-medium">Token Composition</span>
+            <span class="muted-text tabular-nums" id="usage-cache-tokens">0 cached read</span>
+          </div>
+          <div class="w-full h-2 rounded surface-card overflow-hidden flex gap-px" id="usage-mix-bar"></div>
+          <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums" id="usage-mix-legend"></div>
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -591,8 +622,18 @@ export function renderDashboardHtml(metrics, opts = {}) {
           </div>
           <div class="space-y-2">
             <div class="text-xs font-medium">Top Transcript Tools</div>
-            <div class="flex flex-wrap gap-1.5" id="usage-tools-pills"></div>
+            <div class="space-y-1.5" id="usage-tools-pills"></div>
           </div>
+        </div>
+
+        <!-- 14-Day Actual Usage Stacked Trend -->
+        <div class="pt-3 border-t border-[var(--border,hsl(217_33%_18%))] space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-xs font-medium">14-Day Actual Token Volume</div>
+            <div class="muted-text text-xs">Green = Cache Read · Blue = Uncached Input · Purple = Output</div>
+          </div>
+          <div class="h-32 flex items-end gap-1.5 pt-2 pb-1 border-b border-[var(--border,hsl(217_33%_18%))]" id="usage-daily-chart"></div>
+          <div class="flex justify-between muted-text text-xs tabular-nums" id="usage-daily-labels"></div>
         </div>
       </section>
 
@@ -708,6 +749,41 @@ export function renderDashboardHtml(metrics, opts = {}) {
           </div>
         </section>
       </div>
+
+      <!-- Recent Sessions Table -->
+      <section class="surface-card rounded-xl p-4 space-y-3" id="recent-sessions-section">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-sm font-semibold">Recent Antigravity Sessions</h2>
+            <p class="muted-text text-xs">Per-conversation token footprint, latest/peak turn context, cache efficiency, and cost</p>
+          </div>
+          <input
+            type="text"
+            id="session-filter-input"
+            oninput="renderSessionsTable()"
+            placeholder="Filter by session ID or model..."
+            aria-label="Filter recent sessions"
+            class="surface-subtle rounded-lg px-3 py-1.5 text-xs w-56"
+          >
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="muted-text border-b border-[var(--border,hsl(217_33%_18%))]">
+              <tr>
+                <th class="py-2 pr-3 font-medium">Session</th>
+                <th class="py-2 px-3 font-medium">Primary Model</th>
+                <th class="py-2 px-3 font-medium text-right">Steps</th>
+                <th class="py-2 px-3 font-medium text-right">Latest / Peak Ctx</th>
+                <th class="py-2 px-3 font-medium text-right">Total Tokens</th>
+                <th class="py-2 px-3 font-medium text-right">Cache Hit</th>
+                <th class="py-2 px-3 font-medium text-right">Est. USD</th>
+                <th class="py-2 pl-3 font-medium text-right">Last Active</th>
+              </tr>
+            </thead>
+            <tbody id="sessions-table-body" class="divide-y divide-[var(--border,hsl(217_33%_18%))]"></tbody>
+          </table>
+        </div>
+      </section>
 
       <!-- Recent Guard Blocks Table -->
       <section class="surface-card rounded-xl p-4 space-y-3">
@@ -887,6 +963,42 @@ export function renderDashboardHtml(metrics, opts = {}) {
         .join("");
     }
 
+    function renderSessionsTable() {
+      const u = METRICS.usage || { available: false, windows: {} };
+      const uw = (u.windows && u.windows[activeWindow]) || null;
+      const tbody = document.getElementById("sessions-table-body");
+      if (!tbody) return;
+      const q = (document.getElementById("session-filter-input")?.value || "").toLowerCase().trim();
+      const rows = (uw && uw.recentSessions ? uw.recentSessions : []).filter(function (s) {
+        if (!q) return true;
+        return (
+          String(s.fullId || s.id || "").toLowerCase().includes(q) ||
+          String(s.model || "").toLowerCase().includes(q)
+        );
+      });
+      if (rows.length === 0) {
+        tbody.innerHTML =
+          '<tr><td colspan="8" class="py-4 text-center muted-text">No sessions matching current filter in this window.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(function (s) {
+        const dt = s.lastAt ? new Date(s.lastAt) : null;
+        const stamp = dt ? dt.toLocaleDateString() + " " + dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "-";
+        return (
+          '<tr class="hover:opacity-90">' +
+          '<td class="py-2 pr-3 font-mono font-medium" title="' + esc(s.fullId) + '">' + esc(s.id) + "</td>" +
+          '<td class="py-2 px-3 font-mono">' + esc(s.model) + "</td>" +
+          '<td class="py-2 px-3 text-right tabular-nums">' + (s.steps || 0) + "</td>" +
+          '<td class="py-2 px-3 text-right tabular-nums muted-text">' + fmtTok(s.lastPromptTokens) + " / " + fmtTok(s.maxPromptTokens) + "</td>" +
+          '<td class="py-2 px-3 text-right tabular-nums font-medium">' + fmtTok(s.totalTokens) + "</td>" +
+          '<td class="py-2 px-3 text-right tabular-nums text-emerald-400">' + ((s.cacheHitRate || 0) * 100).toFixed(1) + "%</td>" +
+          '<td class="py-2 px-3 text-right tabular-nums">' + fmtUsd(s.estCostUsd) + "</td>" +
+          '<td class="py-2 pl-3 text-right whitespace-nowrap muted-text tabular-nums">' + esc(stamp) + "</td>" +
+          "</tr>"
+        );
+      }).join("");
+    }
+
     function clearBlockFilter() {
       const inp = document.getElementById("block-filter-input");
       if (inp) inp.value = "";
@@ -921,6 +1033,8 @@ export function renderDashboardHtml(metrics, opts = {}) {
           "in " + fmtTok(uw.inputTokens) + " · out " + fmtTok(uw.outputTokens);
         document.getElementById("usage-cache-hit").textContent =
           ((uw.cacheHitRate || 0) * 100).toFixed(1) + "%";
+        document.getElementById("usage-cache-saved").textContent =
+          "saved " + fmtUsd(uw.cacheSavedUsd || 0) + " via cache";
         document.getElementById("usage-cache-tokens").textContent =
           fmtTok(uw.cacheReadTokens) + " cached read";
         document.getElementById("usage-est-cost").textContent = fmtUsd(uw.estCostUsd);
@@ -931,8 +1045,26 @@ export function renderDashboardHtml(metrics, opts = {}) {
           fmtTok(w.savedTokens) + " saved vs " + fmtTok(uw.totalTokens) + " used";
         document.getElementById("usage-sessions-steps").textContent =
           (uw.sessions || 0) + " / " + (uw.steps || 0);
-        document.getElementById("usage-tool-calls").textContent =
-          (uw.toolCalls || 0) + " tool calls";
+        document.getElementById("usage-avg-step").textContent =
+          (uw.toolCalls || 0) + " tools · avg " + fmtTok(uw.avgTokensPerStep || 0) + "/step";
+
+        const mixTotal = (uw.cacheReadTokens || 0) + (uw.inputTokens || 0) + (uw.outputTokens || 0) + (w.savedTokens || 0);
+        const mixParts = [
+          { label: "Cache Read", val: uw.cacheReadTokens || 0, cls: "bar-cache" },
+          { label: "Uncached Input", val: uw.inputTokens || 0, cls: "bar-input" },
+          { label: "Output", val: uw.outputTokens || 0, cls: "bar-output" },
+          { label: "Guard Saved", val: w.savedTokens || 0, cls: "bar-gold" },
+        ];
+        document.getElementById("usage-mix-bar").innerHTML = mixTotal > 0
+          ? mixParts.filter(function (p) { return p.val > 0; }).map(function (p) {
+              const pct = Math.max(1.5, (p.val / mixTotal) * 100);
+              return '<div class="h-full ' + p.cls + '" style="width:' + pct.toFixed(1) + '%" title="' + esc(p.label + ": " + fmtTok(p.val)) + '"></div>';
+            }).join("")
+          : "";
+        document.getElementById("usage-mix-legend").innerHTML = mixParts.map(function (p) {
+          const share = mixTotal > 0 ? ((p.val / mixTotal) * 100).toFixed(1) : "0.0";
+          return '<span class="inline-flex items-center gap-1.5"><span class="inline-block w-2 h-2 rounded-xs ' + p.cls + '"></span><span class="muted-text">' + esc(p.label) + ':</span> <span class="font-medium">' + fmtTok(p.val) + ' (' + share + '%)</span></span>';
+        }).join("");
 
         const modelsBody = document.getElementById("usage-models-body");
         const modelsList = uw.byModel || [];
@@ -952,28 +1084,69 @@ export function renderDashboardHtml(metrics, opts = {}) {
           : '<tr><td colspan="6" class="py-3 muted-text">No model calls in selected window.</td></tr>';
 
         const toolsWrap = document.getElementById("usage-tools-pills");
-        const toolsList = uw.byTool || [];
+        const toolsList = (uw.byTool || []).slice(0, 8);
+        const maxToolCalls = Math.max(1, ...toolsList.map(function (t) { return t.calls || 0; }));
         toolsWrap.innerHTML = toolsList.length
           ? toolsList.map(function (t) {
-              return '<span class="surface-subtle px-2 py-0.5 rounded text-xs font-mono">' + esc(t.tool) + " · " + t.calls + "</span>";
+              const pct = Math.max(4, Math.round(((t.calls || 0) / maxToolCalls) * 100));
+              return (
+                '<div class="space-y-0.5">' +
+                '<div class="flex justify-between text-xs"><span class="font-mono truncate">' + esc(t.tool) + '</span><span class="tabular-nums font-medium">' + t.calls + "</span></div>" +
+                '<div class="w-full h-1 rounded surface-subtle overflow-hidden"><div class="h-full bar-input rounded" style="width:' + pct + '%"></div></div>' +
+                "</div>"
+              );
             }).join("")
           : '<span class="muted-text text-xs">No tool calls recorded.</span>';
+
+        const uSeries = uw.dailySeries || [];
+        const maxDayTok = Math.max(1, ...uSeries.map(function (d) { return d.totalTokens || 0; }));
+        document.getElementById("usage-daily-chart").innerHTML = uSeries.map(function (d) {
+          const totalH = d.totalTokens > 0 ? Math.max(3, Math.round((d.totalTokens / maxDayTok) * 110)) : 2;
+          const hCache = d.totalTokens > 0 ? Math.round(((d.cacheReadTokens || 0) / d.totalTokens) * totalH) : 0;
+          const hIn = d.totalTokens > 0 ? Math.round(((d.inputTokens || 0) / d.totalTokens) * totalH) : 0;
+          const hOut = Math.max(d.totalTokens > 0 ? 1 : 0, totalH - hCache - hIn);
+          const tip = d.date + ": " + fmtTok(d.totalTokens) + " tok (cache " + fmtTok(d.cacheReadTokens) + ", in " + fmtTok(d.inputTokens) + ", out " + fmtTok(d.outputTokens) + ")";
+          return (
+            '<div class="flex-1 flex flex-col justify-end items-center h-full" title="' + esc(tip) + '">' +
+            (d.totalTokens > 0
+              ? '<div class="w-full max-w-4 flex flex-col justify-end rounded-t overflow-hidden">' +
+                '<div class="bar-output w-full" style="height:' + hOut + 'px"></div>' +
+                '<div class="bar-input w-full" style="height:' + hIn + 'px"></div>' +
+                '<div class="bar-cache w-full" style="height:' + hCache + 'px"></div>' +
+                "</div>"
+              : '<div class="w-full max-w-4 surface-subtle rounded-t" style="height:2px"></div>') +
+            "</div>"
+          );
+        }).join("");
+        if (uSeries.length > 0) {
+          document.getElementById("usage-daily-labels").innerHTML =
+            "<span>" + esc(uSeries[0].date) + "</span>" +
+            "<span>" + esc(uSeries[Math.floor(uSeries.length / 2)].date) + "</span>" +
+            "<span>" + esc(uSeries[uSeries.length - 1].date) + "</span>";
+        }
       } else {
         usageSubEl.textContent = "No local transcript.jsonl detected under Antigravity brain directory";
         document.getElementById("usage-total-tokens").textContent = "0";
         document.getElementById("usage-token-split").textContent = "in 0 · out 0";
         document.getElementById("usage-cache-hit").textContent = "0.0%";
+        document.getElementById("usage-cache-saved").textContent = "saved $0.00 via cache";
         document.getElementById("usage-cache-tokens").textContent = "0 cached read";
         document.getElementById("usage-est-cost").textContent = "$0.00";
         roiBadgeEl.textContent = "ROI: n/a";
         document.getElementById("usage-roi-sub").textContent = "No transcript baseline";
         document.getElementById("usage-sessions-steps").textContent = "0 / 0";
-        document.getElementById("usage-tool-calls").textContent = "0 tool calls";
+        document.getElementById("usage-avg-step").textContent = "0 tools · avg 0/step";
+        document.getElementById("usage-mix-bar").innerHTML = "";
+        document.getElementById("usage-mix-legend").innerHTML = '<span class="muted-text text-xs">No token composition data.</span>';
         document.getElementById("usage-models-body").innerHTML =
           '<tr><td colspan="6" class="py-3 muted-text">Transcript directory unavailable.</td></tr>';
         document.getElementById("usage-tools-pills").innerHTML =
           '<span class="muted-text text-xs">No tool calls recorded.</span>';
+        document.getElementById("usage-daily-chart").innerHTML = "";
+        document.getElementById("usage-daily-labels").innerHTML = "";
       }
+
+      renderSessionsTable();
 
       document.getElementById("subtitle-meta").textContent =
         "Updated " + new Date(METRICS.generatedAt).toLocaleString() + " · Ledger: " + (METRICS.ledgerFile || "local");
