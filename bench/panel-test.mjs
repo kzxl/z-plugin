@@ -86,7 +86,7 @@ function el(id) {
       id,
       textContent: "",
       innerHTML: "",
-      value: "0",
+      value: id === "interval" ? "0" : "",
       listeners: {},
       addEventListener(type, cb) {
         this.listeners[type] = cb;
@@ -163,6 +163,13 @@ check(
   )
 );
 
+const liveSession = await rpc("tools/call", { name: "diet", arguments: { scope: "session", sessionId: "conv-panel" } });
+const liveDetail = liveSession.result?.structuredContent;
+check(
+  "diet(scope=session) returns step-level drill-down",
+  Boolean(liveDetail?.available && liveDetail.convId === "conv-panel" && liveDetail.steps?.length === 1)
+);
+
 handlers.message({
   data: {
     jsonrpc: "2.0",
@@ -177,6 +184,8 @@ handlers.message({
         toolCalls: 3,
         outChars: 1000,
         recent: [{ label: "a.cs", bytes: 70000 }],
+        diet: { estTokens: 4200, skills: 12, groups: [{ label: "Skills", items: 12, tokens: 3000 }] },
+        healthAlerts: [{ level: "ok", message: "Cache optimal (85%)" }],
         usage: {
           available: true,
           sessions: 1,
@@ -206,7 +215,38 @@ await tick();
 check("renders the refreshed hero", el("hero").textContent.includes("19.4k"), el("hero").textContent);
 check("renders actual usage tokens", el("actualTok").textContent.includes("10.4k"), el("actualTok").textContent);
 check("renders cache hit percentage", el("cacheHit").textContent === "85.0%", el("cacheHit").textContent);
-check("renders token mix bar and daily sparkline", el("mixBar").innerHTML.includes("mix-seg") && el("dailySpark").innerHTML.includes("spark-bar"));
+check("renders token mix bar and daily stacked chart", el("mixBar").innerHTML.includes("mix-seg") && el("dailySpark").innerHTML.includes("<svg"));
+check("renders dual SVG ring gauges and health chips", el("ringCtxSvg").innerHTML.includes("<svg") && el("ringCacheSvg").innerHTML.includes("<svg") && el("healthBar").innerHTML.includes("Cache optimal"));
+check("renders context diet breakdown", /Skills/.test(el("dietWrap").innerHTML));
+
+const sessionCall = sent.find((m) => m.method === "tools/call" && m.params?.arguments?.scope === "session");
+check("auto-requests latest session step drill-down", Boolean(sessionCall && sessionCall.params?.arguments?.sessionId === "conv-panel"));
+if (sessionCall) {
+  handlers.message({
+    data: {
+      jsonrpc: "2.0",
+      id: sessionCall.id,
+      result: {
+        structuredContent: {
+          available: true,
+          convId: "conv-panel",
+          contextLimit: 1000000,
+          maxPromptTokens: 15000,
+          compactions: 1,
+          totalSteps: 2,
+          truncated: false,
+          steps: [
+            { idx: 1, model: "gemini-4-neon-high", promptTokens: 10000, outputTokens: 200, cacheHitRate: 0.85, isCheckpoint: false, isCacheMiss: false, tools: ["read_file"] },
+            { idx: 2, model: "gemini-4-neon-high", promptTokens: 15000, outputTokens: 150, cacheHitRate: 0.9, isCheckpoint: true, isCacheMiss: false, tools: ["outline"] },
+          ],
+        },
+      },
+    },
+  });
+  await tick();
+  await tick();
+}
+check("renders session SVG growth curve and step table", el("ctxChartWrap").innerHTML.includes("<polyline") && el("stepsWrap").innerHTML.includes("step-table"));
 check("renders top model and tool breakdown", /gemini-4-neon-high/.test(el("modelsWrap").innerHTML) && /read_file/.test(el("toolsWrap").innerHTML));
 check("renders recent sessions list", /conv-pan/.test(el("sessionsWrap").innerHTML));
 check("renders the refreshed blocks", el("blocks").textContent === 7, String(el("blocks").textContent));
@@ -214,8 +254,10 @@ check("renders the refreshed file row", /a\.cs/.test(el("recentWrap").innerHTML)
 
 el("tab-sessions").listeners.click();
 check("tab-sessions activates sessions pane", el("pane-sessions").className === "" && el("pane-overview").className === "pane-hidden");
+el("tab-diet").listeners.click();
+check("tab-diet activates diet pane", el("pane-diet").className === "" && el("pane-sessions").className === "pane-hidden");
 el("tab-guard").listeners.click();
-check("tab-guard activates guard pane", el("pane-guard").className === "" && el("pane-sessions").className === "pane-hidden");
+check("tab-guard activates guard pane", el("pane-guard").className === "" && el("pane-diet").className === "pane-hidden");
 
 const before = sent.filter((m) => m.method === "tools/call").length;
 el("reload").listeners.click();

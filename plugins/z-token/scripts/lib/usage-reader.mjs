@@ -18,7 +18,7 @@ const SHARED_READ_BUF = Buffer.allocUnsafe(CHUNK_BYTES);
 const MAX_LINE_ACCUM_BYTES = 4 * 1024 * 1024;
 const OVERSIZED_HEAD_BYTES = 16 * 1024;
 const MAX_JSON_PARSE_LINE_LEN = 2 * 1024 * 1024;
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
 const DEFAULT_MAX_COLD_FILES = 150;
 const DEFAULT_MAX_COLD_BYTES = 128 * 1024 * 1024;
 const DEFAULT_MAX_WALL_MS = 120;
@@ -76,6 +76,14 @@ export function estimateCacheSavingsUsd(modelName, cacheReadTokens = 0) {
   return (Number(cacheReadTokens || 0) / 1_000_000) * Math.max(0, rule.input - rule.cacheRead);
 }
 
+export function inferContextLimit(modelName) {
+  const m = String(modelName || "");
+  if (/claude|opus|sonnet|haiku|fable/i.test(m)) return 200_000;
+  if (/gpt-5|o3/i.test(m)) return 256_000;
+  if (/gemini/i.test(m)) return 1_000_000;
+  return m === "unknown" ? 200_000 : 1_000_000;
+}
+
 function getHourStartMs(hourKey) {
   let ms = HOUR_MS_CACHE.get(hourKey);
   if (ms !== undefined) return ms;
@@ -109,6 +117,7 @@ function emptyWindow(nowMs) {
     totalTokens: 0,
     cacheHitRate: 0,
     toolCalls: 0,
+    compactions: 0,
     estCostUsd: 0,
     cacheSavedUsd: 0,
     avgTokensPerStep: 0,
@@ -154,6 +163,7 @@ function extractLargeLineFields(line) {
   const output = numField("output_tokens");
   const model = strField("model");
   const createdAt = strField("created_at");
+  const isCheckpoint = /"type"\s*:\s*"CHECKPOINT"/.test(line);
   const toolNames = [];
   const tcIdx = line.indexOf('"tool_calls"');
   if (tcIdx !== -1) {
@@ -162,7 +172,7 @@ function extractLargeLineFields(line) {
       toolNames.push(m[1]);
     }
   }
-  return { input, cacheRead, output, model, createdAt, toolNames };
+  return { input, cacheRead, output, model, createdAt, toolNames, isCheckpoint };
 }
 
 function parseUsageLine(line, { forceLargeRegex = false } = {}) {
@@ -180,9 +190,10 @@ function parseUsageLine(line, { forceLargeRegex = false } = {}) {
   let model = "";
   let createdAt = "";
   let toolNames = [];
+  let isCheckpoint = false;
 
   if (forceLargeRegex || line.length > MAX_JSON_PARSE_LINE_LEN) {
-    ({ input, cacheRead, output, model, createdAt, toolNames } = extractLargeLineFields(line));
+    ({ input, cacheRead, output, model, createdAt, toolNames, isCheckpoint } = extractLargeLineFields(line));
   } else {
     let obj;
     try {
@@ -196,6 +207,7 @@ function parseUsageLine(line, { forceLargeRegex = false } = {}) {
     output = Number(obj.output_tokens || 0);
     model = typeof obj.model === "string" ? obj.model : "";
     createdAt = typeof obj.created_at === "string" ? obj.created_at : "";
+    isCheckpoint = obj.type === "CHECKPOINT" || (!model && (input > 0 || cacheRead > 0));
     if (Array.isArray(obj.tool_calls)) {
       for (const tc of obj.tool_calls) {
         if (tc && typeof tc.name === "string" && tc.name) {
@@ -208,7 +220,7 @@ function parseUsageLine(line, { forceLargeRegex = false } = {}) {
   if (input === 0 && cacheRead === 0 && output === 0 && toolNames.length === 0) {
     return null;
   }
-  return { input, cacheRead, output, model: model || "unknown", createdAt, toolNames };
+  return { input, cacheRead, output, model: model || "unknown", createdAt, toolNames, isCheckpoint };
 }
 
 function accumulateLine(buckets, parsed, fallbackMs, state) {
@@ -248,6 +260,7 @@ function accumulateLine(buckets, parsed, fallbackMs, state) {
       cacheReadTokens: 0,
       outputTokens: 0,
       toolCalls: 0,
+      compactions: 0,
       models: {},
       tools: {},
     };
@@ -259,6 +272,7 @@ function accumulateLine(buckets, parsed, fallbackMs, state) {
   bucket.cacheReadTokens += parsed.cacheRead;
   bucket.outputTokens += parsed.output;
   bucket.toolCalls += parsed.toolNames.length;
+  if (parsed.isCheckpoint) bucket.compactions = (bucket.compactions || 0) + 1;
 
   const targetModel =
     bucket.models[modelName] || Object.keys(bucket.models).length < MAX_MODELS_PER_BUCKET
@@ -296,6 +310,7 @@ function cloneBuckets(src) {
       cacheReadTokens: b.cacheReadTokens || 0,
       outputTokens: b.outputTokens || 0,
       toolCalls: b.toolCalls || 0,
+      compactions: b.compactions || 0,
       models,
       tools: { ...(b.tools || {}) },
     };
@@ -303,22 +318,7 @@ function cloneBuckets(src) {
   return out;
 }
 
-function parseTranscriptIncremental(filePath, fallbackMs, existingEntry = null) {
-  const startOffset =
-    existingEntry && Number.isFinite(existingEntry.byteOffset) && existingEntry.byteOffset > 0
-      ? existingEntry.byteOffset
-      : 0;
-  const buckets = existingEntry ? cloneBuckets(existingEntry.buckets) : {};
-  const state = existingEntry
-    ? {
-        firstAt: existingEntry.firstAt || 0,
-        lastAt: existingEntry.lastAt || 0,
-        lastModel: existingEntry.lastModel || "",
-        lastPromptTokens: existingEntry.lastPromptTokens || 0,
-        maxPromptTokens: existingEntry.maxPromptTokens || 0,
-      }
-    : { firstAt: 0, lastAt: 0, lastModel: "", lastPromptTokens: 0, maxPromptTokens: 0 };
-
+function streamTranscriptLines(filePath, startOffset, onLine) {
   let filePos = startOffset;
   let consumedByteOffset = startOffset;
   let totalBytesRead = 0;
@@ -380,7 +380,7 @@ function parseTranscriptIncremental(filePath, fallbackMs, existingEntry = null) 
 
         if (lineStr.length > 0) {
           const parsed = parseUsageLine(lineStr, { forceLargeRegex: wasOversized });
-          if (parsed) accumulateLine(buckets, parsed, fallbackMs, state);
+          if (parsed) onLine(parsed);
         }
 
         consumedByteOffset = filePos + nl + 1;
@@ -389,7 +389,6 @@ function parseTranscriptIncremental(filePath, fallbackMs, existingEntry = null) 
       filePos += bytesRead;
     }
 
-    // Handle trailing line at EOF without `\n` only if it is complete valid JSON
     if (lineChunks.length > 0 && !skippingOversized) {
       const tailBuf = lineChunks.length === 1 ? lineChunks[0] : Buffer.concat(lineChunks);
       const trimmed = tailBuf.toString("utf8").trim();
@@ -397,11 +396,9 @@ function parseTranscriptIncremental(filePath, fallbackMs, existingEntry = null) 
         try {
           JSON.parse(trimmed);
           const parsed = parseUsageLine(trimmed);
-          if (parsed) accumulateLine(buckets, parsed, fallbackMs, state);
+          if (parsed) onLine(parsed);
           consumedByteOffset = filePos;
-        } catch {
-          // Incomplete mid-write JSON fragment: keep consumedByteOffset at last newline
-        }
+        } catch {}
       }
     }
   } finally {
@@ -411,6 +408,31 @@ function parseTranscriptIncremental(filePath, fallbackMs, existingEntry = null) 
       } catch {}
     }
   }
+
+  return { consumedByteOffset, totalBytesRead };
+}
+
+function parseTranscriptIncremental(filePath, fallbackMs, existingEntry = null) {
+  const startOffset =
+    existingEntry && Number.isFinite(existingEntry.byteOffset) && existingEntry.byteOffset > 0
+      ? existingEntry.byteOffset
+      : 0;
+  const buckets = existingEntry ? cloneBuckets(existingEntry.buckets) : {};
+  const state = existingEntry
+    ? {
+        firstAt: existingEntry.firstAt || 0,
+        lastAt: existingEntry.lastAt || 0,
+        lastModel: existingEntry.lastModel || "",
+        lastPromptTokens: existingEntry.lastPromptTokens || 0,
+        maxPromptTokens: existingEntry.maxPromptTokens || 0,
+      }
+    : { firstAt: 0, lastAt: 0, lastModel: "", lastPromptTokens: 0, maxPromptTokens: 0 };
+
+  const { consumedByteOffset, totalBytesRead } = streamTranscriptLines(
+    filePath,
+    startOffset,
+    (parsed) => accumulateLine(buckets, parsed, fallbackMs, state)
+  );
 
   return {
     firstAt: state.firstAt || fallbackMs,
@@ -494,6 +516,7 @@ function aggregateWindow(entries, sinceMs, nowMs) {
     let sessCache = 0;
     let sessOutput = 0;
     let sessToolCalls = 0;
+    let sessCompactions = 0;
     const sessModels = new Map();
     const buckets = entry.buckets || {};
     for (const [hourKey, b] of Object.entries(buckets)) {
@@ -507,18 +530,21 @@ function aggregateWindow(entries, sinceMs, nowMs) {
       const bCache = b.cacheReadTokens || 0;
       const bOut = b.outputTokens || 0;
       const bTools = b.toolCalls || 0;
+      const bCompactions = b.compactions || 0;
 
       win.steps += bSteps;
       win.inputTokens += bIn;
       win.cacheReadTokens += bCache;
       win.outputTokens += bOut;
       win.toolCalls += bTools;
+      win.compactions += bCompactions;
 
       sessSteps += bSteps;
       sessInput += bIn;
       sessCache += bCache;
       sessOutput += bOut;
       sessToolCalls += bTools;
+      sessCompactions += bCompactions;
 
       const dayKey = hourKey.slice(0, 10);
       const dayBucket = dayMap.get(dayKey);
@@ -580,6 +606,8 @@ function aggregateWindow(entries, sinceMs, nowMs) {
         totalTokens: sessInput + sessCache + sessOutput,
         cacheHitRate: sessPrompt > 0 ? sessCache / sessPrompt : 0,
         toolCalls: sessToolCalls,
+        compactions: sessCompactions,
+        contextLimit: inferContextLimit(primaryModel),
         estCostUsd: Number(sessCost.toFixed(4)),
         lastPromptTokens: entry.lastPromptTokens || 0,
         maxPromptTokens: entry.maxPromptTokens || 0,
@@ -782,6 +810,127 @@ export function collectUsageMetrics(opts = {}) {
   if (memSnapshotCache.size > 32) memSnapshotCache.clear();
   memSnapshotCache.set(snapKey, { at: nowMs, result });
   return result;
+}
+
+export function readSessionSteps(convId, opts = {}) {
+  const empty = {
+    available: false,
+    convId: "",
+    primaryModel: "unknown",
+    contextLimit: 1_000_000,
+    totalSteps: 0,
+    truncated: false,
+    compactions: 0,
+    cacheMissSteps: 0,
+    maxPromptTokens: 0,
+    lastPromptTokens: 0,
+    totalTokens: 0,
+    estCostUsd: 0,
+    cacheSavedUsd: 0,
+    steps: [],
+  };
+
+  if (!convId || typeof convId !== "string" || /[\\/]|\.\./.test(convId)) {
+    return empty;
+  }
+
+  const brainDir = resolveBrainDir(opts);
+  if (!brainDir) return empty;
+  const transcriptPath = path.join(brainDir, convId, ".system_generated", "logs", "transcript.jsonl");
+  let stat;
+  try {
+    stat = fs.statSync(transcriptPath);
+    if (!stat.isFile() || stat.size <= 0) return empty;
+  } catch {
+    return empty;
+  }
+
+  const maxSteps = Math.max(1, Number(opts.maxSteps ?? 300));
+  const steps = [];
+  const modelTotals = new Map();
+  let lastModel = "";
+  let totalSteps = 0;
+  let compactions = 0;
+  let cacheMissSteps = 0;
+  let maxPromptTokens = 0;
+  let lastPromptTokens = 0;
+  let totalTokens = 0;
+  let estCostUsd = 0;
+  let cacheSavedUsd = 0;
+
+  streamTranscriptLines(transcriptPath, 0, (parsed) => {
+    totalSteps += 1;
+    const model =
+      parsed.model && parsed.model !== "unknown" ? parsed.model : lastModel || "unknown";
+    if (parsed.model && parsed.model !== "unknown") {
+      lastModel = parsed.model;
+    }
+
+    const promptTokens = parsed.input + parsed.cacheRead;
+    const cacheHitRate = promptTokens > 0 ? parsed.cacheRead / promptTokens : 0;
+    const isCacheMiss = promptTokens >= 4000 && cacheHitRate < 0.5;
+    if (parsed.isCheckpoint) compactions += 1;
+    if (isCacheMiss) cacheMissSteps += 1;
+    if (promptTokens > 0) {
+      lastPromptTokens = promptTokens;
+      if (promptTokens > maxPromptTokens) maxPromptTokens = promptTokens;
+    }
+
+    const stepCost = estimateModelCostUsd(model, parsed.input, parsed.cacheRead, parsed.output);
+    const stepSaved = estimateCacheSavingsUsd(model, parsed.cacheRead);
+    const stepTotal = parsed.input + parsed.cacheRead + parsed.output;
+    totalTokens += stepTotal;
+    estCostUsd += stepCost;
+    cacheSavedUsd += stepSaved;
+    modelTotals.set(model, (modelTotals.get(model) || 0) + stepTotal);
+
+    let ts = parsed.createdAt ? Date.parse(parsed.createdAt) : NaN;
+    if (!Number.isFinite(ts) || ts <= 0) ts = stat.mtimeMs;
+
+    steps.push({
+      idx: totalSteps,
+      ts,
+      model,
+      isCheckpoint: Boolean(parsed.isCheckpoint),
+      inputTokens: parsed.input,
+      cacheReadTokens: parsed.cacheRead,
+      outputTokens: parsed.output,
+      promptTokens,
+      cacheHitRate: Number(cacheHitRate.toFixed(4)),
+      isCacheMiss,
+      tools: parsed.toolNames.slice(0, 6),
+      estCostUsd: Number(stepCost.toFixed(4)),
+    });
+    if (steps.length > maxSteps) {
+      steps.shift();
+    }
+  });
+
+  let primaryModel = lastModel || "unknown";
+  let topTok = -1;
+  for (const [m, tok] of modelTotals.entries()) {
+    if (tok > topTok) {
+      topTok = tok;
+      primaryModel = m;
+    }
+  }
+
+  return {
+    available: true,
+    convId,
+    primaryModel,
+    contextLimit: inferContextLimit(primaryModel),
+    totalSteps,
+    truncated: totalSteps > maxSteps,
+    compactions,
+    cacheMissSteps,
+    maxPromptTokens,
+    lastPromptTokens,
+    totalTokens,
+    estCostUsd: Number(estCostUsd.toFixed(4)),
+    cacheSavedUsd: Number(cacheSavedUsd.toFixed(4)),
+    steps,
+  };
 }
 
 function fmtTok(n) {

@@ -101,6 +101,7 @@ try {
   const {
     collectUsageMetrics,
     formatUsageTerminalSummary,
+    readSessionSteps,
   } = await import("../plugins/z-token/scripts/lib/usage-reader.mjs");
 
   // 1. Cold parse across 3 conversations
@@ -128,6 +129,9 @@ try {
   assert.strictEqual(m1.windows.d1.recentSessions[0].model, "gemini-4-neon-high");
   assert.strictEqual(m1.windows.d1.recentSessions[0].maxPromptTokens, 10000);
   assert.strictEqual(m1.windows.d1.recentSessions[0].lastPromptTokens, 500);
+  assert.strictEqual(m1.windows.d1.compactions, 1);
+  assert.strictEqual(m1.windows.d1.recentSessions[0].compactions, 1);
+  assert.strictEqual(m1.windows.d1.recentSessions[0].contextLimit, 1_000_000);
   assert.strictEqual(m1.windows.d1.latestSession.fullId, "conv-a");
 
   // d7 = Conv A + B
@@ -273,6 +277,41 @@ try {
   assert.ok(typeof summary === "string" && summary.length > 40);
   assert.ok(summary.includes("gemini-4-neon-high") || summary.includes("gemini-4-argon-medium"), "summary must include top model name");
   assert.ok(summary.includes("%"), "summary must include cache hit %");
+
+  // 9. Per-session step drill-down, cache-miss detection, maxSteps cap & path-traversal safety
+  const sessA = readSessionSteps("conv-a", { brainDir });
+  assert.strictEqual(sessA.available, true);
+  assert.strictEqual(sessA.convId, "conv-a");
+  assert.ok(sessA.steps.length >= 3, "conv-a must have >= 3 steps");
+  assert.ok(sessA.compactions >= 1, "conv-a must count CHECKPOINT compactions");
+  assert.strictEqual(sessA.contextLimit, 1_000_000);
+  const cpStep = sessA.steps.find((s) => s.isCheckpoint);
+  assert.ok(cpStep && cpStep.model === "gemini-4-neon-high", "CHECKPOINT step must inherit prior model");
+  assert.ok(sessA.steps.every((s) => s.promptTokens === s.inputTokens + s.cacheReadTokens));
+
+  writeTranscript("conv-miss", [
+    JSON.stringify({
+      step_index: 0,
+      type: "PLANNER_RESPONSE",
+      created_at: tsA3,
+      model: "claude-sonnet-4-5",
+      input_tokens: 5000,
+      cache_read_tokens: 500,
+      output_tokens: 200,
+    }),
+  ]);
+  const sessMiss = readSessionSteps("conv-miss", { brainDir });
+  assert.strictEqual(sessMiss.available, true);
+  assert.strictEqual(sessMiss.contextLimit, 200_000);
+  assert.strictEqual(sessMiss.cacheMissSteps, 1);
+  assert.strictEqual(sessMiss.steps[0].isCacheMiss, true);
+
+  const sessCapped = readSessionSteps("conv-a", { brainDir, maxSteps: 2 });
+  assert.strictEqual(sessCapped.steps.length, 2, "maxSteps must cap returned steps");
+  assert.ok(sessCapped.totalSteps >= 3 && sessCapped.truncated === true);
+
+  assert.strictEqual(readSessionSteps("../etc", { brainDir }).available, false);
+  assert.strictEqual(readSessionSteps("a/b", { brainDir }).available, false);
 
   console.log("  ok   incremental byte-offset, partial-line safety, truncation fallback, >4MB OOM guard, maxWallMs budget, cache cap, and ttlMs coalescing verified");
   console.log("\nusage-reader test passed");

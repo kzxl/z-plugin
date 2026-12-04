@@ -25,7 +25,8 @@ import { runAction } from "./lib/run.mjs";
 import { runTests } from "./lib/test-runner.mjs";
 import { loadConfig } from "./lib/config.mjs";
 import { appendLedger, readLedger, savingsReport } from "./lib/ledger.mjs";
-import { collectUsageMetrics, formatUsageTerminalSummary } from "./lib/usage-reader.mjs";
+import { collectUsageMetrics, readSessionSteps, formatUsageTerminalSummary } from "./lib/usage-reader.mjs";
+import { renderPanelHtml } from "./lib/panel-ui.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const config = loadConfig(here, process.cwd());
@@ -47,11 +48,64 @@ function fmtTokens(chars) {
 // The panel is an MCP App: the host reads this resource and renders the HTML in
 // a sandboxed iframe. Content is rebuilt on every read, so reopening it is a
 // refresh. No conversation tokens are involved.
+const DIET_CACHE_TTL_MS = 30_000;
+let cachedDiet = { ts: 0, cwd: "", stats: { estTokens: 0, skills: 0, skillTokens: 0, schemaTokens: 0, rulesTokens: 0, groups: [] } };
+
+function getCachedDietSummary(cwd) {
+  const safeCwd = cwd || process.cwd();
+  const now = Date.now();
+  if (cachedDiet.ts > 0 && cachedDiet.cwd === safeCwd && now - cachedDiet.ts < DIET_CACHE_TTL_MS) {
+    return cachedDiet.stats;
+  }
+  try {
+    const rep = dietReport(safeCwd);
+    const stats = rep?.stats || cachedDiet.stats;
+    cachedDiet = { ts: now, cwd: safeCwd, stats };
+    return stats;
+  } catch {
+    return cachedDiet.stats;
+  }
+}
+
 function windowKeyForDays(days) {
   const d = Number(days || 1);
   if (d >= 30) return "d30";
   if (d >= 7) return "d7";
   return "d1";
+}
+
+function computeHealthAlerts({ usage, diet, searchCalls, symbolCalls, searchToSymbolRatio }) {
+  const alerts = [];
+  if (usage?.available && usage.latestSession) {
+    const latest = usage.latestSession;
+    const lim = Math.max(1, Number(latest.contextLimit || 1_000_000));
+    const pct = (Number(latest.lastPromptTokens || 0) / lim) * 100;
+    if (pct >= 85) {
+      alerts.push({ level: "danger", message: `Context critical (${pct.toFixed(0)}%) — compact or start fresh` });
+    } else if (pct >= 70) {
+      alerts.push({ level: "warn", message: `Context high (${pct.toFixed(0)}%) — approaching compaction` });
+    }
+  }
+  if (usage?.available && (usage.steps || 0) >= 3) {
+    if ((usage.cacheHitRate || 0) < 0.6) {
+      alerts.push({ level: "warn", message: `Low cache hit (${(usage.cacheHitRate * 100).toFixed(0)}%) — stabilize prefix` });
+    } else if ((usage.cacheHitRate || 0) >= 0.85) {
+      alerts.push({ level: "ok", message: `Cache optimal (${(usage.cacheHitRate * 100).toFixed(0)}%)` });
+    }
+  }
+  if ((usage?.compactions || 0) >= 2) {
+    alerts.push({ level: "warn", message: `${usage.compactions} compactions in window` });
+  }
+  if (searchCalls >= 6 && searchToSymbolRatio > 3) {
+    alerts.push({ level: "info", message: `High search/symbol (${searchCalls}:${symbolCalls}) — prefer outline` });
+  }
+  if ((diet?.estTokens || 0) >= 8000) {
+    alerts.push({ level: "warn", message: `High session tax (${Math.round(diet.estTokens / 1000)}k/turn)` });
+  }
+  if (!alerts.length) {
+    alerts.push({ level: "ok", message: "Healthy · Cache & Context nominal" });
+  }
+  return alerts;
 }
 
 function panelMetrics(days = 1, preloadedUsage = null) {
@@ -81,6 +135,7 @@ function panelMetrics(days = 1, preloadedUsage = null) {
     available: false,
     sessions: 0,
     steps: 0,
+    compactions: 0,
     inputTokens: 0,
     cacheReadTokens: 0,
     outputTokens: 0,
@@ -109,6 +164,7 @@ function panelMetrics(days = 1, preloadedUsage = null) {
         available: true,
         sessions: uw.sessions || 0,
         steps: uw.steps || 0,
+        compactions: uw.compactions || 0,
         inputTokens: uw.inputTokens || 0,
         cacheReadTokens: uw.cacheReadTokens || 0,
         outputTokens: uw.outputTokens || 0,
@@ -121,12 +177,41 @@ function panelMetrics(days = 1, preloadedUsage = null) {
         byModel: (uw.byModel || []).slice(0, 6),
         byTool: (uw.byTool || []).slice(0, 8),
         dailySeries: (uw.dailySeries || []).slice(-dailyLimit),
-        recentSessions: (uw.recentSessions || []).slice(0, 6),
+        recentSessions: (uw.recentSessions || []).slice(0, 8),
         latestSession: uw.latestSession || null,
         savedVsUsedPct: denom > 0 ? Number(((savedTok / denom) * 100).toFixed(1)) : 0,
       };
     }
   } catch {}
+
+  let searchCalls = 0;
+  let symbolCalls = 0;
+  for (const t of usageSummary.byTool || []) {
+    const tn = String(t.tool || "").toLowerCase();
+    if (tn === "search" || tn === "grep_search" || tn === "find_by_name" || tn === "rg") {
+      searchCalls += t.calls || 0;
+    } else if (
+      tn === "outline" ||
+      tn === "read_symbol" ||
+      tn === "trace_path" ||
+      tn === "blast_radius" ||
+      tn === "trace_data_flow" ||
+      tn === "repo_map"
+    ) {
+      symbolCalls += t.calls || 0;
+    }
+  }
+  const searchToSymbolRatio =
+    symbolCalls > 0 ? Number((searchCalls / symbolCalls).toFixed(2)) : searchCalls > 0 ? searchCalls : 0;
+
+  const diet = getCachedDietSummary(process.env.ZCODE_WORKSPACE_ROOT || process.cwd());
+  const healthAlerts = computeHealthAlerts({
+    usage: usageSummary,
+    diet,
+    searchCalls,
+    symbolCalls,
+    searchToSymbolRatio,
+  });
 
   return {
     days: safeDays,
@@ -137,422 +222,18 @@ function panelMetrics(days = 1, preloadedUsage = null) {
     toolCalls: tools.length,
     outChars,
     recent,
+    searchCalls,
+    symbolCalls,
+    searchToSymbolRatio,
+    diet,
+    healthAlerts,
     usage: usageSummary,
     updatedAt: Date.now(),
   };
 }
 
 function panelHtml() {
-  const m = panelMetrics(1);
-  const u = m.usage || {};
-  const updated = new Date(m.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const rows = m.recent
-    .map((r) => `<li><span title="${esc(r.label)}">${esc(r.label)}</span><b>${r.bytes > 0 ? fmtTokens(r.bytes) : "-"}</b></li>`)
-    .join("");
-  const modelRows = (u.byModel || [])
-    .map((mod) => `<li><span title="${esc(mod.model)}">${esc(mod.model)}</span><b>${fmtTokens((mod.totalTokens || 0) * 3.6)} · ${(Number(mod.cacheHitRate || 0) * 100).toFixed(0)}%</b></li>`)
-    .join("");
-
-  return `<!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Zero Token</title>
-<style>
-:root{
-  color-scheme:light dark;
-  --bg:var(--color-background-primary,#f4f6f9);
-  --card:var(--color-background-secondary,#ffffff);
-  --elev:#f8fafc;
-  --fg:var(--color-text-primary,#0f172a);
-  --mut:var(--color-text-secondary,#475569);
-  --line:var(--color-border-primary,#e2e8f0);
-  --line-sub:#edf2f7;
-  --jade:#1f7a40;
-  --steel:#005496;
-  --amethyst:#7c3aed;
-  --gold:#936025;
-  --accent:var(--jade);
-}
-@media (prefers-color-scheme:dark){
-  :root{
-    --bg:var(--color-background-primary,#0d0f13);
-    --card:var(--color-background-secondary,#151822);
-    --elev:#1a1e2a;
-    --fg:var(--color-text-primary,#e6e8ee);
-    --mut:var(--color-text-secondary,#9aa1b2);
-    --line:var(--color-border-primary,#242934);
-    --line-sub:#1c212c;
-    --jade:#5ba171;
-    --steel:#7595c3;
-    --amethyst:#a089bc;
-    --gold:#c29f55;
-    --accent:var(--jade);
-  }
-}
-*{box-sizing:border-box}
-html,body{margin:0;height:100%}
-body{
-  background:var(--bg);
-  color:var(--fg);
-  font:12.5px/1.4 var(--font-sans,"Inter",system-ui,-apple-system,"Segoe UI",sans-serif);
-  padding:12px;
-  font-variant-numeric:tabular-nums;
-}
-:focus-visible{outline:2px solid var(--steel);outline-offset:1px}
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
-.head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
-h1{font-size:15px;font-weight:600;margin:0;letter-spacing:-.01em}
-.sub{color:var(--mut);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bar{display:flex;align-items:center;gap:6px;margin-bottom:10px;flex-wrap:wrap}
-button,select{
-  font:inherit;font-size:11px;color:var(--fg);background:var(--card);
-  border:1px solid var(--line);border-radius:6px;padding:3px 8px;height:26px
-}
-button{cursor:pointer;font-weight:500}
-button:hover{border-color:var(--steel)}
-button.active{background:var(--elev);border-color:var(--steel);color:var(--steel);font-weight:600}
-.seg{display:inline-flex;gap:3px;background:var(--card);border:1px solid var(--line);border-radius:7px;padding:2px}
-.seg button{border:0;height:20px;padding:0 7px;border-radius:4px;background:transparent}
-.seg button.active{background:var(--elev);color:var(--steel)}
-.status{color:var(--mut);font-size:10.5px;margin-left:auto;white-space:nowrap}
-.kpis{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
-.card .k{color:var(--mut);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
-.card .v{font-size:18px;font-weight:700;margin-top:2px;line-height:1.15;letter-spacing:-.01em}
-.card .u{font-size:10.5px;color:var(--mut);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.v-jade{color:var(--jade)}.v-steel{color:var(--steel)}
-.sec{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 10px;margin-bottom:10px}
-.sec-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
-.sec-t{font-size:11px;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
-.sec-m{font-size:10.5px;color:var(--mut)}
-.mix-bar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:var(--elev);gap:1px;margin-bottom:7px}
-.mix-seg{height:100%;min-width:2px}
-.c-jade{background:var(--jade)}.c-steel{background:var(--steel)}.c-amethyst{background:var(--amethyst)}.c-gold{background:var(--gold)}
-.legend{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;font-size:11px}
-.leg-i{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.leg-l{display:flex;align-items:center;gap:5px;color:var(--mut);min-width:0}
-.dot{width:7px;height:7px;border-radius:2px;flex:none}
-.latest-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px}
-.badge{display:inline-block;padding:1px 6px;border-radius:4px;background:var(--elev);border:1px solid var(--line);font-family:ui-monospace,"Cascadia Code",Consolas,monospace;font-size:10.5px;color:var(--steel);max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:8px;padding-bottom:6px}
-.tabs button{height:24px;padding:0 10px;border-radius:5px;border:1px solid transparent;background:transparent;color:var(--mut)}
-.tabs button.active{background:var(--card);border-color:var(--line);color:var(--fg)}
-.pane-hidden{display:none}
-.spark{display:flex;align-items:flex-end;gap:4px;height:44px;padding-top:4px}
-.spark-col{flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;min-width:6px}
-.spark-bar{width:100%;border-radius:2px 2px 0 0;background:var(--steel);min-height:2px;opacity:.85}
-.spark-bar.today{background:var(--jade);opacity:1}
-.spark-lbl{display:flex;justify-content:space-between;font-size:10px;color:var(--mut);margin-top:3px}
-h2{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:8px 0 5px;font-weight:600}
-ul{list-style:none;margin:0;padding:0}
-li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--line-sub);font-size:11.5px;min-height:26px}
-li:last-child{border-bottom:0}
-.row-l{min-width:0;flex:1}
-.row-t{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
-.row-s{display:block;font-size:10.5px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.row-r{flex:none;text-align:right;font-weight:600;color:var(--fg)}
-.row-rs{display:block;font-size:10px;color:var(--jade);font-weight:500}
-.tbar-wrap{width:64px;height:5px;border-radius:3px;background:var(--elev);overflow:hidden;flex:none}
-.tbar-fill{height:100%;background:var(--steel)}
-.empty{color:var(--mut);font-size:11.5px;padding:6px 0}
-.foot{margin-top:10px;padding-top:8px;border-top:1px solid var(--line);color:var(--mut);font-size:10px}
-</style></head>
-<body>
-<h1>Z-Token</h1>
-<div class="sub" id="winSub">Last 24 hours · updated ${updated}</div>
-<div class="bar">
-  <div class="seg" role="group" aria-label="Time window">
-    <button id="win1" type="button" class="active">24h</button>
-    <button id="win7" type="button">7d</button>
-    <button id="win30" type="button">30d</button>
-  </div>
-  <button id="reload" type="button">Reload</button>
-  <select id="interval" aria-label="Auto refresh interval">
-    <option value="0">Auto: off</option>
-    <option value="3000">Auto: 3s</option>
-    <option value="5000">Auto: 5s</option>
-    <option value="10000">Auto: 10s</option>
-    <option value="30000">Auto: 30s</option>
-  </select>
-  <span id="status" class="status"></span>
-</div>
-<div class="hero">
-  <div class="v" id="hero">${fmtTokens(m.blockedBytes)}</div>
-  <div class="k">tokens kept out of context</div>
-  <div class="u" id="heroSub">${m.blockedCalls} blocked call${m.blockedCalls === 1 ? "" : "s"}${m.avgBytes > 0 ? ` · avg ${fmtTokens(m.avgBytes)} per file block` : ""}${u.available ? ` · ${u.savedVsUsedPct}% avoided` : ""}</div>
-</div>
-<h2>Actual Usage</h2>
-<div class="grid">
-  <div class="card"><div class="k">Actual Tokens</div><div class="v" id="actualTok">${u.available ? fmtTokens((u.totalTokens || 0) * 3.6) : "0"}</div><div class="u" id="actualSub">${u.sessions || 0} sess · ${u.steps || 0} steps</div></div>
-  <div class="card"><div class="k">Cache Hit</div><div class="v" id="cacheHit">${u.available ? `${(Number(u.cacheHitRate || 0) * 100).toFixed(1)}%` : "0.0%"}</div><div class="u" id="estCost">~$${Number(u.estCostUsd || 0).toFixed(2)}</div></div>
-</div>
-<div id="modelsWrap">${modelRows ? `<ul>${modelRows}</ul>` : '<div class="empty">No local transcript calls in this period.</div>'}</div>
-<h2>Z-Token Guard</h2>
-<div class="grid">
-  <div class="card"><div class="k">Blocks</div><div class="v" id="blocks">${m.blockedCalls}</div></div>
-  <div class="card"><div class="k">Files</div><div class="v" id="files">${m.files}</div></div>
-  <div class="card"><div class="k">Tool calls</div><div class="v" id="calls">${m.toolCalls}</div></div>
-  <div class="card"><div class="k">Tool output</div><div class="v" id="output">${fmtTokens(m.outChars)}</div><div class="u">tokens</div></div>
-</div>
-<h2>Blocked recently</h2>
-<div id="recentWrap">${rows ? `<ul>${rows}</ul>` : '<div class="empty">Nothing blocked in this period.</div>'}</div>
-<div class="foot">Local telemetry · zero background daemon · reload or auto-refresh for live updates</div>
-<script>
-(function () {
-  var pending = {}, nextId = 1, target = window.parent, timer = null, activeDays = 1, activeTab = "overview", inFlight = false;
-  function send(msg) { try { target.postMessage(msg, "*"); } catch (e) {} }
-  function applyHostContext(ctx) {
-    if (!ctx || typeof ctx !== "object") return;
-    var root = document.documentElement;
-    if (root && typeof root.setAttribute === "function" && ctx.theme) {
-      root.setAttribute("data-theme", ctx.theme);
-    }
-    var vars = ctx.styles && ctx.styles.variables;
-    if (vars && root && root.style && typeof root.style.setProperty === "function") {
-      Object.keys(vars).forEach(function (k) { root.style.setProperty(k, vars[k]); });
-    }
-  }
-  window.addEventListener("message", function (e) {
-    var msg = e.data;
-    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
-    if (msg.method === "ui/notifications/host-context-changed") {
-      applyHostContext(msg.params);
-      return;
-    }
-    if (msg.id !== undefined && pending[msg.id]) {
-      var p = pending[msg.id]; delete pending[msg.id];
-      if (msg.error) p.reject(new Error(msg.error.message || "error")); else p.resolve(msg.result);
-    }
-  });
-  function request(method, params) {
-    return new Promise(function (resolve, reject) {
-      var id = nextId++;
-      pending[id] = { resolve: resolve, reject: reject };
-      send({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
-      setTimeout(function () { if (pending[id]) { delete pending[id]; reject(new Error("timeout")); } }, 8000);
-    });
-  }
-  function fmt(chars) { var t = chars / 3.6; return fmtTok(t); }
-  function fmtTok(t) {
-    var n = Number(t || 0);
-    if (n >= 1000000) return (n / 1000000).toFixed(2) + "M";
-    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
-    return String(Math.round(n));
-  }
-  function fmtAgo(ms) {
-    if (!ms) return "-";
-    var diff = Math.max(0, Date.now() - Number(ms));
-    var min = Math.floor(diff / 60000);
-    if (min < 1) return "just now";
-    if (min < 60) return min + "m ago";
-    var hr = Math.floor(min / 60);
-    if (hr < 24) return hr + "h ago";
-    return Math.floor(hr / 24) + "d ago";
-  }
-  function esc(v) {
-    return String(v || "").replace(/[&<>"']/g, function (c) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
-    });
-  }
-  function setText(id, value) { var el = document.getElementById(id); if (el) el.textContent = value; }
-  function setHtml(id, html) { var el = document.getElementById(id); if (el) el.innerHTML = html; }
-  function renderMix(u, savedTok) {
-    var cRead = Number(u.cacheReadTokens || 0);
-    var cIn = Number(u.inputTokens || 0);
-    var cOut = Number(u.outputTokens || 0);
-    var cSaved = Number(savedTok || 0);
-    var sum = cRead + cIn + cOut + cSaved;
-    setText("mixTotal", fmtTok(Number(u.totalTokens || 0)) + " used");
-    if (sum <= 0) {
-      setHtml("mixBar", "");
-      setHtml("mixLegend", '<div class="empty">No token mix data yet.</div>');
-      return;
-    }
-    var parts = [
-      { label: "Cache Read", val: cRead, cls: "c-jade" },
-      { label: "Uncached In", val: cIn, cls: "c-steel" },
-      { label: "Output", val: cOut, cls: "c-amethyst" },
-      { label: "Guard Saved", val: cSaved, cls: "c-gold" }
-    ];
-    setHtml("mixBar", parts.filter(function (p) { return p.val > 0; }).map(function (p) {
-      var pct = Math.max(2, (p.val / sum) * 100);
-      return '<div class="mix-seg ' + p.cls + '" style="width:' + pct.toFixed(1) + '%" title="' + esc(p.label + ": " + fmtTok(p.val)) + '"></div>';
-    }).join(""));
-    setHtml("mixLegend", parts.map(function (p) {
-      return '<div class="leg-i"><span class="leg-l"><i class="dot ' + p.cls + '"></i>' + esc(p.label) + '</span><b>' + fmtTok(p.val) + '</b></div>';
-    }).join(""));
-  }
-  function render(d) {
-    var u = d.usage || {};
-    var savedTok = Math.round(Number(d.blockedBytes || 0) / 3.6);
-    var winLabel = (d.days === 30) ? "Last 30 days" : ((d.days === 7) ? "Last 7 days" : "Last 24 hours");
-    setText("winSub", winLabel + " · updated " + new Date(d.updatedAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
-    setText("hero", fmt(d.blockedBytes));
-    setText("heroSub", d.blockedCalls + " blocked" +
-      (d.avgBytes > 0 ? " · avg " + fmt(d.avgBytes) : "") +
-      (u.available ? " · " + Number(u.savedVsUsedPct || 0).toFixed(1) + "% avoided" : " · upper bound"));
-    setText("actualTok", u.available ? fmtTok(u.totalTokens || 0) : "0");
-    var avgStep = u.avgTokensPerStep ? " · avg " + fmtTok(u.avgTokensPerStep) + "/step" : "";
-    setText("actualSub", (u.sessions || 0) + " sess · " + (u.steps || 0) + " steps" + avgStep);
-    setText("cacheHit", u.available ? (Number(u.cacheHitRate || 0) * 100).toFixed(1) + "%" : "0.0%");
-    setText("cacheSaved", "saved ~$" + Number(u.cacheSavedUsd || 0).toFixed(2) + " via cache");
-    setText("estCost", "~$" + Number(u.estCostUsd || 0).toFixed(2));
-    setText("toolTotal", (u.toolCalls || 0) + " tool calls");
-
-    renderMix(u, savedTok);
-
-    var latest = u.latestSession || null;
-    if (latest) {
-      setText("latestModel", latest.model || "unknown");
-      setText("latestAge", (latest.id || "") + " · " + fmtAgo(latest.lastAt));
-      setText("latestCtx", "ctx " + fmtTok(latest.lastPromptTokens) + " · peak " + fmtTok(latest.maxPromptTokens));
-    } else {
-      setText("latestModel", "no active session");
-      setText("latestAge", "-");
-      setText("latestCtx", "ctx -");
-    }
-
-    var series = u.dailySeries || [];
-    setText("dailyMeta", series.length ? series.length + "d trend" : "no trend");
-    if (series.length) {
-      var maxDay = Math.max.apply(null, [1].concat(series.map(function (s) { return Number(s.totalTokens || 0); })));
-      setHtml("dailySpark", series.map(function (s, idx) {
-        var h = Math.max(4, Math.round((Number(s.totalTokens || 0) / maxDay) * 100));
-        var cls = (idx === series.length - 1) ? "spark-bar today" : "spark-bar";
-        var tip = s.date + ": " + fmtTok(s.totalTokens) + " tok (" + (s.steps || 0) + " steps)";
-        return '<div class="spark-col" title="' + esc(tip) + '"><div class="' + cls + '" style="height:' + h + '%"></div></div>';
-      }).join(""));
-      setHtml("dailyLabels", "<span>" + esc(series[0].date.slice(5)) + "</span><span>" + esc(series[series.length - 1].date.slice(5)) + "</span>");
-    } else {
-      setHtml("dailySpark", '<div class="empty">No daily trend yet.</div>');
-      setHtml("dailyLabels", "");
-    }
-
-    var models = u.byModel || [];
-    setHtml("modelsWrap", models.length
-      ? "<ul>" + models.map(function (mod) {
-          return '<li><div class="row-l"><span class="row-t" title="' + esc(mod.model) + '">' + esc(mod.model) +
-            '</span><span class="row-s">' + (mod.steps || 0) + " steps · ~$" + Number(mod.estCostUsd || 0).toFixed(2) +
-            '</span></div><div class="row-r">' + fmtTok(mod.totalTokens) +
-            '<span class="row-rs">' + Math.round(Number(mod.cacheHitRate || 0) * 100) + '% cache</span></div></li>';
-        }).join("") + "</ul>"
-      : '<div class="empty">No local transcript calls in this period.</div>');
-
-    var tools = u.byTool || [];
-    var maxTool = Math.max.apply(null, [1].concat(tools.map(function (t) { return Number(t.calls || 0); })));
-    setHtml("toolsWrap", tools.length
-      ? "<ul>" + tools.map(function (t) {
-          var w = Math.max(4, Math.round((Number(t.calls || 0) / maxTool) * 100));
-          return '<li><div class="row-l"><span class="row-t">' + esc(t.tool) +
-            '</span></div><div class="tbar-wrap"><div class="tbar-fill" style="width:' + w + '%"></div></div><div class="row-r">' + t.calls + "</div></li>";
-        }).join("") + "</ul>"
-      : '<div class="empty">No tool calls recorded.</div>');
-
-    var sessions = u.recentSessions || [];
-    setHtml("sessionsWrap", sessions.length
-      ? "<ul>" + sessions.map(function (s) {
-          return '<li><div class="row-l"><span class="row-t" title="' + esc(s.fullId) + '">' + esc(s.id) + " · " + esc(s.model) +
-            '</span><span class="row-s">' + s.steps + " steps · " + fmtAgo(s.lastAt) + " · ~$" + Number(s.estCostUsd || 0).toFixed(2) +
-            '</span></div><div class="row-r">' + fmtTok(s.totalTokens) +
-            '<span class="row-rs">' + Math.round(Number(s.cacheHitRate || 0) * 100) + '% cache</span></div></li>';
-        }).join("") + "</ul>"
-      : '<div class="empty">No sessions in this period.</div>');
-
-    setText("blocks", d.blockedCalls);
-    setText("files", d.files);
-    setText("calls", d.toolCalls);
-    setText("output", fmt(d.outChars));
-    setHtml("recentWrap", (!d.recent || !d.recent.length)
-      ? '<div class="empty">Nothing blocked in this period.</div>'
-      : "<ul>" + d.recent.map(function (r) {
-          var size = r.bytes > 0 ? fmt(r.bytes) : "-";
-          return '<li><div class="row-l"><span class="row-t" title="' + esc(r.label) + '">' + esc(r.label) + '</span></div><div class="row-r">' + size + "</div></li>";
-        }).join("") + "</ul>");
-    setText("status", "updated " + new Date(d.updatedAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
-  }
-  function refresh() {
-    if (inFlight) return Promise.resolve();
-    inFlight = true;
-    return request("tools/call", { name: "diet", arguments: { scope: "panel", days: activeDays } })
-      .then(function (r) {
-        inFlight = false;
-        var d = r && (r.structuredContent || r.structured_content);
-        if (d) render(d); else setText("status", "no data");
-      })
-      .catch(function () {
-        inFlight = false;
-        setText("status", "reload failed");
-      });
-  }
-  function setActiveWindow(days) {
-    activeDays = days;
-    [1, 7, 30].forEach(function (d) {
-      var btn = document.getElementById("win" + d);
-      if (btn) btn.className = (d === days) ? "active" : "";
-    });
-    inFlight = false;
-    refresh();
-  }
-  function setActiveTab(tab) {
-    activeTab = tab;
-    ["overview", "sessions", "guard"].forEach(function (t) {
-      var btn = document.getElementById("tab-" + t);
-      var pane = document.getElementById("pane-" + t);
-      if (btn) btn.className = (t === tab) ? "active" : "";
-      if (pane) pane.className = (t === tab) ? "" : "pane-hidden";
-    });
-    sizeChanged();
-  }
-  function applyInterval(ms) {
-    if (timer) { clearInterval(timer); timer = null; }
-    if (ms > 0) {
-      timer = setInterval(function () {
-        if (typeof document.hidden === "boolean" && document.hidden) return;
-        refresh();
-      }, ms);
-    }
-  }
-  function sizeChanged() {
-    send({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: {
-      width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight
-    }});
-  }
-  [1, 7, 30].forEach(function (d) {
-    var btn = document.getElementById("win" + d);
-    if (btn) btn.addEventListener("click", function () { setActiveWindow(d); });
-  });
-  ["overview", "sessions", "guard"].forEach(function (t) {
-    var btn = document.getElementById("tab-" + t);
-    if (btn) btn.addEventListener("click", function () { setActiveTab(t); });
-  });
-  var reload = document.getElementById("reload");
-  if (reload) reload.addEventListener("click", refresh);
-  var sel = document.getElementById("interval");
-  if (sel) {
-    try { var saved = localStorage.getItem("tokenDietInterval"); if (saved) sel.value = saved; } catch (e) {}
-    applyInterval(Number(sel.value) || 0);
-    sel.addEventListener("change", function () {
-      var ms = Number(sel.value) || 0;
-      try { localStorage.setItem("tokenDietInterval", String(ms)); } catch (e) {}
-      applyInterval(ms);
-      if (ms > 0) refresh();
-    });
-  }
-  request("ui/initialize", {
-    appInfo: { name: "z-token", version: "${version}" },
-    appCapabilities: {},
-    protocolVersion: "2025-11-21"
-  }).then(function (initRes) {
-    if (initRes && initRes.hostContext) applyHostContext(initRes.hostContext);
-    send({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
-    sizeChanged();
-    window.addEventListener("resize", sizeChanged);
-    refresh();
-  }).catch(function () {
-    setText("status", "host bridge unavailable");
-  });
-})();
-</script>
-</body></html>`;
+  return renderPanelHtml(panelMetrics(1), { version });
 }
 
 const TOOLS = [
@@ -699,8 +380,9 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        scope: { type: "string", description: "context (default), savings, usage, panel, or dashboard" },
+        scope: { type: "string", description: "context (default), savings, usage, panel, session, or dashboard" },
         days: { type: "number", description: "savings/usage window in days, default 1" },
+        sessionId: { type: "string", description: "For scope=session: conversation UUID to inspect step-level context growth" },
         open: { type: "boolean", description: "For scope=dashboard: open HTML in default browser (default true)" },
         out: { type: "string", description: "For scope=dashboard: optional output HTML file path (default ~/.zero-token/z-dashboard.html)" },
       },
@@ -854,6 +536,16 @@ async function callTool(name, args) {
         );
         return { text, structuredContent: m };
       }
+      if (a.scope === "session") {
+        const sid = a.sessionId || panelMetrics(1)?.usage?.latestSession?.fullId || "";
+        const detail = sid ? readSessionSteps(sid, { maxSteps: 300 }) : { available: false, error: "no_session" };
+        return {
+          text: detail.available
+            ? `session ${detail.convId.slice(0, 8)}: ${detail.steps.length}/${detail.totalSteps} steps, peak ${detail.maxPromptTokens} tok, ${detail.compactions} compactions`
+            : `session unavailable (${detail.error || "missing"})`,
+          structuredContent: detail,
+        };
+      }
       if (a.scope === "panel") {
         const m = panelMetrics(Number(a.days) || 1);
         return {
@@ -966,7 +658,7 @@ rl.on("line", async (line) => {
     const started = Date.now();
     try {
       const out = await callTool(name, params?.arguments);
-      const isPanelRefresh = name === "diet" && params?.arguments?.scope === "panel";
+      const isPanelRefresh = name === "diet" && (params?.arguments?.scope === "panel" || params?.arguments?.scope === "session");
       if (!isPanelRefresh) {
         appendLedger({
           t: "tool",

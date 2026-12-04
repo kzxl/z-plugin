@@ -534,6 +534,7 @@ export function renderDashboardHtml(metrics, opts = {}) {
 
     <!-- STATE 1: POPULATED DASHBOARD -->
     <main id="state-populated" class="space-y-4">
+      <div id="health-alerts-bar" class="flex flex-wrap gap-2"></div>
       <!-- KPI Cards -->
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div class="surface-card rounded-xl p-4 shadow-xs">
@@ -773,6 +774,7 @@ export function renderDashboardHtml(metrics, opts = {}) {
                 <th class="py-2 pr-3 font-medium">Session</th>
                 <th class="py-2 px-3 font-medium">Primary Model</th>
                 <th class="py-2 px-3 font-medium text-right">Steps</th>
+                <th class="py-2 px-3 font-medium text-right">Compactions</th>
                 <th class="py-2 px-3 font-medium text-right">Latest / Peak Ctx</th>
                 <th class="py-2 px-3 font-medium text-right">Total Tokens</th>
                 <th class="py-2 px-3 font-medium text-right">Cache Hit</th>
@@ -978,17 +980,21 @@ export function renderDashboardHtml(metrics, opts = {}) {
       });
       if (rows.length === 0) {
         tbody.innerHTML =
-          '<tr><td colspan="8" class="py-4 text-center muted-text">No sessions matching current filter in this window.</td></tr>';
+          '<tr><td colspan="9" class="py-4 text-center muted-text">No sessions matching current filter in this window.</td></tr>';
         return;
       }
       tbody.innerHTML = rows.map(function (s) {
         const dt = s.lastAt ? new Date(s.lastAt) : null;
         const stamp = dt ? dt.toLocaleDateString() + " " + dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "-";
+        const cmpBadge = (s.compactions || 0) > 0
+          ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 text-xs">' + s.compactions + "</span>"
+          : '<span class="muted-text">0</span>';
         return (
           '<tr class="hover:opacity-90">' +
           '<td class="py-2 pr-3 font-mono font-medium" title="' + esc(s.fullId) + '">' + esc(s.id) + "</td>" +
           '<td class="py-2 px-3 font-mono">' + esc(s.model) + "</td>" +
           '<td class="py-2 px-3 text-right tabular-nums">' + (s.steps || 0) + "</td>" +
+          '<td class="py-2 px-3 text-right tabular-nums">' + cmpBadge + "</td>" +
           '<td class="py-2 px-3 text-right tabular-nums muted-text">' + fmtTok(s.lastPromptTokens) + " / " + fmtTok(s.maxPromptTokens) + "</td>" +
           '<td class="py-2 px-3 text-right tabular-nums font-medium">' + fmtTok(s.totalTokens) + "</td>" +
           '<td class="py-2 px-3 text-right tabular-nums text-emerald-400">' + ((s.cacheHitRate || 0) * 100).toFixed(1) + "%</td>" +
@@ -1147,6 +1153,40 @@ export function renderDashboardHtml(metrics, opts = {}) {
       }
 
       renderSessionsTable();
+
+      const alertsBar = document.getElementById("health-alerts-bar");
+      if (alertsBar) {
+        const chips = [];
+        const latestSess = (uw && uw.recentSessions && uw.recentSessions[0]) || null;
+        if (latestSess) {
+          const lim = Math.max(1, Number(latestSess.contextLimit || 1000000));
+          const pct = (Number(latestSess.lastPromptTokens || 0) / lim) * 100;
+          if (pct >= 85) {
+            chips.push({ cls: "bg-red-500/15 text-red-400 border-red-500/30", msg: "Context critical (" + pct.toFixed(0) + "%) — compact or start fresh" });
+          } else if (pct >= 70) {
+            chips.push({ cls: "bg-amber-500/15 text-amber-400 border-amber-500/30", msg: "Context high (" + pct.toFixed(0) + "%) — approaching compaction" });
+          }
+        }
+        if (uw && (uw.steps || 0) >= 3) {
+          if ((uw.cacheHitRate || 0) < 0.6) {
+            chips.push({ cls: "bg-amber-500/15 text-amber-400 border-amber-500/30", msg: "Low cache hit (" + ((uw.cacheHitRate || 0) * 100).toFixed(0) + "%) — stabilize prompt prefix" });
+          } else if ((uw.cacheHitRate || 0) >= 0.85) {
+            chips.push({ cls: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30", msg: "Cache optimal (" + ((uw.cacheHitRate || 0) * 100).toFixed(0) + "%)" });
+          }
+        }
+        if (uw && (uw.compactions || 0) >= 2) {
+          chips.push({ cls: "bg-amber-500/15 text-amber-400 border-amber-500/30", msg: uw.compactions + " compactions in window" });
+        }
+        if ((METRICS.diet.estTokens || 0) >= 8000) {
+          chips.push({ cls: "bg-amber-500/15 text-amber-400 border-amber-500/30", msg: "High session tax (" + fmtTok(METRICS.diet.estTokens) + "/turn)" });
+        }
+        if (!chips.length) {
+          chips.push({ cls: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30", msg: "Healthy · Cache & Context nominal" });
+        }
+        alertsBar.innerHTML = chips.map(function (c) {
+          return '<span class="px-2.5 py-1 rounded-md border text-xs font-medium ' + c.cls + '">' + esc(c.msg) + "</span>";
+        }).join("");
+      }
 
       document.getElementById("subtitle-meta").textContent =
         "Updated " + new Date(METRICS.generatedAt).toLocaleString() + " · Ledger: " + (METRICS.ledgerFile || "local");

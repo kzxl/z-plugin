@@ -182,9 +182,11 @@ try {
   // Verify HTML rendering & 4-State Matrix + Anti-Slop invariants
   const html = renderDashboardHtml(metrics, { title: "Z-Plugin Telemetry Dashboard" });
   assert.ok(html.includes('id="actual-usage-section"'), "Must render Actual Usage section");
+  assert.ok(html.includes('id="health-alerts-bar"'), "Must render Health Alerts bar");
   assert.ok(html.includes('id="usage-mix-bar"'), "Must render Token Composition segmented bar");
   assert.ok(html.includes('id="usage-daily-chart"'), "Must render 14-day Actual Token chart");
   assert.ok(html.includes('id="sessions-table-body"'), "Must render Recent Sessions table");
+  assert.ok(html.includes("Compactions"), "Must render Compactions column");
   assert.strictEqual(html.includes("animate-pulse"), false, "Must avoid animate-pulse (AS-03)");
   assert.ok(html.includes('id="state-populated"'), "Must render Populated state");
   assert.ok(html.includes('id="state-loading"'), "Must render Loading skeleton state");
