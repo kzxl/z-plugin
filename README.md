@@ -254,6 +254,23 @@ Run `npx @kzxl/z-plugin init all` to scaffold Cursor, Claude Code, Windsurf, Cli
 
 ---
 
+## 🗺️ Repo Wiki (`z-wiki`) Interactive Architecture Viewer
+
+Generate a persistent, deterministic module topology map and interactive architecture viewer combining `z-token` call/dependency graphs with `z-brain` FTS5 summaries and automatic staleness tracking:
+
+![z-wiki Interactive Repo Wiki & Architecture Viewer](docs/assets/z-wiki-demo.jpg)
+
+- **Grouped Dependency Diagram & Mermaid Source:** Inspect cross-module edges, hub modules, and zoom/fit layouts interactively or switch to raw Mermaid source.
+- **L0/L1 Summaries & Staleness Guard:** Browse module summaries, exported symbols, and automatic `[STALE]` / `[FRESH]` detection backed by `.z-wiki/` Markdown sync.
+- **Antigravity MCP App + Ephemeral Local View:** Open directly inside Antigravity (`aux_pane` / `global` sidebar via `zbrain_wiki(action="view")`) or via CLI:
+
+```bash
+z-plugin wiki init
+z-plugin wiki view --serve --open
+```
+
+---
+
 ## 📈 Zero-Daemon Visual Telemetry Dashboard
 
 Inspect blocked context bloat, MCP tool efficiency (`Search` vs. `Symbol` ratio), permanent session context diet across both Antigravity (`~/.gemini/config`) and ZCode (`~/.zcode`), and `z-brain` SQLite FTS5 knowledge atoms without running a permanent background service (`0 MB` idle RAM):

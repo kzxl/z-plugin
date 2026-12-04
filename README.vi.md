@@ -263,6 +263,23 @@ Chạy lệnh `npx @kzxl/z-plugin init all` để tạo cấu hình cho Cursor, 
 
 ---
 
+## 🗺️ Repo Wiki (`z-wiki`) — Trình xem kiến trúc tương tác
+
+Tạo bản đồ kiến trúc bền vững kết hợp đồ thị phụ thuộc module của `z-token` với tóm tắt ngữ nghĩa FTS5 của `z-brain` và cơ chế tự động phát hiện trang cũ (`[STALE]`):
+
+![Demo z-wiki Interactive Repo Wiki & Architecture Viewer](docs/assets/z-wiki-demo.jpg)
+
+- **Sơ đồ phụ thuộc nhóm module & mã nguồn Mermaid:** Quan sát các cạnh liên module, hub trung tâm, điều chỉnh zoom/layout trực tiếp hoặc chuyển sang xem mã Mermaid gốc.
+- **Tóm tắt L0/L1 & theo dõi độ mới:** Xem nhanh danh sách symbol export, chi tiết từng module và đồng bộ hai chiều với thư mục Markdown `.z-wiki/`.
+- **Mở ngay trong Antigravity hoặc trình duyệt:** Truy cập qua MCP App (`zbrain_wiki(action="view")`) ở thanh bên / sidebar Antigravity hoặc qua CLI:
+
+```bash
+z-plugin wiki init
+z-plugin wiki view --serve --open
+```
+
+---
+
 ## 📈 Dashboard theo dõi token (không cần dịch vụ nền)
 
 Xem lượng ngữ cảnh bị chặn, hiệu quả các tool MCP, mức tiêu thụ ngữ cảnh của Antigravity và ZCode, cùng tri thức trong `z-brain` mà không cần dịch vụ chạy nền. Mục **Edit Activity** hiển thị số edit hôm nay, file thay đổi nhiều trong 7 ngày và các edit gần nhất (thao tác, tool, dòng thêm/xóa) đọc trực tiếp từ SQLite — không tốn token ngữ cảnh:
