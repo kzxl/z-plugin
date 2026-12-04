@@ -2,6 +2,8 @@
 // the handshake, the data refresh and the controls.
 
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
@@ -9,7 +11,35 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const server = process.argv[2] || path.join(here, "..", "plugins", "z-token", "scripts", "mcp-server.mjs");
 
-const child = spawn(process.execPath, [server], { stdio: ["pipe", "pipe", "pipe"] });
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zplugin-panel-test-"));
+const brainDir = path.join(tmpDir, "brain");
+const convLogDir = path.join(brainDir, "conv-panel", ".system_generated", "logs");
+fs.mkdirSync(convLogDir, { recursive: true });
+fs.writeFileSync(
+  path.join(convLogDir, "transcript.jsonl"),
+  JSON.stringify({
+    step_index: 1,
+    type: "PLANNER_RESPONSE",
+    created_at: new Date(Date.now() - 1800_000).toISOString(),
+    model: "gemini-4-neon-high",
+    input_tokens: 1500,
+    cache_read_tokens: 8500,
+    output_tokens: 450,
+    tool_calls: [{ name: "read_file" }],
+  }) + "\n",
+  "utf8"
+);
+
+const child = spawn(process.execPath, [server], {
+  stdio: ["pipe", "pipe", "pipe"],
+  env: {
+    ...process.env,
+    ANTIGRAVITY_BRAIN_DIR: brainDir,
+    ZERO_TOKEN_USAGE_CACHE: path.join(tmpDir, "usage-cache.json"),
+    ZERO_TOKEN_DATA: path.join(tmpDir, "ledger"),
+    TOKEN_DIET_DATA: path.join(tmpDir, "ledger"),
+  },
+});
 let buf = "";
 let nextId = 1;
 const pending = new Map();
@@ -36,6 +66,8 @@ const rpc = (method, params) =>
   });
 
 await rpc("initialize", {});
+const listRes = await rpc("tools/list", {});
+const dietTool = (listRes.result?.tools || []).find((t) => t.name === "diet");
 const read = await rpc("resources/read", { uri: "ui://z-token/panel.html" });
 const html = read.result?.contents?.[0]?.text || "";
 const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
@@ -112,12 +144,26 @@ check("sends size notification", sent.some((m) => m.method === "ui/notifications
 const call = sent.find((m) => m.method === "tools/call");
 check("requests panel data through the bridge", !!call && call.params?.name === "diet" && call.params?.arguments?.scope === "panel");
 
+const entrypoints = dietTool?._meta?.["com.google.antigravity/ui"]?.entrypoints || [];
+check(
+  "diet tool declares aux_pane and global entrypoints",
+  entrypoints.some((e) => e.type === "aux_pane") && entrypoints.some((e) => e.type === "global")
+);
+
+const livePanel = await rpc("tools/call", { name: "diet", arguments: { scope: "panel", days: 1 } });
+const liveUsage = livePanel.result?.structuredContent?.usage;
+check(
+  "diet(scope=panel) returns live transcript usage",
+  Boolean(liveUsage?.available && liveUsage.totalTokens === 10450 && liveUsage.byModel?.[0]?.model === "gemini-4-neon-high")
+);
+
 handlers.message({
   data: {
     jsonrpc: "2.0",
     id: call.id,
     result: {
       structuredContent: {
+        days: 1,
         blockedCalls: 7,
         blockedBytes: 70000,
         avgBytes: 70000,
@@ -125,6 +171,16 @@ handlers.message({
         toolCalls: 3,
         outChars: 1000,
         recent: [{ label: "a.cs", bytes: 70000 }],
+        usage: {
+          available: true,
+          sessions: 1,
+          steps: 2,
+          totalTokens: 10450,
+          cacheHitRate: 0.85,
+          estCostUsd: 0.02,
+          savedVsUsedPct: 65.0,
+          byModel: [{ model: "gemini-4-neon-high", totalTokens: 10450, cacheHitRate: 0.85 }],
+        },
         updatedAt: Date.now(),
       },
     },
@@ -133,6 +189,9 @@ handlers.message({
 await tick();
 await tick();
 check("renders the refreshed hero", el("hero").textContent.includes("19.4k"), el("hero").textContent);
+check("renders actual usage tokens", el("actualTok").textContent.includes("10.4k"), el("actualTok").textContent);
+check("renders cache hit percentage", el("cacheHit").textContent === "85.0%", el("cacheHit").textContent);
+check("renders top model breakdown", /gemini-4-neon-high/.test(el("modelsWrap").innerHTML));
 check("renders the refreshed blocks", el("blocks").textContent === 7, String(el("blocks").textContent));
 check("renders the refreshed file row", /a\.cs/.test(el("recentWrap").innerHTML));
 
@@ -147,5 +206,6 @@ el("interval").listeners.change();
 check("selecting an interval starts the timer", intervalMs === 5000, String(intervalMs));
 
 child.kill();
+fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log(failures === 0 ? "\npanel test passed" : `\n${failures} check(s) failed`);
 process.exit(failures === 0 ? 0 : 1);

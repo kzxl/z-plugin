@@ -14,7 +14,7 @@ Provides operational control and dynamic strictness levels for the Z-Token optim
 - **`ultra`**: Activates telegraphic mode on low-stakes communication surfaces (~60% token reduction), while preserving full verbatim precision on high-stakes code and commands.
 - **`off`**: Temporarily suspends z-token rules. Triggered by `/z-token off` or "verbose mode".
 - **`status`**: Reports active mode and current token management directives.
-- **`dashboard`**: Generates `~/.zero-token/z-dashboard.html` and opens the visual token telemetry & cost dashboard from any workspace via `diet(scope: "dashboard", open: true)`.
+- **`dashboard`**: Generates `~/.zero-token/z-dashboard.html` and opens the visual token telemetry & cost dashboard from any workspace via `diet(scope: "dashboard", open: true)` (also accessible in Antigravity's side pane / sidebar as **Z-Token Usage** via `diet`, and in terminal via `z-plugin usage` or `z-plugin dashboard --cli`).
 
 ---
 
@@ -46,7 +46,7 @@ Never apply telegraphic fragments to:
 - `/z-token ultra`: Switches to aggressive telegraphic output mode for low-stakes text.
 - `/z-token off`: Pauses z-token optimizations.
 - `/z-token status`: Displays current level and operational recommendations.
-- `/z-token dashboard`: Calls the `z-token` MCP tool `diet` with `{ scope: "dashboard", open: true }` to build and open `~/.zero-token/z-dashboard.html` directly from any workspace (zero need to `cd` into the `z-plugin` repository).
+- `/z-token dashboard`: Calls the `z-token` MCP tool `diet` with `{ scope: "dashboard", open: true }` to build and open `~/.zero-token/z-dashboard.html` directly from any workspace (or use `diet({ scope: "usage" })` / `z-plugin usage` / `z-plugin dashboard --cli` for a compact terminal summary, and the **Z-Token Usage** MCP App in the Antigravity side pane).
 
 ---
 

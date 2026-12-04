@@ -51,6 +51,7 @@ import {
 } from '../packages/z-runtime/src/index.mjs';
 import {
   collectDashboardMetrics,
+  formatUsageTerminalSummary,
   renderDashboardHtml,
   startDashboardServer
 } from '../tools/dashboard.mjs';
@@ -92,7 +93,8 @@ Universal Infrastructure for AI Coding Agents (Cursor, Claude Code, Antigravity,
   \x1b[32mwiki [subcommand]\x1b[0m      Repo Wiki & Architecture Diagram (\x1b[33minit|map|page|search|stale|sync|view\x1b[0m)
   \x1b[32mharness [subcommand]\x1b[0m   Inspect/reset Execution Harness state (\x1b[33mstatus|handover|reset\x1b[0m)
   \x1b[32meval [opts]\x1b[0m            Run A/B Evaluation Harness (\x1b[33m--json --write-baseline\x1b[0m)
-  \x1b[32mdashboard [out.html]\x1b[0m   Generate visual token telemetry & cost dashboard (\x1b[33m--serve --open\x1b[0m)
+  \x1b[32mdashboard [out.html]\x1b[0m   Generate visual token telemetry & cost dashboard (\x1b[33m--cli --serve --open\x1b[0m)
+  \x1b[32musage [opts]\x1b[0m           Print compact CLI usage & token savings summary (\x1b[33m--window=d1|d7|d30|all --json\x1b[0m)
   \x1b[32mdemo\x1b[0m                   Run full visual benchmark and capability showcase
   \x1b[32mhelp\x1b[0m                   Display this help message
 `);
@@ -369,6 +371,21 @@ async function openTargetInBrowser(target) {
 
 async function runDashboard(cliArgs = []) {
   const cwd = process.cwd();
+  const cliMode = cliArgs.includes('--cli') || cliArgs.includes('--summary');
+  const asJson = cliArgs.includes('--json');
+  const winArg = cliArgs.find((a) => a.startsWith('--window='));
+  const windowKey = winArg ? winArg.slice('--window='.length) : 'd7';
+
+  if (cliMode) {
+    const metrics = collectDashboardMetrics({ cwd });
+    if (asJson) {
+      console.log(JSON.stringify({ window: windowKey, usage: metrics.usage, ledger: metrics.windows[windowKey] || metrics.windows.d7, diet: metrics.diet, brain: metrics.brain }, null, 2));
+    } else {
+      console.log(formatUsageTerminalSummary(metrics, { window: windowKey }));
+    }
+    return;
+  }
+
   const serve = cliArgs.includes('--serve');
   const openBrowser = cliArgs.includes('--open') && !cliArgs.includes('--no-open');
   const portArg = cliArgs.find((a) => a.startsWith('--port='));
@@ -409,7 +426,11 @@ async function runDashboard(cliArgs = []) {
   const dur = (performance.now() - t0).toFixed(1);
 
   const w30 = metrics.windows.d30;
+  const u30 = metrics.usage?.available ? metrics.usage.windows.d30 : null;
   console.log(`\x1b[36m[DASHBOARD]\x1b[0m Generated Zero-Daemon Visual Telemetry in \x1b[1m${dur}ms\x1b[0m`);
+  if (u30) {
+    console.log(`  • 30d Actual:    \x1b[36m~${u30.totalTokens.toLocaleString()} tokens\x1b[0m (${(u30.cacheHitRate * 100).toFixed(1)}% cache hit, ${u30.sessions} sessions, ~$${u30.estCostUsd.toFixed(2)})`);
+  }
   console.log(`  • 30d Saved:     \x1b[32m~${w30.savedTokens.toLocaleString()} tokens\x1b[0m (${w30.blockedCalls} blocked calls)`);
   console.log(`  • 30d MCP Calls: \x1b[36m${w30.toolCalls.toLocaleString()} calls\x1b[0m (Search/Symbol ratio: ${w30.searchToSymbolRatio}x)`);
   console.log(`  • Session Tax:   \x1b[33m~${metrics.diet.estTokens.toLocaleString()} tokens/turn\x1b[0m (${metrics.diet.skills} skills)`);
@@ -680,6 +701,9 @@ async function main() {
       break;
     case 'dashboard':
       await runDashboard(args.slice(1));
+      break;
+    case 'usage':
+      await runDashboard(['--cli', ...args.slice(1)]);
       break;
     case 'demo': {
       const demoPath = path.join(ROOT_DIR, 'tools', 'visual-demo.mjs');

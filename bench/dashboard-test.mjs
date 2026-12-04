@@ -109,6 +109,26 @@ try {
   `).run(nowIso);
   db.close();
 
+  // 2b. Seed synthetic Antigravity brain transcript
+  const brainDir = path.join(tempDir, "brain");
+  const usageCacheFile = path.join(tempDir, "usage-cache.json");
+  const convLogDir = path.join(brainDir, "conv-dash", ".system_generated", "logs");
+  fs.mkdirSync(convLogDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(convLogDir, "transcript.jsonl"),
+    JSON.stringify({
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      created_at: new Date(now - 1800_000).toISOString(),
+      model: "gemini-4-neon-high",
+      input_tokens: 1500,
+      cache_read_tokens: 8500,
+      output_tokens: 450,
+      tool_calls: [{ name: "read_file" }],
+    }) + "\n",
+    "utf8"
+  );
+
   // Import target module under test
   const {
     collectDashboardMetrics,
@@ -120,6 +140,8 @@ try {
     cwd: tempDir,
     ledgerFile,
     brainDbFile,
+    brainDir,
+    usageCacheFile,
   });
 
   // Verify multi-window ledger aggregation
@@ -150,8 +172,14 @@ try {
   assert.ok(typeof metrics.diet.estTokens === "number");
   assert.ok(Array.isArray(metrics.diet.groups));
 
+  // Verify Actual Usage transcript integration
+  assert.strictEqual(metrics.usage.available, true);
+  assert.strictEqual(metrics.usage.windows.d30.totalTokens, 10450);
+  assert.strictEqual(metrics.usage.windows.d30.byModel[0].model, "gemini-4-neon-high");
+
   // Verify HTML rendering & 4-State Matrix + Anti-Slop invariants
   const html = renderDashboardHtml(metrics, { title: "Z-Plugin Telemetry Dashboard" });
+  assert.ok(html.includes('id="actual-usage-section"'), "Must render Actual Usage section");
   assert.ok(html.includes('id="state-populated"'), "Must render Populated state");
   assert.ok(html.includes('id="state-loading"'), "Must render Loading skeleton state");
   assert.ok(html.includes('id="state-empty"'), "Must render Empty state");
@@ -172,6 +200,8 @@ try {
     cwd: tempDir,
     ledgerFile,
     brainDbFile,
+    brainDir,
+    usageCacheFile,
   });
   try {
     const resHtml = await fetch(`${srv.url}/`);
@@ -183,6 +213,8 @@ try {
     assert.strictEqual(resJson.status, 200);
     const liveData = await resJson.json();
     assert.strictEqual(liveData.windows.d30.blockedCalls, 3);
+    assert.strictEqual(liveData.usage.available, true);
+    assert.strictEqual(liveData.usage.windows.d30.totalTokens, 10450);
   } finally {
     await srv.close();
   }

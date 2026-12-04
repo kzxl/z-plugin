@@ -18,6 +18,9 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { dietReport } from "./diet.mjs";
 import { ledgerPath } from "./ledger.mjs";
+import { collectUsageMetrics, formatUsageTerminalSummary } from "./usage-reader.mjs";
+
+export { formatUsageTerminalSummary };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CHARS_PER_TOKEN = 3.6;
@@ -332,11 +335,20 @@ export function collectDashboardMetrics(opts = {}) {
 
   const diet = dietReport(cwd);
   const brain = collectBrainMetrics(opts.brainDbFile);
+  const usageOpts = {
+    cacheFile: opts.usageCacheFile,
+    maxColdFiles: opts.maxColdFiles,
+  };
+  if (Object.prototype.hasOwnProperty.call(opts, "brainDir")) {
+    usageOpts.brainDir = opts.brainDir;
+  }
+  const usage = collectUsageMetrics(usageOpts);
 
   return {
     generatedAt: new Date(now).toISOString(),
     ledgerFile: mainFile,
     windows,
+    usage,
     costModels: COST_MODELS,
     diet: {
       estTokens: diet.stats.estTokens || 0,
@@ -524,6 +536,62 @@ export function renderDashboardHtml(metrics, opts = {}) {
           <div class="muted-text text-xs mt-1" id="kpi-brain-sub">Verified facts &amp; observations</div>
         </div>
       </div>
+
+      <!-- Actual Usage & Model Breakdown -->
+      <section class="surface-card rounded-xl p-4 space-y-3" id="actual-usage-section">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border,hsl(217_33%_18%))]">
+          <div>
+            <h2 class="text-sm font-semibold">Actual Session Usage &amp; Model Breakdown</h2>
+            <p class="muted-text text-xs" id="usage-source-sub">Local Antigravity transcript telemetry</p>
+          </div>
+          <span class="px-2 py-0.5 rounded text-xs font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 tabular-nums" id="usage-roi-badge">ROI: 0.0% avoided</span>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div class="surface-subtle rounded-lg p-3">
+            <div class="muted-text text-xs uppercase tracking-wider">Actual Tokens</div>
+            <div class="text-lg font-bold mt-0.5 tabular-nums" id="usage-total-tokens">0</div>
+            <div class="muted-text text-xs tabular-nums" id="usage-token-split">in 0 · out 0</div>
+          </div>
+          <div class="surface-subtle rounded-lg p-3">
+            <div class="muted-text text-xs uppercase tracking-wider">Cache Hit Rate</div>
+            <div class="text-lg font-bold text-emerald-400 mt-0.5 tabular-nums" id="usage-cache-hit">0.0%</div>
+            <div class="muted-text text-xs tabular-nums" id="usage-cache-tokens">0 cached read</div>
+          </div>
+          <div class="surface-subtle rounded-lg p-3">
+            <div class="muted-text text-xs uppercase tracking-wider">Est. API Cost</div>
+            <div class="text-lg font-bold text-blue-400 mt-0.5 tabular-nums" id="usage-est-cost">$0.00</div>
+            <div class="muted-text text-xs tabular-nums" id="usage-roi-sub">Saved vs Used</div>
+          </div>
+          <div class="surface-subtle rounded-lg p-3">
+            <div class="muted-text text-xs uppercase tracking-wider">Sessions &amp; Steps</div>
+            <div class="text-lg font-bold mt-0.5 tabular-nums" id="usage-sessions-steps">0 / 0</div>
+            <div class="muted-text text-xs tabular-nums" id="usage-tool-calls">0 tool calls</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div class="lg:col-span-2 overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="muted-text border-b border-[var(--border,hsl(217_33%_18%))]">
+                <tr>
+                  <th class="py-2 pr-3 font-medium">Model</th>
+                  <th class="py-2 px-3 font-medium text-right">Steps</th>
+                  <th class="py-2 px-3 font-medium text-right">Input</th>
+                  <th class="py-2 px-3 font-medium text-right">Cache Hit</th>
+                  <th class="py-2 px-3 font-medium text-right">Output</th>
+                  <th class="py-2 pl-3 font-medium text-right">Est. USD</th>
+                </tr>
+              </thead>
+              <tbody id="usage-models-body" class="divide-y divide-[var(--border,hsl(217_33%_18%))]"></tbody>
+            </table>
+          </div>
+          <div class="space-y-2">
+            <div class="text-xs font-medium">Top Transcript Tools</div>
+            <div class="flex flex-wrap gap-1.5" id="usage-tools-pills"></div>
+          </div>
+        </div>
+      </section>
 
       <!-- Interactive Cost & Cache Economics Simulator -->
       <section class="surface-card rounded-xl p-4 space-y-3">
@@ -825,8 +893,11 @@ export function renderDashboardHtml(metrics, opts = {}) {
 
     function renderAll() {
       const w = METRICS.windows[activeWindow] || METRICS.windows.d30;
+      const u = METRICS.usage || { available: false, windows: {} };
+      const uw = (u.windows && u.windows[activeWindow]) || null;
+      const hasUsage = Boolean(u.available && uw && (uw.steps > 0 || uw.totalTokens > 0));
 
-      if (w.blockedCalls === 0 && w.toolCalls === 0) {
+      if (w.blockedCalls === 0 && w.toolCalls === 0 && !hasUsage) {
         document.getElementById("empty-title").textContent =
           "No guard blocks or compact tool calls in the " + activeWindow.replace("d", "") + "-day window";
         switchState("empty");
@@ -834,6 +905,71 @@ export function renderDashboardHtml(metrics, opts = {}) {
       }
       if (currentUiState === "empty") {
         switchState("populated");
+      }
+
+      // Render Actual Usage & Model Breakdown
+      const usageSubEl = document.getElementById("usage-source-sub");
+      const roiBadgeEl = document.getElementById("usage-roi-badge");
+      if (u.available && uw) {
+        usageSubEl.textContent =
+          (u.sessionsTotal || 0) + " local transcripts (" + (u.cachedFiles || 0) + " cached, " + (u.parsedFiles || 0) + " parsed)" + (u.partial ? " · partial cold scan" : "");
+        document.getElementById("usage-total-tokens").textContent = fmtTok(uw.totalTokens);
+        document.getElementById("usage-token-split").textContent =
+          "in " + fmtTok(uw.inputTokens) + " · out " + fmtTok(uw.outputTokens);
+        document.getElementById("usage-cache-hit").textContent =
+          ((uw.cacheHitRate || 0) * 100).toFixed(1) + "%";
+        document.getElementById("usage-cache-tokens").textContent =
+          fmtTok(uw.cacheReadTokens) + " cached read";
+        document.getElementById("usage-est-cost").textContent = fmtUsd(uw.estCostUsd);
+        const roiDenom = (w.savedTokens || 0) + (uw.totalTokens || 0);
+        const avoidedPct = roiDenom > 0 ? ((w.savedTokens / roiDenom) * 100).toFixed(1) : "0.0";
+        roiBadgeEl.textContent = "ROI: " + avoidedPct + "% avoided";
+        document.getElementById("usage-roi-sub").textContent =
+          fmtTok(w.savedTokens) + " saved vs " + fmtTok(uw.totalTokens) + " used";
+        document.getElementById("usage-sessions-steps").textContent =
+          (uw.sessions || 0) + " / " + (uw.steps || 0);
+        document.getElementById("usage-tool-calls").textContent =
+          (uw.toolCalls || 0) + " tool calls";
+
+        const modelsBody = document.getElementById("usage-models-body");
+        const modelsList = uw.byModel || [];
+        modelsBody.innerHTML = modelsList.length
+          ? modelsList.map(function (m) {
+              return (
+                "<tr>" +
+                '<td class="py-1.5 pr-3 font-mono font-medium">' + esc(m.model) + "</td>" +
+                '<td class="py-1.5 px-3 text-right tabular-nums">' + (m.steps || 0) + "</td>" +
+                '<td class="py-1.5 px-3 text-right tabular-nums">' + fmtTok(m.inputTokens) + "</td>" +
+                '<td class="py-1.5 px-3 text-right tabular-nums text-emerald-400">' + ((m.cacheHitRate || 0) * 100).toFixed(1) + "%</td>" +
+                '<td class="py-1.5 px-3 text-right tabular-nums">' + fmtTok(m.outputTokens) + "</td>" +
+                '<td class="py-1.5 pl-3 text-right tabular-nums font-medium">' + fmtUsd(m.estCostUsd) + "</td>" +
+                "</tr>"
+              );
+            }).join("")
+          : '<tr><td colspan="6" class="py-3 muted-text">No model calls in selected window.</td></tr>';
+
+        const toolsWrap = document.getElementById("usage-tools-pills");
+        const toolsList = uw.byTool || [];
+        toolsWrap.innerHTML = toolsList.length
+          ? toolsList.map(function (t) {
+              return '<span class="surface-subtle px-2 py-0.5 rounded text-xs font-mono">' + esc(t.tool) + " · " + t.calls + "</span>";
+            }).join("")
+          : '<span class="muted-text text-xs">No tool calls recorded.</span>';
+      } else {
+        usageSubEl.textContent = "No local transcript.jsonl detected under Antigravity brain directory";
+        document.getElementById("usage-total-tokens").textContent = "0";
+        document.getElementById("usage-token-split").textContent = "in 0 · out 0";
+        document.getElementById("usage-cache-hit").textContent = "0.0%";
+        document.getElementById("usage-cache-tokens").textContent = "0 cached read";
+        document.getElementById("usage-est-cost").textContent = "$0.00";
+        roiBadgeEl.textContent = "ROI: n/a";
+        document.getElementById("usage-roi-sub").textContent = "No transcript baseline";
+        document.getElementById("usage-sessions-steps").textContent = "0 / 0";
+        document.getElementById("usage-tool-calls").textContent = "0 tool calls";
+        document.getElementById("usage-models-body").innerHTML =
+          '<tr><td colspan="6" class="py-3 muted-text">Transcript directory unavailable.</td></tr>';
+        document.getElementById("usage-tools-pills").innerHTML =
+          '<span class="muted-text text-xs">No tool calls recorded.</span>';
       }
 
       document.getElementById("subtitle-meta").textContent =
@@ -1141,8 +1277,14 @@ export async function generateDashboardSnapshot(opts = {}) {
   }
 
   const w30 = metrics.windows.d30;
+  const u30 = metrics.usage?.available ? metrics.usage.windows.d30 : null;
   const text = [
     `Z-Plugin Visual Dashboard generated in ${dur}ms:`,
+    ...(u30
+      ? [
+          `• 30d Actual: ~${u30.totalTokens.toLocaleString()} tokens (${(u30.cacheHitRate * 100).toFixed(1)}% cache hit, ${u30.sessions} sessions, est. $${u30.estCostUsd.toFixed(2)})`,
+        ]
+      : []),
     `• 30d Saved: ~${w30.savedTokens.toLocaleString()} tokens (${w30.blockedCalls} blocked calls)`,
     `• 30d MCP Calls: ${w30.toolCalls.toLocaleString()} calls (Search/Symbol ratio: ${w30.searchToSymbolRatio}x)`,
     `• Session Tax: ~${metrics.diet.estTokens.toLocaleString()} tokens/turn (${metrics.diet.skills} skills)`,

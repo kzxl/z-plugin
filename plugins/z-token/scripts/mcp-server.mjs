@@ -25,6 +25,7 @@ import { runAction } from "./lib/run.mjs";
 import { runTests } from "./lib/test-runner.mjs";
 import { loadConfig } from "./lib/config.mjs";
 import { appendLedger, readLedger, savingsReport } from "./lib/ledger.mjs";
+import { collectUsageMetrics, formatUsageTerminalSummary } from "./lib/usage-reader.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const config = loadConfig(here, process.cwd());
@@ -46,8 +47,16 @@ function fmtTokens(chars) {
 // The panel is an MCP App: the host reads this resource and renders the HTML in
 // a sandboxed iframe. Content is rebuilt on every read, so reopening it is a
 // refresh. No conversation tokens are involved.
-function panelMetrics() {
-  const entries = readLedger(1);
+function windowKeyForDays(days) {
+  const d = Number(days || 1);
+  if (d >= 30) return "d30";
+  if (d >= 7) return "d7";
+  return "d1";
+}
+
+function panelMetrics(days = 1) {
+  const safeDays = [1, 7, 30].includes(Number(days)) ? Number(days) : Math.max(1, Number(days) || 1);
+  const entries = readLedger(safeDays);
   const denies = entries.filter((e) => e.t === "deny");
   const tools = entries.filter((e) => e.t === "tool");
   const blocked = denies.reduce((n, e) => n + (e.bytes || 0), 0);
@@ -67,7 +76,49 @@ function panelMetrics() {
     label: d.file || EVENT_LABEL[d.event] || d.event || "block",
     bytes: d.bytes || 0,
   }));
+
+  let usageSummary = {
+    available: false,
+    sessions: 0,
+    steps: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    cacheHitRate: 0,
+    toolCalls: 0,
+    estCostUsd: 0,
+    byModel: [],
+    byTool: [],
+    savedVsUsedPct: 0,
+  };
+  try {
+    const rawUsage = collectUsageMetrics();
+    const winKey = windowKeyForDays(safeDays);
+    const uw = rawUsage.windows?.[winKey];
+    if (rawUsage.available && uw) {
+      const savedTok = Math.round(blocked / 3.6);
+      const denom = savedTok + (uw.totalTokens || 0);
+      usageSummary = {
+        available: true,
+        sessions: uw.sessions || 0,
+        steps: uw.steps || 0,
+        inputTokens: uw.inputTokens || 0,
+        cacheReadTokens: uw.cacheReadTokens || 0,
+        outputTokens: uw.outputTokens || 0,
+        totalTokens: uw.totalTokens || 0,
+        cacheHitRate: uw.cacheHitRate || 0,
+        toolCalls: uw.toolCalls || 0,
+        estCostUsd: uw.estCostUsd || 0,
+        byModel: (uw.byModel || []).slice(0, 5),
+        byTool: (uw.byTool || []).slice(0, 5),
+        savedVsUsedPct: denom > 0 ? Number(((savedTok / denom) * 100).toFixed(1)) : 0,
+      };
+    }
+  } catch {}
+
   return {
+    days: safeDays,
     blockedCalls: denies.length,
     blockedBytes: blocked,
     avgBytes: avg,
@@ -75,42 +126,48 @@ function panelMetrics() {
     toolCalls: tools.length,
     outChars,
     recent,
+    usage: usageSummary,
     updatedAt: Date.now(),
   };
 }
 
 function panelHtml() {
-  const m = panelMetrics();
+  const m = panelMetrics(1);
+  const u = m.usage || {};
   const updated = new Date(m.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const rows = m.recent
     .map((r) => `<li><span title="${esc(r.label)}">${esc(r.label)}</span><b>${r.bytes > 0 ? fmtTokens(r.bytes) : "-"}</b></li>`)
+    .join("");
+  const modelRows = (u.byModel || [])
+    .map((mod) => `<li><span title="${esc(mod.model)}">${esc(mod.model)}</span><b>${fmtTokens(mod.totalTokens)} · ${(Number(mod.cacheHitRate || 0) * 100).toFixed(0)}%</b></li>`)
     .join("");
 
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Zero Token</title>
 <style>
-:root{color-scheme:light dark;--fg:#1b1b1f;--mut:#6b6b76;--bg:#fff;--card:#f6f6f8;--line:#e6e6ea;--accent:#2f6f4f}
-@media (prefers-color-scheme:dark){:root{--fg:#e8e8ee;--mut:#9a9aa8;--bg:#1b1b1f;--card:#24242b;--line:#33333d;--accent:#7fd3a6}}
+:root{color-scheme:light dark;--fg:var(--color-text-primary,#1b1b1f);--mut:var(--color-text-secondary,#6b6b76);--bg:var(--color-background-primary,#fff);--card:var(--color-background-secondary,#f6f6f8);--line:var(--color-border-primary,#e6e6ea);--accent:#2f6f4f}
+@media (prefers-color-scheme:dark){:root{--fg:var(--color-text-primary,#e8e8ee);--mut:var(--color-text-secondary,#9a9aa8);--bg:var(--color-background-primary,#1b1b1f);--card:var(--color-background-secondary,#24242b);--line:var(--color-border-primary,#33333d);--accent:#7fd3a6}}
 *{box-sizing:border-box}html,body{margin:0;height:100%}
-body{background:var(--bg);color:var(--fg);font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;padding:14px}
+body{background:var(--bg);color:var(--fg);font:13px/1.45 var(--font-sans,system-ui,-apple-system,Segoe UI,sans-serif);padding:14px}
 h1{font-size:15px;margin:0}
 .sub{color:var(--mut);font-size:11px;margin:2px 0 10px}
-.bar{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.bar{display:flex;align-items:center;gap:6px;margin-bottom:12px;flex-wrap:wrap}
 button,select{font:inherit;font-size:11.5px;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:4px 8px}
 button{cursor:pointer}
-button:hover{border-color:var(--accent)}
+button:hover,button.active{border-color:var(--accent);color:var(--accent)}
+.seg{display:inline-flex;gap:4px}
 .status{color:var(--mut);font-size:10.5px;margin-left:auto}
-.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:10px}
-.hero .v{font-size:32px;font-weight:680;letter-spacing:-.02em;color:var(--accent);line-height:1.1}
+.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
+.hero .v{font-size:28px;font-weight:680;letter-spacing:-.02em;color:var(--accent);line-height:1.1;font-variant-numeric:tabular-nums}
 .hero .k{font-size:12px;margin-top:2px}
-.hero .u{color:var(--mut);font-size:11px;margin-top:4px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 10px}
-.card .k{color:var(--mut);font-size:10.5px;text-transform:uppercase;letter-spacing:.04em}
-.card .v{font-size:18px;font-weight:640;margin-top:1px}
-.card .u{font-size:10.5px;color:var(--mut)}
-h2{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:0 0 6px}
+.hero .u{color:var(--mut);font-size:11px;margin-top:4px;font-variant-numeric:tabular-nums}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.card .k{color:var(--mut);font-size:10px;text-transform:uppercase;letter-spacing:.04em}
+.card .v{font-size:17px;font-weight:640;margin-top:1px;font-variant-numeric:tabular-nums}
+.card .u{font-size:10.5px;color:var(--mut);font-variant-numeric:tabular-nums}
+h2{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:10px 0 6px}
 ul{list-style:none;margin:0;padding:0}
 li{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid var(--line);font-size:12px}
 li:last-child{border-bottom:0}
@@ -121,8 +178,13 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
 </style></head>
 <body>
 <h1>Z-Token</h1>
-<div class="sub">Last 24 hours · updated ${updated}</div>
+<div class="sub" id="winSub">Last 24 hours · updated ${updated}</div>
 <div class="bar">
+  <div class="seg" role="group" aria-label="Time window">
+    <button id="win1" type="button" class="active">24h</button>
+    <button id="win7" type="button">7d</button>
+    <button id="win30" type="button">30d</button>
+  </div>
   <button id="reload" type="button">Reload</button>
   <select id="interval" aria-label="Auto refresh interval">
     <option value="0">Auto: off</option>
@@ -136,8 +198,15 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
 <div class="hero">
   <div class="v" id="hero">${fmtTokens(m.blockedBytes)}</div>
   <div class="k">tokens kept out of context</div>
-  <div class="u" id="heroSub">${m.blockedCalls} blocked call${m.blockedCalls === 1 ? "" : "s"}${m.avgBytes > 0 ? ` · avg ${fmtTokens(m.avgBytes)} per file block` : ""} · upper bound</div>
+  <div class="u" id="heroSub">${m.blockedCalls} blocked call${m.blockedCalls === 1 ? "" : "s"}${m.avgBytes > 0 ? ` · avg ${fmtTokens(m.avgBytes)} per file block` : ""}${u.available ? ` · ${u.savedVsUsedPct}% avoided` : ""}</div>
 </div>
+<h2>Actual Usage</h2>
+<div class="grid">
+  <div class="card"><div class="k">Actual Tokens</div><div class="v" id="actualTok">${u.available ? fmtTokens((u.totalTokens || 0) * 3.6) : "0"}</div><div class="u" id="actualSub">${u.sessions || 0} sess · ${u.steps || 0} steps</div></div>
+  <div class="card"><div class="k">Cache Hit</div><div class="v" id="cacheHit">${u.available ? `${(Number(u.cacheHitRate || 0) * 100).toFixed(1)}%` : "0.0%"}</div><div class="u" id="estCost">~$${Number(u.estCostUsd || 0).toFixed(2)}</div></div>
+</div>
+<div id="modelsWrap">${modelRows ? `<ul>${modelRows}</ul>` : '<div class="empty">No local transcript calls in this period.</div>'}</div>
+<h2>Z-Token Guard</h2>
 <div class="grid">
   <div class="card"><div class="k">Blocks</div><div class="v" id="blocks">${m.blockedCalls}</div></div>
   <div class="card"><div class="k">Files</div><div class="v" id="files">${m.files}</div></div>
@@ -146,14 +215,29 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
 </div>
 <h2>Blocked recently</h2>
 <div id="recentWrap">${rows ? `<ul>${rows}</ul>` : '<div class="empty">Nothing blocked in this period.</div>'}</div>
-<div class="foot">Local estimate · provider usage is not included · reload or auto-refresh for new numbers</div>
+<div class="foot">Local telemetry · zero background daemon · reload or auto-refresh for live updates</div>
 <script>
 (function () {
-  var pending = {}, nextId = 1, target = window.parent, timer = null;
+  var pending = {}, nextId = 1, target = window.parent, timer = null, activeDays = 1;
   function send(msg) { try { target.postMessage(msg, "*"); } catch (e) {} }
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    var root = document.documentElement;
+    if (root && typeof root.setAttribute === "function" && ctx.theme) {
+      root.setAttribute("data-theme", ctx.theme);
+    }
+    var vars = ctx.styles && ctx.styles.variables;
+    if (vars && root && root.style && typeof root.style.setProperty === "function") {
+      Object.keys(vars).forEach(function (k) { root.style.setProperty(k, vars[k]); });
+    }
+  }
   window.addEventListener("message", function (e) {
     var msg = e.data;
     if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+    if (msg.method === "ui/notifications/host-context-changed") {
+      applyHostContext(msg.params);
+      return;
+    }
     if (msg.id !== undefined && pending[msg.id]) {
       var p = pending[msg.id]; delete pending[msg.id];
       if (msg.error) p.reject(new Error(msg.error.message || "error")); else p.resolve(msg.result);
@@ -167,7 +251,13 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
       setTimeout(function () { if (pending[id]) { delete pending[id]; reject(new Error("timeout")); } }, 8000);
     });
   }
-  function fmt(chars) { var t = chars / 3.6; return t >= 1000 ? (t / 1000).toFixed(1) + "k" : String(Math.round(t)); }
+  function fmt(chars) { var t = chars / 3.6; return fmtTok(t); }
+  function fmtTok(t) {
+    var n = Number(t || 0);
+    if (n >= 1000000) return (n / 1000000).toFixed(2) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
+    return String(Math.round(n));
+  }
   function esc(v) {
     return String(v).replace(/[&<>"']/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
@@ -175,9 +265,26 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
   }
   function setText(id, value) { var el = document.getElementById(id); if (el) el.textContent = value; }
   function render(d) {
+    var u = d.usage || {};
+    var winLabel = (d.days === 30) ? "Last 30 days" : ((d.days === 7) ? "Last 7 days" : "Last 24 hours");
+    setText("winSub", winLabel + " · updated " + new Date(d.updatedAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
     setText("hero", fmt(d.blockedBytes));
     setText("heroSub", d.blockedCalls + " blocked call" + (d.blockedCalls === 1 ? "" : "s") +
-      (d.avgBytes > 0 ? " · avg " + fmt(d.avgBytes) + " per file block" : "") + " · upper bound");
+      (d.avgBytes > 0 ? " · avg " + fmt(d.avgBytes) + " per file block" : "") +
+      (u.available ? " · " + Number(u.savedVsUsedPct || 0).toFixed(1) + "% avoided" : " · upper bound"));
+    setText("actualTok", u.available ? fmtTok(u.totalTokens || 0) : "0");
+    setText("actualSub", (u.sessions || 0) + " sess · " + (u.steps || 0) + " steps");
+    setText("cacheHit", u.available ? (Number(u.cacheHitRate || 0) * 100).toFixed(1) + "%" : "0.0%");
+    setText("estCost", "~$" + Number(u.estCostUsd || 0).toFixed(2));
+    var mWrap = document.getElementById("modelsWrap");
+    if (mWrap) {
+      var models = u.byModel || [];
+      mWrap.innerHTML = models.length
+        ? "<ul>" + models.map(function (mod) {
+            return '<li><span title="' + esc(mod.model) + '">' + esc(mod.model) + "</span><b>" + fmtTok(mod.totalTokens) + " · " + Math.round(Number(mod.cacheHitRate || 0) * 100) + "%</b></li>";
+          }).join("") + "</ul>"
+        : '<div class="empty">No local transcript calls in this period.</div>';
+    }
     setText("blocks", d.blockedCalls);
     setText("files", d.files);
     setText("calls", d.toolCalls);
@@ -194,12 +301,20 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
     setText("status", "updated " + new Date(d.updatedAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
   }
   function refresh() {
-    return request("tools/call", { name: "diet", arguments: { scope: "panel" } })
+    return request("tools/call", { name: "diet", arguments: { scope: "panel", days: activeDays } })
       .then(function (r) {
         var d = r && (r.structuredContent || r.structured_content);
         if (d) render(d); else setText("status", "no data");
       })
       .catch(function () { setText("status", "reload failed"); });
+  }
+  function setActiveWindow(days) {
+    activeDays = days;
+    [1, 7, 30].forEach(function (d) {
+      var btn = document.getElementById("win" + d);
+      if (btn) btn.className = (d === days) ? "active" : "";
+    });
+    refresh();
   }
   function applyInterval(ms) {
     if (timer) { clearInterval(timer); timer = null; }
@@ -210,6 +325,10 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
       width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight
     }});
   }
+  [1, 7, 30].forEach(function (d) {
+    var btn = document.getElementById("win" + d);
+    if (btn) btn.addEventListener("click", function () { setActiveWindow(d); });
+  });
   var reload = document.getElementById("reload");
   if (reload) reload.addEventListener("click", refresh);
   var sel = document.getElementById("interval");
@@ -227,7 +346,8 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
     appInfo: { name: "z-token", version: "${version}" },
     appCapabilities: {},
     protocolVersion: "2025-11-21"
-  }).then(function () {
+  }).then(function (initRes) {
+    if (initRes && initRes.hostContext) applyHostContext(initRes.hostContext);
     send({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
     sizeChanged();
     window.addEventListener("resize", sizeChanged);
@@ -380,14 +500,23 @@ const TOOLS = [
   {
     name: "diet",
     description:
-      "Report which installed skills and plugins consume context tokens every session, and what to disable. scope=savings reports what the guard blocked; scope=dashboard generates and opens the visual HTML telemetry dashboard from any workspace.",
+      "Report which installed skills and plugins consume context tokens every session, and what to disable. scope=savings reports what the guard blocked; scope=usage summarizes actual local token/model usage; scope=dashboard generates and opens the visual HTML telemetry dashboard from any workspace.",
     inputSchema: {
       type: "object",
       properties: {
-        scope: { type: "string", description: "context (default), savings, panel, or dashboard" },
-        days: { type: "number", description: "savings window in days, default 1" },
+        scope: { type: "string", description: "context (default), savings, usage, panel, or dashboard" },
+        days: { type: "number", description: "savings/usage window in days, default 1" },
         open: { type: "boolean", description: "For scope=dashboard: open HTML in default browser (default true)" },
         out: { type: "string", description: "For scope=dashboard: optional output HTML file path (default ~/.zero-token/z-dashboard.html)" },
+      },
+    },
+    _meta: {
+      ui: { resourceUri: PANEL_URI },
+      "com.google.antigravity/ui": {
+        entrypoints: [
+          { type: "aux_pane", title: "Z-Token Usage" },
+          { type: "global", title: "Z-Token Usage" },
+        ],
       },
     },
   },
@@ -510,8 +639,28 @@ async function callTool(name, args) {
           open: a.open !== false,
         });
       }
+      if (a.scope === "usage") {
+        const days = Number(a.days) || 7;
+        const m = panelMetrics(days);
+        const winKey = windowKeyForDays(days);
+        const rawUsage = collectUsageMetrics();
+        const text = formatUsageTerminalSummary(
+          {
+            usage: rawUsage,
+            windows: {
+              [winKey]: {
+                savedTokens: Math.round(m.blockedBytes / 3.6),
+                blockedCalls: m.blockedCalls,
+                toolCalls: m.toolCalls,
+              },
+            },
+          },
+          { window: winKey }
+        );
+        return { text, structuredContent: m };
+      }
       if (a.scope === "panel") {
-        const m = panelMetrics();
+        const m = panelMetrics(Number(a.days) || 1);
         return {
           text: `blocked ${m.blockedCalls} calls, kept out ~${Math.round(m.blockedBytes / 3.6)} tokens`,
           structuredContent: m,
@@ -635,8 +784,8 @@ rl.on("line", async (line) => {
       const payload = { content: [{ type: "text", text: out.text }], isError: false };
       if (out.structuredContent) payload.structuredContent = out.structuredContent;
       // MCP Apps: a tool result can point at a UI resource; the host renders it.
-      // `diet scope=savings` is the natural trigger for the ledger panel.
-      if (name === "diet" && params?.arguments?.scope === "savings") {
+      // `diet scope=savings` and `diet scope=usage` trigger the mini-dashboard panel.
+      if (name === "diet" && (params?.arguments?.scope === "savings" || params?.arguments?.scope === "usage")) {
         payload._meta = {
           "ui/resourceUri": PANEL_URI,
           ui: { resourceUri: PANEL_URI, showInline: true, preferredDisplayMode: "inline", prefersBorder: true },
