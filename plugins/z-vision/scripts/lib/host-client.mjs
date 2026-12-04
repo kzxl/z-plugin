@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
 import { ensureNativeHost, defaultDataDir } from './native-builder.mjs';
 
-export function createHostClient({ dataDir = defaultDataDir(), idleTimeoutMs = 300000 } = {}) {
+export function createHostClient({ dataDir = defaultDataDir(), idleTimeoutMs = 300000, backend = undefined } = {}) {
   let child = null;
   let nextId = 1;
   let buffer = '';
   let idleTimer = null;
+  let activeBackend = null;
   const pending = new Map();
 
   function resetIdleTimer() {
@@ -32,8 +33,9 @@ export function createHostClient({ dataDir = defaultDataDir(), idleTimeoutMs = 3
       return child;
     }
 
-    const { exePath } = ensureNativeHost({ dataDir });
-    child = spawn(exePath, [], {
+    const resolved = ensureNativeHost({ dataDir, ...(backend ? { backend } : {}) });
+    activeBackend = resolved.backend || 'csharp';
+    child = spawn(resolved.exePath, [], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
     });
@@ -132,5 +134,5 @@ export function createHostClient({ dataDir = defaultDataDir(), idleTimeoutMs = 3
     failAllPending(Object.assign(new Error('Host client closed'), { code: 'host_closed' }));
   }
 
-  return { request, close };
+  return { request, close, getBackend: () => activeBackend };
 }

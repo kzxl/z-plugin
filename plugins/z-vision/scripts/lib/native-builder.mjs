@@ -116,11 +116,40 @@ function runCsc(csc, outExe, sources, refs, defines = []) {
   return spawnSync(csc, args, { encoding: 'utf8', timeout: 60000 });
 }
 
-export function ensureNativeHost({ dataDir = defaultDataDir(), force = false } = {}) {
+export function findRustHost({ dataDir = defaultDataDir() } = {}) {
+  const candidates = [];
+  if (process.env.ZVISION_RUST_HOST && process.env.ZVISION_RUST_HOST.trim()) {
+    candidates.push(process.env.ZVISION_RUST_HOST.trim());
+  }
+  candidates.push(path.join(dataDir, 'bin', 'zvision-host.exe'));
+  // Dev workspace auto-discovery alongside z-plugin
+  candidates.push(
+    path.resolve(__dirname, '..', '..', '..', '..', '..', 'ZeroUniverse', 'ZeroRust', 'target', 'zext-release', 'zvision-host.exe')
+  );
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+export function ensureNativeHost({ dataDir = defaultDataDir(), force = false, backend = process.env.ZVISION_HOST_BACKEND || 'auto' } = {}) {
   if (process.platform !== 'win32') {
     const err = new Error('Native ZVisionHost compilation requires Windows.');
     err.code = 'unsupported_platform';
     throw err;
+  }
+
+  const mode = String(backend || 'auto').toLowerCase().trim();
+  if (mode !== 'csharp') {
+    const rustExe = findRustHost({ dataDir });
+    if (rustExe) {
+      return { exePath: rustExe, backend: 'rust', winrtOcr: true, cached: true };
+    }
+    if (mode === 'rust') {
+      const err = new Error('Native Rust host (zvision-host.exe) was not found.');
+      err.code = 'rust_host_not_found';
+      throw err;
+    }
   }
 
   const csc = findCsc();
@@ -159,11 +188,11 @@ export function ensureNativeHost({ dataDir = defaultDataDir(), force = false } =
     const stamp = computeStamp(csc, sources, fullRefs, true);
     const exePath = path.join(binDir, `ZVisionHost-${stamp.slice(0, 16)}.exe`);
     if (!force && fs.existsSync(exePath)) {
-      return { exePath, winrtOcr: true, cached: true };
+      return { exePath, backend: 'csharp', winrtOcr: true, cached: true };
     }
     const res = runCsc(csc, exePath, sources, fullRefs, ['HAS_WINRT_OCR']);
     if (res.status === 0 && fs.existsSync(exePath)) {
-      return { exePath, winrtOcr: true, cached: false };
+      return { exePath, backend: 'csharp', winrtOcr: true, cached: false };
     }
   }
 
@@ -171,7 +200,7 @@ export function ensureNativeHost({ dataDir = defaultDataDir(), force = false } =
   const coreStamp = computeStamp(csc, sources, baseRefs, false);
   const coreExe = path.join(binDir, `ZVisionHost-${coreStamp.slice(0, 16)}.exe`);
   if (!force && fs.existsSync(coreExe)) {
-    return { exePath: coreExe, winrtOcr: false, cached: true };
+    return { exePath: coreExe, backend: 'csharp', winrtOcr: false, cached: true };
   }
   const coreRes = runCsc(csc, coreExe, sources, baseRefs, []);
   if (coreRes.status !== 0 || !fs.existsSync(coreExe)) {
@@ -180,5 +209,5 @@ export function ensureNativeHost({ dataDir = defaultDataDir(), force = false } =
     err.code = 'build_failed';
     throw err;
   }
-  return { exePath: coreExe, winrtOcr: false, cached: false };
+  return { exePath: coreExe, backend: 'csharp', winrtOcr: false, cached: false };
 }
