@@ -54,7 +54,7 @@ function windowKeyForDays(days) {
   return "d1";
 }
 
-function panelMetrics(days = 1) {
+function panelMetrics(days = 1, preloadedUsage = null) {
   const safeDays = [1, 7, 30].includes(Number(days)) ? Number(days) : Math.max(1, Number(days) || 1);
   const entries = readLedger(safeDays);
   const denies = entries.filter((e) => e.t === "deny");
@@ -93,7 +93,7 @@ function panelMetrics(days = 1) {
     savedVsUsedPct: 0,
   };
   try {
-    const rawUsage = collectUsageMetrics();
+    const rawUsage = preloadedUsage || collectUsageMetrics({ maxWallMs: 80, ttlMs: 2000 });
     const winKey = windowKeyForDays(safeDays);
     const uw = rawUsage.windows?.[winKey];
     if (rawUsage.available && uw) {
@@ -218,7 +218,7 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
 <div class="foot">Local telemetry · zero background daemon · reload or auto-refresh for live updates</div>
 <script>
 (function () {
-  var pending = {}, nextId = 1, target = window.parent, timer = null, activeDays = 1;
+  var pending = {}, nextId = 1, target = window.parent, timer = null, activeDays = 1, inFlight = false;
   function send(msg) { try { target.postMessage(msg, "*"); } catch (e) {} }
   function applyHostContext(ctx) {
     if (!ctx || typeof ctx !== "object") return;
@@ -301,12 +301,18 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
     setText("status", "updated " + new Date(d.updatedAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
   }
   function refresh() {
+    if (inFlight) return Promise.resolve();
+    inFlight = true;
     return request("tools/call", { name: "diet", arguments: { scope: "panel", days: activeDays } })
       .then(function (r) {
+        inFlight = false;
         var d = r && (r.structuredContent || r.structured_content);
         if (d) render(d); else setText("status", "no data");
       })
-      .catch(function () { setText("status", "reload failed"); });
+      .catch(function () {
+        inFlight = false;
+        setText("status", "reload failed");
+      });
   }
   function setActiveWindow(days) {
     activeDays = days;
@@ -314,11 +320,17 @@ li b{flex:none;color:var(--accent);font-weight:600;font-variant-numeric:tabular-
       var btn = document.getElementById("win" + d);
       if (btn) btn.className = (d === days) ? "active" : "";
     });
+    inFlight = false;
     refresh();
   }
   function applyInterval(ms) {
     if (timer) { clearInterval(timer); timer = null; }
-    if (ms > 0) timer = setInterval(refresh, ms);
+    if (ms > 0) {
+      timer = setInterval(function () {
+        if (typeof document.hidden === "boolean" && document.hidden) return;
+        refresh();
+      }, ms);
+    }
   }
   function sizeChanged() {
     send({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: {
@@ -641,9 +653,9 @@ async function callTool(name, args) {
       }
       if (a.scope === "usage") {
         const days = Number(a.days) || 7;
-        const m = panelMetrics(days);
         const winKey = windowKeyForDays(days);
-        const rawUsage = collectUsageMetrics();
+        const rawUsage = collectUsageMetrics({ maxWallMs: 120, ttlMs: 2000 });
+        const m = panelMetrics(days, rawUsage);
         const text = formatUsageTerminalSummary(
           {
             usage: rawUsage,

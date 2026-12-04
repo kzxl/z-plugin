@@ -338,6 +338,9 @@ export function collectDashboardMetrics(opts = {}) {
   const usageOpts = {
     cacheFile: opts.usageCacheFile,
     maxColdFiles: opts.maxColdFiles,
+    maxWallMs: opts.maxWallMs,
+    ttlMs: opts.ttlMs,
+    force: opts.force,
   };
   if (Object.prototype.hasOwnProperty.call(opts, "brainDir")) {
     usageOpts.brainDir = opts.brainDir;
@@ -1202,13 +1205,18 @@ export function renderDashboardHtml(metrics, opts = {}) {
 export function startDashboardServer(opts = {}) {
   const host = opts.host || "127.0.0.1";
   const requestedPort = typeof opts.port === "number" ? opts.port : 0;
+  const serverCollectOpts = {
+    ...opts,
+    ttlMs: opts.ttlMs ?? 2000,
+    maxWallMs: opts.maxWallMs ?? 120,
+  };
 
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const urlObj = new URL(req.url || "/", `http://${host}`);
       if (urlObj.pathname === "/api/metrics") {
         try {
-          const metrics = collectDashboardMetrics(opts);
+          const metrics = collectDashboardMetrics(serverCollectOpts);
           const payload = JSON.stringify(metrics);
           res.writeHead(200, {
             "Content-Type": "application/json; charset=utf-8",
@@ -1222,7 +1230,7 @@ export function startDashboardServer(opts = {}) {
         return;
       }
 
-      const metrics = collectDashboardMetrics(opts);
+      const metrics = collectDashboardMetrics(serverCollectOpts);
       const html = renderDashboardHtml(metrics, { title: opts.title, liveMode: true });
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",

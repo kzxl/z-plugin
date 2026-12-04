@@ -2,21 +2,35 @@
  * Read-only local Antigravity transcript usage reader.
  *
  * Streams `~/.gemini/antigravity/brain/<convId>/.system_generated/logs/transcript.jsonl`
- * in 256 KB chunks with fast line pre-filtering and persistent `(size, mtimeMs)`
- * hourly-bucket caching. Zero external dependencies, zero background daemons.
+ * incrementally from the last committed byte offset using a reusable 256 KB buffer,
+ * bounded line accumulator (OOM guard), persistent `(size, mtimeMs, byteOffset)` cache,
+ * wall-clock scan budget, and optional short-lived snapshot coalescing.
+ * Zero external dependencies, zero background daemons.
  */
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import { dataDir } from "./ledger.mjs";
 
 const CHUNK_BYTES = 262_144;
+const SHARED_READ_BUF = Buffer.allocUnsafe(CHUNK_BYTES);
+const MAX_LINE_ACCUM_BYTES = 4 * 1024 * 1024;
+const OVERSIZED_HEAD_BYTES = 16 * 1024;
 const MAX_JSON_PARSE_LINE_LEN = 2 * 1024 * 1024;
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const DEFAULT_MAX_COLD_FILES = 150;
 const DEFAULT_MAX_COLD_BYTES = 128 * 1024 * 1024;
+const DEFAULT_MAX_WALL_MS = 120;
+const DEFAULT_MAX_CACHE_ENTRIES = 2000;
+const MAX_BUCKETS_PER_CONV = 200;
+const MAX_MODELS_PER_BUCKET = 16;
+const MAX_TOOLS_PER_BUCKET = 64;
+const MAX_HOUR_CACHE_SIZE = 4096;
+
+const memDiskCache = new Map();
+const memSnapshotCache = new Map();
+const HOUR_MS_CACHE = new Map();
 
 const PRICING_RULES = [
   { match: /flash/i, input: 0.75, cacheRead: 0.075, output: 3.75 },
@@ -56,6 +70,17 @@ export function estimateModelCostUsd(modelName, inputTokens = 0, cacheReadTokens
   );
 }
 
+function getHourStartMs(hourKey) {
+  let ms = HOUR_MS_CACHE.get(hourKey);
+  if (ms !== undefined) return ms;
+  ms = Date.parse(`${hourKey}:00:00.000Z`);
+  if (HOUR_MS_CACHE.size >= MAX_HOUR_CACHE_SIZE) {
+    HOUR_MS_CACHE.clear();
+  }
+  HOUR_MS_CACHE.set(hourKey, ms);
+  return ms;
+}
+
 function emptyWindow(nowMs) {
   const dailySeries = [];
   for (let i = 13; i >= 0; i--) {
@@ -92,6 +117,9 @@ function emptyUsageResult(brainDir, nowMs) {
     sessionsTotal: 0,
     cachedFiles: 0,
     parsedFiles: 0,
+    incrementalFiles: 0,
+    bytesRead: 0,
+    fromMemoryTtl: false,
     partial: false,
     windows: {
       d1: emptyWindow(nowMs),
@@ -127,7 +155,7 @@ function extractLargeLineFields(line) {
   return { input, cacheRead, output, model, createdAt, toolNames };
 }
 
-function parseUsageLine(line) {
+function parseUsageLine(line, { forceLargeRegex = false } = {}) {
   if (
     !line.includes('"input_tokens"') &&
     !line.includes('"output_tokens"') &&
@@ -143,7 +171,7 @@ function parseUsageLine(line) {
   let createdAt = "";
   let toolNames = [];
 
-  if (line.length > MAX_JSON_PARSE_LINE_LEN) {
+  if (forceLargeRegex || line.length > MAX_JSON_PARSE_LINE_LEN) {
     ({ input, cacheRead, output, model, createdAt, toolNames } = extractLargeLineFields(line));
   } else {
     let obj;
@@ -180,9 +208,10 @@ function accumulateLine(buckets, parsed, fallbackMs, state) {
   if (state.firstAt === 0 || ts < state.firstAt) state.firstAt = ts;
   if (ts > state.lastAt) state.lastAt = ts;
 
-  const modelName = parsed.model && parsed.model !== "unknown"
-    ? parsed.model
-    : (state.lastModel || "unknown");
+  const modelName =
+    parsed.model && parsed.model !== "unknown"
+      ? parsed.model
+      : state.lastModel || "unknown";
   if (parsed.model && parsed.model !== "unknown") {
     state.lastModel = parsed.model;
   }
@@ -190,6 +219,11 @@ function accumulateLine(buckets, parsed, fallbackMs, state) {
   const hourKey = new Date(ts).toISOString().slice(0, 13);
   let bucket = buckets[hourKey];
   if (!bucket) {
+    const existingKeys = Object.keys(buckets);
+    if (existingKeys.length >= MAX_BUCKETS_PER_CONV) {
+      existingKeys.sort();
+      delete buckets[existingKeys[0]];
+    }
     bucket = {
       steps: 0,
       inputTokens: 0,
@@ -208,10 +242,14 @@ function accumulateLine(buckets, parsed, fallbackMs, state) {
   bucket.outputTokens += parsed.output;
   bucket.toolCalls += parsed.toolNames.length;
 
-  let mEntry = bucket.models[modelName];
+  const targetModel =
+    bucket.models[modelName] || Object.keys(bucket.models).length < MAX_MODELS_PER_BUCKET
+      ? modelName
+      : "other";
+  let mEntry = bucket.models[targetModel];
   if (!mEntry) {
     mEntry = { steps: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0 };
-    bucket.models[modelName] = mEntry;
+    bucket.models[targetModel] = mEntry;
   }
   mEntry.steps += 1;
   mEntry.inputTokens += parsed.input;
@@ -219,41 +257,132 @@ function accumulateLine(buckets, parsed, fallbackMs, state) {
   mEntry.outputTokens += parsed.output;
 
   for (const tName of parsed.toolNames) {
-    bucket.tools[tName] = (bucket.tools[tName] || 0) + 1;
+    const targetTool =
+      bucket.tools[tName] !== undefined || Object.keys(bucket.tools).length < MAX_TOOLS_PER_BUCKET
+        ? tName
+        : "other";
+    bucket.tools[targetTool] = (bucket.tools[targetTool] || 0) + 1;
   }
 }
 
-function parseTranscriptFile(filePath, fallbackMs) {
-  const buckets = {};
-  const state = { firstAt: 0, lastAt: 0, lastModel: "" };
-  const buf = Buffer.allocUnsafe(CHUNK_BYTES);
-  const decoder = new StringDecoder("utf8");
-  let leftover = "";
+function cloneBuckets(src) {
+  const out = {};
+  for (const [hourKey, b] of Object.entries(src || {})) {
+    const models = {};
+    for (const [m, stats] of Object.entries(b.models || {})) {
+      models[m] = { ...stats };
+    }
+    out[hourKey] = {
+      steps: b.steps || 0,
+      inputTokens: b.inputTokens || 0,
+      cacheReadTokens: b.cacheReadTokens || 0,
+      outputTokens: b.outputTokens || 0,
+      toolCalls: b.toolCalls || 0,
+      models,
+      tools: { ...(b.tools || {}) },
+    };
+  }
+  return out;
+}
+
+function parseTranscriptIncremental(filePath, fallbackMs, existingEntry = null) {
+  const startOffset =
+    existingEntry && Number.isFinite(existingEntry.byteOffset) && existingEntry.byteOffset > 0
+      ? existingEntry.byteOffset
+      : 0;
+  const buckets = existingEntry ? cloneBuckets(existingEntry.buckets) : {};
+  const state = existingEntry
+    ? {
+        firstAt: existingEntry.firstAt || 0,
+        lastAt: existingEntry.lastAt || 0,
+        lastModel: existingEntry.lastModel || "",
+      }
+    : { firstAt: 0, lastAt: 0, lastModel: "" };
+
+  let filePos = startOffset;
+  let consumedByteOffset = startOffset;
+  let totalBytesRead = 0;
+  let lineChunks = [];
+  let lineBytes = 0;
+  let skippingOversized = false;
   let fd = null;
+
+  const appendSegment = (seg) => {
+    if (seg.length === 0 || skippingOversized) return;
+    if (lineBytes + seg.length <= MAX_LINE_ACCUM_BYTES) {
+      lineChunks.push(Buffer.from(seg));
+      lineBytes += seg.length;
+      return;
+    }
+    if (lineBytes < OVERSIZED_HEAD_BYTES) {
+      const take = Math.min(seg.length, OVERSIZED_HEAD_BYTES - lineBytes);
+      if (take > 0) {
+        lineChunks.push(Buffer.from(seg.subarray(0, take)));
+        lineBytes += take;
+      }
+    }
+    skippingOversized = true;
+  };
 
   try {
     fd = fs.openSync(filePath, "r");
     while (true) {
-      const bytesRead = fs.readSync(fd, buf, 0, CHUNK_BYTES, null);
+      const bytesRead = fs.readSync(fd, SHARED_READ_BUF, 0, CHUNK_BYTES, filePos);
       if (bytesRead <= 0) break;
-      const chunk = leftover + decoder.write(buf.subarray(0, bytesRead));
-      let start = 0;
-      while (true) {
-        const nl = chunk.indexOf("\n", start);
-        if (nl === -1) break;
-        const line = chunk.slice(start, nl);
-        if (line.length > 0) {
-          const parsed = parseUsageLine(line);
+      totalBytesRead += bytesRead;
+      const slice = SHARED_READ_BUF.subarray(0, bytesRead);
+
+      let pos = 0;
+      while (pos < bytesRead) {
+        const nl = slice.indexOf(0x0a, pos);
+        if (nl === -1) {
+          appendSegment(slice.subarray(pos));
+          break;
+        }
+
+        let lineStr = "";
+        const wasOversized = skippingOversized;
+        if (lineChunks.length === 0 && !wasOversized) {
+          const end = nl > pos && slice[nl - 1] === 0x0d ? nl - 1 : nl;
+          if (end > pos) {
+            lineStr = slice.toString("utf8", pos, end);
+          }
+        } else {
+          appendSegment(slice.subarray(pos, nl));
+          if (lineChunks.length > 0) {
+            const fullBuf = lineChunks.length === 1 ? lineChunks[0] : Buffer.concat(lineChunks);
+            lineStr = fullBuf.toString("utf8").replace(/\r$/, "");
+          }
+          lineChunks = [];
+          lineBytes = 0;
+          skippingOversized = false;
+        }
+
+        if (lineStr.length > 0) {
+          const parsed = parseUsageLine(lineStr, { forceLargeRegex: wasOversized });
           if (parsed) accumulateLine(buckets, parsed, fallbackMs, state);
         }
-        start = nl + 1;
+
+        consumedByteOffset = filePos + nl + 1;
+        pos = nl + 1;
       }
-      leftover = chunk.slice(start);
+      filePos += bytesRead;
     }
-    const tail = leftover + decoder.end();
-    if (tail.trim().length > 0) {
-      const parsed = parseUsageLine(tail);
-      if (parsed) accumulateLine(buckets, parsed, fallbackMs, state);
+
+    // Handle trailing line at EOF without `\n` only if it is complete valid JSON
+    if (lineChunks.length > 0 && !skippingOversized) {
+      const tailBuf = lineChunks.length === 1 ? lineChunks[0] : Buffer.concat(lineChunks);
+      const trimmed = tailBuf.toString("utf8").trim();
+      if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        try {
+          JSON.parse(trimmed);
+          const parsed = parseUsageLine(trimmed);
+          if (parsed) accumulateLine(buckets, parsed, fallbackMs, state);
+          consumedByteOffset = filePos;
+        } catch {
+          // Incomplete mid-write JSON fragment: keep consumedByteOffset at last newline
+        }
+      }
     }
   } finally {
     if (fd !== null) {
@@ -266,28 +395,62 @@ function parseTranscriptFile(filePath, fallbackMs) {
   return {
     firstAt: state.firstAt || fallbackMs,
     lastAt: state.lastAt || fallbackMs,
+    lastModel: state.lastModel || "",
     buckets,
+    byteOffset: consumedByteOffset,
+    bytesRead: totalBytesRead,
+  };
+}
+
+function cloneCacheRecord(parsed) {
+  return {
+    version: CACHE_VERSION,
+    entries: { ...parsed.entries },
   };
 }
 
 function loadUsageCache(cacheFile) {
   try {
     if (!fs.existsSync(cacheFile)) return { version: CACHE_VERSION, entries: {} };
+    const stat = fs.statSync(cacheFile);
+    const mem = memDiskCache.get(cacheFile);
+    if (mem && mem.size === stat.size && Math.abs(mem.mtimeMs - stat.mtimeMs) < 1) {
+      return cloneCacheRecord(mem.data);
+    }
     const parsed = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
     if (parsed && parsed.version === CACHE_VERSION && parsed.entries && typeof parsed.entries === "object") {
-      return parsed;
+      memDiskCache.set(cacheFile, { mtimeMs: stat.mtimeMs, size: stat.size, data: parsed });
+      return cloneCacheRecord(parsed);
     }
   } catch {}
   return { version: CACHE_VERSION, entries: {} };
 }
 
-function saveUsageCacheAtomic(cacheFile, cache) {
+function enforceCacheRetention(cache, maxCacheEntries) {
+  const keys = Object.keys(cache.entries);
+  if (keys.length <= maxCacheEntries) return;
+  keys.sort((a, b) => (cache.entries[b]?.mtimeMs || 0) - (cache.entries[a]?.mtimeMs || 0));
+  for (let i = maxCacheEntries; i < keys.length; i++) {
+    delete cache.entries[keys[i]];
+  }
+}
+
+function saveUsageCacheAtomic(cacheFile, cache, maxCacheEntries = DEFAULT_MAX_CACHE_ENTRIES) {
+  enforceCacheRetention(cache, maxCacheEntries);
+  const tmp = `${cacheFile}.tmp.${process.pid}`;
   try {
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-    const tmp = `${cacheFile}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(cache), "utf8");
     fs.renameSync(tmp, cacheFile);
-  } catch {}
+    try {
+      const stat = fs.statSync(cacheFile);
+      memDiskCache.set(cacheFile, { mtimeMs: stat.mtimeMs, size: stat.size, data: cloneCacheRecord(cache) });
+    } catch {}
+  } catch {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {}
+  }
 }
 
 function aggregateWindow(entries, sinceMs, nowMs) {
@@ -298,10 +461,14 @@ function aggregateWindow(entries, sinceMs, nowMs) {
   const sinceHourFloorMs = sinceMs > 0 ? Math.floor(sinceMs / 3_600_000) * 3_600_000 : 0;
 
   for (const entry of entries) {
+    if (sinceHourFloorMs > 0 && entry.lastAt > 0 && entry.lastAt < sinceHourFloorMs) {
+      continue;
+    }
+
     let sessionActive = false;
     const buckets = entry.buckets || {};
     for (const [hourKey, b] of Object.entries(buckets)) {
-      const hourStartMs = Date.parse(`${hourKey}:00:00.000Z`);
+      const hourStartMs = getHourStartMs(hourKey);
       if (!Number.isFinite(hourStartMs)) continue;
       if (sinceHourFloorMs > 0 && hourStartMs < sinceHourFloorMs) continue;
 
@@ -380,6 +547,22 @@ export function collectUsageMetrics(opts = {}) {
     return emptyUsageResult(brainDir, nowMs);
   }
 
+  const cacheFile = resolveUsageCachePath(opts);
+  const ttlMs = Number(opts.ttlMs || 0);
+  const snapKey = `${brainDir}::${cacheFile}`;
+  if (ttlMs > 0 && !opts.force) {
+    const snap = memSnapshotCache.get(snapKey);
+    if (snap && nowMs - snap.at < ttlMs) {
+      return {
+        ...snap.result,
+        fromMemoryTtl: true,
+        parsedFiles: 0,
+        incrementalFiles: 0,
+        bytesRead: 0,
+      };
+    }
+  }
+
   let dirEntries;
   try {
     dirEntries = fs.readdirSync(brainDir, { withFileTypes: true });
@@ -401,10 +584,11 @@ export function collectUsageMetrics(opts = {}) {
 
   discovered.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
 
-  const cacheFile = resolveUsageCachePath(opts);
   const cache = loadUsageCache(cacheFile);
   const maxColdFiles = opts.maxColdFiles ?? DEFAULT_MAX_COLD_FILES;
   const maxColdBytes = opts.maxColdBytes ?? DEFAULT_MAX_COLD_BYTES;
+  const maxWallMs = opts.maxWallMs ?? DEFAULT_MAX_WALL_MS;
+  const maxCacheEntries = opts.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES;
 
   const activeSet = new Set(discovered.map((d) => d.convId));
   let cacheDirty = false;
@@ -415,9 +599,12 @@ export function collectUsageMetrics(opts = {}) {
     }
   }
 
+  const startedAt = performance.now();
   let cachedFiles = 0;
   let parsedFiles = 0;
+  let incrementalFiles = 0;
   let parsedBytes = 0;
+  let bytesRead = 0;
   let partial = false;
   const activeEntries = [];
 
@@ -433,25 +620,47 @@ export function collectUsageMetrics(opts = {}) {
       continue;
     }
 
-    if (parsedFiles >= maxColdFiles || (parsedFiles > 0 && parsedBytes + item.stat.size > maxColdBytes)) {
+    const canIncremental = Boolean(
+      cached &&
+      Number.isFinite(cached.byteOffset) &&
+      cached.byteOffset > 0 &&
+      item.stat.size >= (cached.size || 0) &&
+      item.stat.size > cached.byteOffset
+    );
+
+    const deltaBytes = canIncremental ? item.stat.size - cached.byteOffset : item.stat.size;
+    if (
+      parsedFiles > 0 &&
+      (parsedFiles >= maxColdFiles ||
+        parsedBytes + deltaBytes > maxColdBytes ||
+        performance.now() - startedAt >= maxWallMs)
+    ) {
       partial = true;
       if (cached) activeEntries.push(cached);
       continue;
     }
 
     try {
-      const parsed = parseTranscriptFile(item.filePath, item.stat.mtimeMs);
+      const parsed = parseTranscriptIncremental(
+        item.filePath,
+        item.stat.mtimeMs,
+        canIncremental ? cached : null
+      );
       const record = {
         mtimeMs: item.stat.mtimeMs,
         size: item.stat.size,
+        byteOffset: parsed.byteOffset,
         firstAt: parsed.firstAt,
         lastAt: parsed.lastAt,
+        lastModel: parsed.lastModel,
         buckets: parsed.buckets,
       };
       cache.entries[item.convId] = record;
       activeEntries.push(record);
       parsedFiles += 1;
-      parsedBytes += item.stat.size;
+      if (canIncremental) incrementalFiles += 1;
+      parsedBytes += deltaBytes;
+      bytesRead += parsed.bytesRead;
       cacheDirty = true;
     } catch {
       if (cached) activeEntries.push(cached);
@@ -459,15 +668,18 @@ export function collectUsageMetrics(opts = {}) {
   }
 
   if (cacheDirty) {
-    saveUsageCacheAtomic(cacheFile, cache);
+    saveUsageCacheAtomic(cacheFile, cache, maxCacheEntries);
   }
 
-  return {
+  const result = {
     available: true,
     brainDir,
     sessionsTotal: discovered.length,
     cachedFiles,
     parsedFiles,
+    incrementalFiles,
+    bytesRead,
+    fromMemoryTtl: false,
     partial,
     windows: {
       d1: aggregateWindow(activeEntries, nowMs - 86_400_000, nowMs),
@@ -476,6 +688,10 @@ export function collectUsageMetrics(opts = {}) {
       all: aggregateWindow(activeEntries, 0, nowMs),
     },
   };
+
+  if (memSnapshotCache.size > 32) memSnapshotCache.clear();
+  memSnapshotCache.set(snapKey, { at: nowMs, result });
+  return result;
 }
 
 function fmtTok(n) {

@@ -151,40 +151,120 @@ try {
   assert.strictEqual(m2.cachedFiles, 3, "warm pass should hit cache for all 3 files");
   assert.strictEqual(m2.windows.all.totalTokens, m1.windows.all.totalTokens);
 
-  // 3. Partial invalidation when conv-a changes
+  // 3. Incremental append-only byte-offset reading + mid-write partial line safety
   const tsA3 = new Date(now - 600_000).toISOString();
-  fs.appendFileSync(
-    fileA,
+  const fullSizeBeforeAppend = fs.statSync(fileA).size;
+  const completeAppendLine = JSON.stringify({
+    step_index: 5,
+    type: "PLANNER_RESPONSE",
+    created_at: tsA3,
+    model: "gemini-4-neon-high",
+    input_tokens: 500,
+    cache_read_tokens: 1500,
+    output_tokens: 250,
+    tool_calls: [{ name: "read_file" }],
+  }) + "\n";
+  // Mid-write partial JSON fragment (no trailing newline)
+  const partialLineFull = JSON.stringify({
+    step_index: 6,
+    type: "CHECKPOINT",
+    created_at: tsA3,
+    input_tokens: 200,
+    cache_read_tokens: 800,
+    output_tokens: 100,
+  }) + "\n";
+  const splitIdx = Math.floor(partialLineFull.length / 2);
+  fs.appendFileSync(fileA, completeAppendLine + partialLineFull.slice(0, splitIdx), "utf8");
+
+  const m3 = collectUsageMetrics({ brainDir, cacheFile });
+  assert.strictEqual(m3.parsedFiles, 1, "only modified conv-a should re-parse");
+  assert.strictEqual(m3.incrementalFiles, 1, "append-only change should use incremental byte offset");
+  assert.strictEqual(m3.cachedFiles, 2, "unchanged conv-b and conv-c stay cached");
+  assert.ok(m3.bytesRead < fullSizeBeforeAppend, `incremental bytesRead (${m3.bytesRead}) must be < full file size (${fullSizeBeforeAppend})`);
+  assert.strictEqual(m3.windows.d1.steps, 4, "partial incomplete line must be ignored");
+  assert.strictEqual(m3.windows.d1.totalTokens, 22050 + 2250);
+
+  // Finish writing the partial CHECKPOINT line -> must count once and inherit lastModel from cache
+  fs.appendFileSync(fileA, partialLineFull.slice(splitIdx), "utf8");
+  const m3b = collectUsageMetrics({ brainDir, cacheFile });
+  assert.strictEqual(m3b.incrementalFiles, 1, "second append should still be incremental");
+  assert.strictEqual(m3b.windows.d1.steps, 5, "completed CHECKPOINT line must be counted once");
+  assert.strictEqual(m3b.windows.d1.totalTokens, 22050 + 2250 + 1100);
+  assert.strictEqual(m3b.windows.d1.byModel.length, 1, "appended CHECKPOINT must inherit lastModel across incremental cache");
+
+  // Truncation / overwrite fallback on conv-b
+  const fileB = path.join(brainDir, "conv-b", ".system_generated", "logs", "transcript.jsonl");
+  fs.writeFileSync(
+    fileB,
     JSON.stringify({
-      step_index: 4,
+      step_index: 0,
       type: "PLANNER_RESPONSE",
-      created_at: tsA3,
-      model: "gemini-4-neon-high",
-      input_tokens: 500,
-      cache_read_tokens: 1500,
-      output_tokens: 250,
-      tool_calls: [{ name: "read_file" }],
+      created_at: tsB1,
+      model: "gemini-4-argon-medium",
+      input_tokens: 100,
+      cache_read_tokens: 200,
+      output_tokens: 50,
     }) + "\n",
     "utf8"
   );
-  const m3 = collectUsageMetrics({ brainDir, cacheFile });
-  assert.strictEqual(m3.parsedFiles, 1, "only modified conv-a should re-parse");
-  assert.strictEqual(m3.cachedFiles, 2, "unchanged conv-b and conv-c stay cached");
-  assert.strictEqual(m3.windows.d1.steps, 4);
-  assert.strictEqual(m3.windows.d1.totalTokens, 22050 + 2250);
+  const mTrunc = collectUsageMetrics({ brainDir, cacheFile });
+  assert.strictEqual(mTrunc.parsedFiles, 1, "truncated conv-b must trigger full re-parse");
+  assert.strictEqual(mTrunc.incrementalFiles, 0, "truncation must not use incremental mode");
+  assert.strictEqual(mTrunc.windows.d7.inputTokens, 3100 + 500 + 200 + 100);
 
-  // 4. Missing brainDir resilience
+  // 4. Oversized single-line OOM guard (> 4 MB line without newline)
+  const hugeContent = "A".repeat(4_300_000);
+  writeTranscript("conv-huge", [
+    JSON.stringify({ step_index: 0, type: "GENERIC", created_at: tsA3, content: hugeContent }),
+    JSON.stringify({
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      created_at: tsA3,
+      model: "gemini-4-neon-high",
+      input_tokens: 300,
+      cache_read_tokens: 700,
+      output_tokens: 100,
+    }),
+  ]);
+  const mHuge = collectUsageMetrics({ brainDir, cacheFile });
+  assert.strictEqual(mHuge.windows.d1.totalTokens, 22050 + 2250 + 1100 + 1100, "huge line must be skipped safely without dropping subsequent step");
+
+  // 5. Hard wall-clock budget guard (maxWallMs: 0 -> parses 1 file, defers rest)
+  const freshCache = path.join(tempDir, "budget-cache.json");
+  const mBudget1 = collectUsageMetrics({ brainDir, cacheFile: freshCache, maxWallMs: 0 });
+  assert.strictEqual(mBudget1.parsedFiles, 1, "maxWallMs=0 must still make forward progress on 1 file");
+  assert.strictEqual(mBudget1.partial, true, "remaining uncached files must be deferred with partial=true");
+  const mBudget2 = collectUsageMetrics({ brainDir, cacheFile: freshCache, maxWallMs: 5000 });
+  assert.strictEqual(mBudget2.partial, false, "unbounded follow-up pass completes all deferred files");
+  assert.strictEqual(mBudget2.sessionsTotal, 4);
+
+  // 6. Retention cap (maxCacheEntries) & snapshot coalescing (ttlMs / force)
+  const cappedCache = path.join(tempDir, "capped-cache.json");
+  collectUsageMetrics({ brainDir, cacheFile: cappedCache, maxCacheEntries: 2 });
+  const savedCap = JSON.parse(fs.readFileSync(cappedCache, "utf8"));
+  assert.ok(Object.keys(savedCap.entries).length <= 2, "persisted cache entries must respect maxCacheEntries");
+
+  const ttlCache = path.join(tempDir, "ttl-cache.json");
+  const mTtl1 = collectUsageMetrics({ brainDir, cacheFile: ttlCache, ttlMs: 5000 });
+  assert.strictEqual(mTtl1.fromMemoryTtl, false);
+  const mTtl2 = collectUsageMetrics({ brainDir, cacheFile: ttlCache, ttlMs: 5000 });
+  assert.strictEqual(mTtl2.fromMemoryTtl, true, "second call within ttlMs must return coalesced snapshot");
+  assert.strictEqual(mTtl2.parsedFiles, 0);
+  const mTtlForce = collectUsageMetrics({ brainDir, cacheFile: ttlCache, ttlMs: 5000, force: true });
+  assert.strictEqual(mTtlForce.fromMemoryTtl, false, "force=true must bypass ttlMs coalescing");
+
+  // 7. Missing brainDir resilience
   const missing = collectUsageMetrics({ brainDir: path.join(tempDir, "does-not-exist"), cacheFile });
   assert.strictEqual(missing.available, false);
   assert.strictEqual(missing.windows.all.totalTokens, 0);
 
-  // 5. Terminal summary formatting
-  const summary = formatUsageTerminalSummary(m3, { window: "d7" });
+  // 8. Terminal summary formatting
+  const summary = formatUsageTerminalSummary(m3b, { window: "d7" });
   assert.ok(typeof summary === "string" && summary.length > 40);
   assert.ok(summary.includes("gemini-4-neon-high") || summary.includes("gemini-4-argon-medium"), "summary must include top model name");
   assert.ok(summary.includes("%"), "summary must include cache hit %");
 
-  console.log("  ok   chunked streaming, malformed JSON resilience, multi-window aggregation, mtime+size caching, and terminal summary verified");
+  console.log("  ok   incremental byte-offset, partial-line safety, truncation fallback, >4MB OOM guard, maxWallMs budget, cache cap, and ttlMs coalescing verified");
   console.log("\nusage-reader test passed");
 } finally {
   fs.rmSync(tempDir, { recursive: true, force: true });
