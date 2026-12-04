@@ -100,6 +100,25 @@ export function renderPanelHtml(initialMetrics, opts = {}) {
     --accent:var(--jade);
   }
 }
+html[data-theme="dark"]{
+  --bg:var(--color-background-primary,hsl(220 19% 6%));
+  --card:var(--color-background-secondary,hsl(226 24% 11%));
+  --elev:hsl(225 24% 14%);
+  --fg:var(--color-text-primary,hsl(225 22% 92%));
+  --mut:var(--color-text-secondary,hsl(222 14% 65%));
+  --line:var(--color-border-primary,hsl(222 18% 17%));
+  --line-sub:hsl(222 22% 14%);
+  --jade:hsl(139 27% 49%);
+  --steel:hsl(215 39% 61%);
+  --amethyst:hsl(267 28% 64%);
+  --gold:hsl(41 47% 55%);
+  --danger:hsl(0 45% 65%);
+  --jade-bg:hsla(139 27% 49% / 0.14);
+  --gold-bg:hsla(41 47% 55% / 0.14);
+  --danger-bg:hsla(0 45% 65% / 0.14);
+  --steel-bg:hsla(215 39% 61% / 0.12);
+  --accent:var(--jade);
+}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
 body{

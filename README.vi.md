@@ -282,7 +282,18 @@ z-plugin wiki view --serve --open
 
 ## 📈 Dashboard theo dõi token (không cần dịch vụ nền)
 
-Xem lượng ngữ cảnh bị chặn, hiệu quả các tool MCP, mức tiêu thụ ngữ cảnh của Antigravity và ZCode, cùng tri thức trong `z-brain` mà không cần dịch vụ chạy nền. Mục **Edit Activity** hiển thị số edit hôm nay, file thay đổi nhiều trong 7 ngày và các edit gần nhất (thao tác, tool, dòng thêm/xóa) đọc trực tiếp từ SQLite — không tốn token ngữ cảnh:
+Xem lượng ngữ cảnh bị chặn, hiệu quả các tool MCP, mức tiêu thụ ngữ cảnh của Antigravity và ZCode, cùng tri thức trong `z-brain` mà không cần dịch vụ chạy nền (`0 MB` RAM khi nghỉ).
+
+**Antigravity MCP App Cockpit (`ui://z-token/panel.html`):**
+
+![Demo z-token Adaptive 3-Column Telemetry Cockpit](docs/assets/z-token-cockpit-demo.jpg)
+
+**Dashboard HTML độc lập (`z-plugin dashboard --open`):**
+
+![Demo z-token Standalone HTML Telemetry Dashboard](docs/assets/z-token-dashboard-demo.jpg)
+
+- **MCP App Cockpit thích ứng 1–3 cột (`ui://z-token/panel.html`):** Tự thu gọn thành 4 tab trong thanh bên hẹp (`<840px`) và mở rộng thành 3 cột khi xem toàn trang, gồm Dual SVG Ring Gauges (Context Fill % & Cache Hit %), đường cong tăng trưởng context theo từng step kèm mốc `COMPACT`/`CACHE MISS`, Step Inspector, Context Diet và Health Alerts.
+- **Z-Brain Edit Activity & Tiết kiệm đa lượt:** Thống kê số edit hôm nay, file thay đổi nhiều trong 7 ngày và các edit gần nhất đọc trực tiếp từ SQLite, kết hợp mô phỏng chi phí trên Gemini 4 / Claude với mức cache `0%–95%`.
 
 ```bash
 # 1. Trong khung chat agent, từ bất kỳ dự án nào:

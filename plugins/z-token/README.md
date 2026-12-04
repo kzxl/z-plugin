@@ -12,9 +12,17 @@ Cuts the tokens a coding session spends on file dumps, unbounded greps and raw b
 | PostToolUse hook | Warns once when the same tool call runs three times with identical input |
 | Skill `z-token` | The behaviour rules that make the model choose the cheap path |
 | Commands `/build`, `/diet`, `/saved` | Manual entry points: compact build, baseline report, savings ledger |
-| Panel `ui://z-token/panel.html` | Experimental side-panel dashboard of the ledger (no conversation tokens) |
+| Panel `ui://z-token/panel.html` | Adaptive 1–3 column Antigravity MCP App cockpit: Dual SVG Ring Gauges (Context Fill % & Cache Hit %), Context Growth Curve (`COMPACT`/`CACHE MISS` markers), Step Inspector, Context Diet, and Guard ledger (no conversation tokens) |
 
 Language coverage: the guard is language-agnostic; `search` scans any text file, decodes UTF-16 (BOM or sniffed), falls back non-destructively to `windows-1258` on legacy files whose UTF-8 decode contains `\uFFFD`, adapts context lines on sparse result sets ($\le 10$ matches), and honours `.gitignore`; `outline` folds multiline C#/TypeScript signatures and covers C-family, JS/TS, Python, Ruby, PHP, Go, Rust, Swift/Kotlin, Scala, Dart, shell, Lua, Perl and SQL; `build` is .NET only; `run` covers npm/pnpm/yarn, cargo, go, maven, gradle, make and pytest.
+
+## Visual Telemetry Cockpit & Dashboard
+
+Open the adaptive MCP App cockpit inside Antigravity (`ui://z-token/panel.html` via `diet(scope="panel")`) or launch the standalone HTML dashboard (`z-plugin dashboard --open` or `/z-token dashboard`) with zero background daemons:
+
+![z-token Adaptive 3-Column Telemetry Cockpit](../../docs/assets/z-token-cockpit-demo.jpg)
+
+![z-token Standalone HTML Telemetry Dashboard](../../docs/assets/z-token-dashboard-demo.jpg)
 
 ## Install
 

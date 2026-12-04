@@ -275,6 +275,14 @@ z-plugin wiki view --serve --open
 
 Inspect blocked context bloat, MCP tool efficiency (`Search` vs. `Symbol` ratio), permanent session context diet across both Antigravity (`~/.gemini/config`) and ZCode (`~/.zcode`), and `z-brain` SQLite FTS5 knowledge atoms without running a permanent background service (`0 MB` idle RAM):
 
+**Antigravity MCP App Cockpit (`ui://z-token/panel.html`):**
+
+![z-token Adaptive 3-Column Telemetry Cockpit (Antigravity MCP App)](docs/assets/z-token-cockpit-demo.jpg)
+
+**Standalone HTML Telemetry Dashboard (`z-plugin dashboard --open`):**
+
+![z-token Standalone HTML Telemetry Dashboard](docs/assets/z-token-dashboard-demo.jpg)
+
 ```bash
 # 1. Inside Antigravity / Claude / Cursor chat from ANY project (or no workspace):
 /z-token dashboard
@@ -287,6 +295,7 @@ z-plugin dashboard --serve --open
 ```
 
 Key dashboard capabilities:
+- **Adaptive 3-Column MCP App Cockpit (`ui://z-token/panel.html`):** Collapses to a 4-tab view in narrow sidebars (`<840px`) and expands into a 3-column cockpit in full-width views, featuring Dual SVG Ring Gauges (Context Fill % & Cache Hit %), Context Growth Curve with `COMPACT`/`CACHE MISS` markers, Step Inspector, Context Diet breakdown, and live Health Alerts.
 - **Z-Brain Edit Activity:** Edits today, tracked files, 7-day churn leaders, and the latest file edits with operation and line deltas, read directly from SQLite with zero daemon and zero context cost.
 - **Multi-Window Ledger Audit:** Toggle `24h`, `7d`, `30d`, and `All-Time` firewall blocks and compact tool call metrics from `~/.zero-token/ledger.jsonl`.
 - **Frontier Model Cost & Cache Simulator:** Estimate compounded multi-turn USD savings and monthly session tax across **Gemini 4 Carbon**, **Gemini 4 Argon**, **Gemini 3.8 Flash**, and **Claude Fable 5.2** at `0%–95%` prefix cache hit rates.
