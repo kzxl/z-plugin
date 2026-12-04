@@ -1,6 +1,6 @@
 # z-vision
 
-Sovereign Windows desktop perception and guarded precision agent arm for `z-plugin`. Zero npm dependencies and zero .NET SDK required — the native Windows host (`ZVisionHost.exe`) compiles on-the-fly from C# 5 sources via stock `.NET Framework 4.x` `csc.exe` and caches per SHA-256 content hash under `~/.z-plugin/z-vision/bin/`.
+Sovereign Windows desktop perception and guarded precision agent arm for `z-plugin`. Dual-backend native Windows host with zero npm dependencies: prefers the standalone Rust `zvision-host.exe` (`ZeroDesktop-rs`) when deployed under `~/.z-plugin/z-vision/bin/zvision-host.exe` (or `ZVISION_RUST_HOST`), and falls back automatically with zero setup to C# 5 `ZVisionHost.exe` compiled on-the-fly via stock `.NET Framework 4.x` `csc.exe` (cached by SHA-256 hash).
 
 > Part of the [`z-plugin` modular suite](../../README.md) — **Windows-only**, 100% standalone (zero cross-plugin dependencies) via `--preset desktop`.
 
@@ -68,3 +68,22 @@ node plugins/z-vision/scripts/cli.mjs sample <hwnd> <x> <y>
 node plugins/z-vision/scripts/cli.mjs vectorize <image_path> [w] [h]
 node plugins/z-vision/scripts/cli.mjs stop [reset]
 ```
+
+## Native Host Backends
+
+Both backends implement the full 20-command NDJSON RPC contract and pass all 132 verification assertions in `bench/vision-test.mjs`:
+
+| Env Variable | Values | Behavior |
+| :--- | :--- | :--- |
+| `ZVISION_HOST_BACKEND` | `auto` *(default)* \| `rust` \| `csharp` | `auto` uses Rust `zvision-host.exe` if found (`ZVISION_RUST_HOST`, `~/.z-plugin/z-vision/bin/zvision-host.exe`, or sibling `ZeroRust` release build), else falls back seamlessly to C# `ZVisionHost.cs` (`csc.exe`). |
+| `ZVISION_RUST_HOST` | Absolute file path | Overrides the lookup path for standalone Rust `zvision-host.exe`. |
+
+**Verified Benchmark (`640x420` WinForms Probe, `csc.exe` C# vs `zext-release` Rust):**
+
+| Metric | C# Host | Rust Host | Delta |
+| :--- | ---: | ---: | :--- |
+| Cold Startup + `status` | `715.12 ms` | **`82.97 ms`** | **~8.6x faster** |
+| Working Set RAM | `45.25 MB` | **`22.04 MB`** | **-51.3% RAM** |
+| `observe` (`image + UIA`) | `163.96 ms` | **`109.87 ms`** | **~1.49x faster** |
+| `ocr` (WinRT) | `51.13 ms` | **`50.23 ms`** | Parity (`IMemoryBufferByteAccess`) |
+| `match_template` (3 scales) | `151.87 ms` | **`69.93 ms`** | **~2.17x faster** |
