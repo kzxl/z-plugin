@@ -76,6 +76,12 @@ export function estimateCacheSavingsUsd(modelName, cacheReadTokens = 0) {
   return (Number(cacheReadTokens || 0) / 1_000_000) * Math.max(0, rule.input - rule.cacheRead);
 }
 
+export function startOfLocalTodayMs(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
 export function inferContextLimit(modelName) {
   const m = String(modelName || "");
   if (/claude|opus|sonnet|haiku|fable/i.test(m)) return 200_000;
@@ -141,6 +147,7 @@ function emptyUsageResult(brainDir, nowMs) {
     fromMemoryTtl: false,
     partial: false,
     windows: {
+      today: emptyWindow(nowMs),
       d1: emptyWindow(nowMs),
       d7: emptyWindow(nowMs),
       d30: emptyWindow(nowMs),
@@ -800,6 +807,7 @@ export function collectUsageMetrics(opts = {}) {
     fromMemoryTtl: false,
     partial,
     windows: {
+      today: aggregateWindow(activeEntries, startOfLocalTodayMs(nowMs), nowMs),
       d1: aggregateWindow(activeEntries, nowMs - 86_400_000, nowMs),
       d7: aggregateWindow(activeEntries, nowMs - 7 * 86_400_000, nowMs),
       d30: aggregateWindow(activeEntries, nowMs - 30 * 86_400_000, nowMs),
@@ -951,8 +959,8 @@ function fmtUsd(usd) {
 }
 
 export function formatUsageTerminalSummary(dashboardMetrics, opts = {}) {
-  const winKey = ["d1", "d7", "d30", "all"].includes(opts.window) ? opts.window : "d7";
-  const winLabel = { d1: "24h", d7: "7d", d30: "30d", all: "All" }[winKey];
+  const winKey = ["today", "d1", "d7", "d30", "all"].includes(opts.window) ? opts.window : "d7";
+  const winLabel = { today: "Today (since 00:00)", d1: "24h", d7: "7d", d30: "30d", all: "All" }[winKey];
 
   const isRawUsage =
     dashboardMetrics &&

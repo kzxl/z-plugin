@@ -45,7 +45,14 @@ function readLines(file) {
 }
 
 export function readLedger(days = 1) {
-  const since = Date.now() - Math.max(1, days) * 86400000;
+  let since;
+  if (days === 0 || days === "today") {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    since = start.getTime();
+  } else {
+    since = Date.now() - Math.max(1, Number(days) || 1) * 86400000;
+  }
   const entries = [];
   for (const file of [ledgerPath(), `${ledgerPath()}.1`]) {
     for (const line of readLines(file)) {

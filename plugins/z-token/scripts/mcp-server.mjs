@@ -68,6 +68,7 @@ function getCachedDietSummary(cwd) {
 }
 
 function windowKeyForDays(days) {
+  if (days === 0 || days === "today") return "today";
   const d = Number(days || 1);
   if (d >= 30) return "d30";
   if (d >= 7) return "d7";
@@ -108,8 +109,9 @@ function computeHealthAlerts({ usage, diet, searchCalls, symbolCalls, searchToSy
   return alerts;
 }
 
-function panelMetrics(days = 1, preloadedUsage = null) {
-  const safeDays = [1, 7, 30].includes(Number(days)) ? Number(days) : Math.max(1, Number(days) || 1);
+function panelMetrics(days = 0, preloadedUsage = null) {
+  const isToday = days === 0 || days === "today";
+  const safeDays = isToday ? 0 : ([1, 7, 30].includes(Number(days)) ? Number(days) : Math.max(1, Number(days) || 1));
   const entries = readLedger(safeDays);
   const denies = entries.filter((e) => e.t === "deny");
   const tools = entries.filter((e) => e.t === "tool");
@@ -233,7 +235,7 @@ function panelMetrics(days = 1, preloadedUsage = null) {
 }
 
 function panelHtml() {
-  return renderPanelHtml(panelMetrics(1), { version });
+  return renderPanelHtml(panelMetrics(0), { version });
 }
 
 const TOOLS = [
@@ -381,7 +383,7 @@ const TOOLS = [
       type: "object",
       properties: {
         scope: { type: "string", description: "context (default), savings, usage, panel, session, or dashboard" },
-        days: { type: "number", description: "savings/usage window in days, default 1" },
+        days: { type: "number", description: "savings/usage window: 0 for today (since 00:00 local), 1 (24h), 7, 30 (panel defaults 0, usage defaults 7)" },
         sessionId: { type: "string", description: "For scope=session: conversation UUID to inspect step-level context growth" },
         open: { type: "boolean", description: "For scope=dashboard: open HTML in default browser (default true)" },
         out: { type: "string", description: "For scope=dashboard: optional output HTML file path (default ~/.zero-token/z-dashboard.html)" },
@@ -517,7 +519,7 @@ async function callTool(name, args) {
         });
       }
       if (a.scope === "usage") {
-        const days = Number(a.days) || 7;
+        const days = a.days === 0 || a.days === "today" ? 0 : (Number(a.days) || 7);
         const winKey = windowKeyForDays(days);
         const rawUsage = collectUsageMetrics({ maxWallMs: 120, ttlMs: 2000 });
         const m = panelMetrics(days, rawUsage);
@@ -537,7 +539,7 @@ async function callTool(name, args) {
         return { text, structuredContent: m };
       }
       if (a.scope === "session") {
-        const sid = a.sessionId || panelMetrics(1)?.usage?.latestSession?.fullId || "";
+        const sid = a.sessionId || panelMetrics(0)?.usage?.latestSession?.fullId || "";
         const detail = sid ? readSessionSteps(sid, { maxSteps: 300 }) : { available: false, error: "no_session" };
         return {
           text: detail.available
@@ -547,7 +549,8 @@ async function callTool(name, args) {
         };
       }
       if (a.scope === "panel") {
-        const m = panelMetrics(Number(a.days) || 1);
+        const panelDays = a.days === 0 || a.days === "today" ? 0 : (a.days !== undefined ? Number(a.days) : 0);
+        const m = panelMetrics(panelDays);
         return {
           text: `blocked ${m.blockedCalls} calls, kept out ~${Math.round(m.blockedBytes / 3.6)} tokens`,
           structuredContent: m,

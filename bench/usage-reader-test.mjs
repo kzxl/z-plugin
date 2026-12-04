@@ -313,7 +313,30 @@ try {
   assert.strictEqual(readSessionSteps("../etc", { brainDir }).available, false);
   assert.strictEqual(readSessionSteps("a/b", { brainDir }).available, false);
 
-  console.log("  ok   incremental byte-offset, partial-line safety, truncation fallback, >4MB OOM guard, maxWallMs budget, cache cap, and ttlMs coalescing verified");
+  // 10. Local-midnight "today" window vs rolling 24h "d1" (clock-independent via explicit nowMs)
+  const todayBrainDir = path.join(tempDir, "brain-today");
+  const todayCache = path.join(tempDir, "usage-today-cache.json");
+  const noon = new Date();
+  noon.setHours(12, 0, 0, 0);
+  const noonMs = noon.getTime();
+  const todayStepTs = new Date(noonMs - 2 * 3600_000).toISOString();      // 10:00 local today -> in today & d1
+  const yesterdayStepTs = new Date(noonMs - 14 * 3600_000).toISOString(); // 22:00 local yesterday -> in d1 ONLY
+  const logDirToday = path.join(todayBrainDir, "conv-today", ".system_generated", "logs");
+  fs.mkdirSync(logDirToday, { recursive: true });
+  fs.writeFileSync(
+    path.join(logDirToday, "transcript.jsonl"),
+    [
+      JSON.stringify({ step_index: 0, type: "PLANNER_RESPONSE", created_at: yesterdayStepTs, model: "gemini-4-neon-high", input_tokens: 400, cache_read_tokens: 600, output_tokens: 100 }),
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", created_at: todayStepTs, model: "gemini-4-neon-high", input_tokens: 200, cache_read_tokens: 1800, output_tokens: 50 }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const mToday = collectUsageMetrics({ brainDir: todayBrainDir, cacheFile: todayCache, nowMs: noonMs });
+  assert.strictEqual(mToday.windows.d1.steps, 2, "rolling 24h must include yesterday 22:00 + today 10:00");
+  assert.strictEqual(mToday.windows.today.steps, 1, "today window must include only steps since local 00:00");
+  assert.strictEqual(mToday.windows.today.totalTokens, 2050);
+
+  console.log("  ok   incremental byte-offset, partial-line safety, truncation fallback, >4MB OOM guard, maxWallMs budget, cache cap, ttlMs coalescing, and today window verified");
   console.log("\nusage-reader test passed");
 } finally {
   fs.rmSync(tempDir, { recursive: true, force: true });

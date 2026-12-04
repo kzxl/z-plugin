@@ -172,8 +172,9 @@ try {
   assert.ok(typeof metrics.diet.estTokens === "number");
   assert.ok(Array.isArray(metrics.diet.groups));
 
-  // Verify Actual Usage transcript integration
+  // Verify Actual Usage & Today window transcript integration
   assert.strictEqual(metrics.usage.available, true);
+  assert.ok(metrics.windows.today && metrics.usage.windows.today, "Must include today window");
   assert.strictEqual(metrics.usage.windows.d30.totalTokens, 10450);
   assert.strictEqual(metrics.usage.windows.d30.byModel[0].model, "gemini-4-neon-high");
   assert.ok(metrics.usage.windows.d30.cacheSavedUsd > 0, "Must compute prefix cache savings");
@@ -181,6 +182,7 @@ try {
 
   // Verify HTML rendering & 4-State Matrix + Anti-Slop invariants
   const html = renderDashboardHtml(metrics, { title: "Z-Plugin Telemetry Dashboard" });
+  assert.ok(html.includes('id="win-today"'), "Must render Today window button");
   assert.ok(html.includes('id="actual-usage-section"'), "Must render Actual Usage section");
   assert.ok(html.includes('id="health-alerts-bar"'), "Must render Health Alerts bar");
   assert.ok(html.includes('id="usage-mix-bar"'), "Must render Token Composition segmented bar");

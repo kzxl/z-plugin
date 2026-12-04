@@ -18,7 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { dietReport } from "./diet.mjs";
 import { ledgerPath } from "./ledger.mjs";
-import { collectUsageMetrics, formatUsageTerminalSummary } from "./usage-reader.mjs";
+import { collectUsageMetrics, formatUsageTerminalSummary, startOfLocalTodayMs } from "./usage-reader.mjs";
 
 export { formatUsageTerminalSummary };
 
@@ -327,6 +327,7 @@ export function collectDashboardMetrics(opts = {}) {
   const { mainFile, entries } = readRawLedgerEntries(opts.ledgerFile);
 
   const windows = {
+    today: summarizeWindow(entries, startOfLocalTodayMs(now)),
     d1: summarizeWindow(entries, now - 86_400_000),
     d7: summarizeWindow(entries, now - 7 * 86_400_000),
     d30: summarizeWindow(entries, now - 30 * 86_400_000),
@@ -453,6 +454,7 @@ export function renderDashboardHtml(metrics, opts = {}) {
       <div class="flex flex-wrap items-center gap-2">
         <!-- Time Window Selector -->
         <div class="surface-subtle rounded-lg p-1 flex items-center gap-1 text-xs" role="group" aria-label="Time window">
+          <button type="button" onclick="setWindow('today')" id="win-today" class="px-2.5 py-1 rounded font-medium transition">Today</button>
           <button type="button" onclick="setWindow('d1')" id="win-d1" class="px-2.5 py-1 rounded font-medium transition">24h</button>
           <button type="button" onclick="setWindow('d7')" id="win-d7" class="px-2.5 py-1 rounded font-medium transition">7d</button>
           <button type="button" onclick="setWindow('d30')" id="win-d30" class="px-2.5 py-1 rounded font-medium transition">30d</button>
@@ -858,7 +860,7 @@ export function renderDashboardHtml(metrics, opts = {}) {
 
     function setWindow(winKey) {
       activeWindow = winKey;
-      ["d1", "d7", "d30", "all"].forEach(function (k) {
+      ["today", "d1", "d7", "d30", "all"].forEach(function (k) {
         const btn = document.getElementById("win-" + k);
         if (!btn) return;
         if (k === winKey) {
@@ -1019,8 +1021,9 @@ export function renderDashboardHtml(metrics, opts = {}) {
       const hasUsage = Boolean(u.available && uw && (uw.steps > 0 || uw.totalTokens > 0));
 
       if (w.blockedCalls === 0 && w.toolCalls === 0 && !hasUsage) {
+        const winTxt = activeWindow === "today" ? "today (since 00:00)" : "the " + activeWindow.replace("d", "") + "-day window";
         document.getElementById("empty-title").textContent =
-          "No guard blocks or compact tool calls in the " + activeWindow.replace("d", "") + "-day window";
+          "No guard blocks or compact tool calls in " + winTxt;
         switchState("empty");
         return;
       }

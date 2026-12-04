@@ -130,7 +130,8 @@ body{
 }
 :focus-visible{outline:2px solid var(--steel);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
-.shell{max-width:1440px;margin:0 auto}
+.shell{max-width:1440px;margin:0 auto;width:100%}
+.cockpit>*{min-width:0}
 .head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap}
 .head-l{display:flex;align-items:baseline;gap:8px;min-width:0}
 h1{font-size:15px;font-weight:600;margin:0;letter-spacing:-.01em}
@@ -148,8 +149,8 @@ button.active{background:var(--elev);border-color:var(--steel);color:var(--steel
 .seg button.active{background:var(--elev);color:var(--steel)}
 .status{color:var(--mut);font-size:10.5px;margin-left:auto;white-space:nowrap}
 
-.rings{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
-.ring-card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:flex;align-items:center;gap:10px}
+.rings{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-bottom:8px}
+.ring-card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:flex;align-items:center;gap:10px;min-width:0}
 .ring-svg{flex:none;width:52px;height:52px}
 .ring-meta{min-width:0;flex:1}
 .ring-k{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
@@ -163,8 +164,8 @@ button.active{background:var(--elev);border-color:var(--steel);color:var(--steel
 .chip-danger{background:var(--danger-bg);color:var(--danger);border-color:var(--danger)}
 .chip-info{background:var(--steel-bg);color:var(--steel);border-color:var(--steel)}
 
-.kpis{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.kpis{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-bottom:8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:0}
 .card .k{color:var(--mut);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
 .card .v{font-size:17px;font-weight:700;margin-top:2px;line-height:1.15;letter-spacing:-.01em}
 .card .u{font-size:10.5px;color:var(--mut);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -208,13 +209,36 @@ li:last-child{border-bottom:0}
 .tbar-fill{height:100%;background:var(--steel)}
 
 .step-table{width:100%;border-collapse:collapse;font-size:11px}
-.step-table th{text-align:left;color:var(--mut);font-size:10px;font-weight:600;text-transform:uppercase;padding:4px 4px;border-bottom:1px solid var(--line)}
+.step-table th{position:sticky;top:0;background:var(--card);z-index:1;text-align:left;color:var(--mut);font-size:10px;font-weight:600;text-transform:uppercase;padding:4px 4px;border-bottom:1px solid var(--line)}
 .step-table td{padding:4px 4px;border-bottom:1px solid var(--line-sub);vertical-align:middle}
 .step-num{text-align:right;white-space:nowrap}
 .tag-cp{display:inline-block;padding:0 4px;border-radius:3px;font-size:9.5px;font-weight:600;background:var(--gold-bg);color:var(--gold)}
 .tag-miss{display:inline-block;padding:0 4px;border-radius:3px;font-size:9.5px;font-weight:600;background:var(--danger-bg);color:var(--danger)}
 .empty{color:var(--mut);font-size:11.5px;padding:6px 0}
 .foot{margin-top:10px;padding-top:8px;border-top:1px solid var(--line);color:var(--mut);font-size:10px}
+.clickable{cursor:pointer}
+.clickable:hover{border-color:var(--steel)}
+
+@media (max-width:839px){
+  body{padding:10px}
+  .head{margin-bottom:6px}
+  .bar{margin-bottom:8px}
+  .tabs{margin-bottom:6px;padding-bottom:5px}
+  .ring-card{padding:6px 8px;gap:8px}
+  .ring-svg{width:40px;height:40px}
+  .ring-v{font-size:13px}
+  .alerts{margin-bottom:6px}
+  .kpis{gap:6px;margin-bottom:6px}
+  .card{padding:6px 8px}
+  .card .v{font-size:15px}
+  .sec{padding:7px 9px;margin-bottom:7px}
+  #sessionsWrap{max-height:185px;overflow-y:auto}
+  #stepsWrap{max-height:220px;overflow-y:auto}
+  .cockpit.tab-overview .nt-sessions,.cockpit.tab-overview .nt-diet,.cockpit.tab-overview .nt-guard{display:none}
+  .cockpit.tab-sessions .nt-overview,.cockpit.tab-sessions .nt-diet,.cockpit.tab-sessions .nt-guard{display:none}
+  .cockpit.tab-diet .nt-overview,.cockpit.tab-diet .nt-sessions,.cockpit.tab-diet .nt-guard{display:none}
+  .cockpit.tab-guard .nt-overview,.cockpit.tab-guard .nt-sessions,.cockpit.tab-guard .nt-diet{display:none}
+}
 
 @media (min-width:840px){
   body{padding:16px 20px}
@@ -225,6 +249,8 @@ li:last-child{border-bottom:0}
   .col-center{grid-column:2;grid-row:1}
   .col-right{grid-column:3;grid-row:1}
   .kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
+  #sessionsWrap{max-height:520px;overflow-y:auto}
+  #stepsWrap{max-height:350px;overflow-y:auto}
   #pane-sessions .sec,#pane-guard .sec,#pane-diet .sec{margin-bottom:8px}
 }
 </style></head>
@@ -233,14 +259,15 @@ li:last-child{border-bottom:0}
   <div class="head">
     <div class="head-l">
       <h1>Z-Token</h1>
-      <div class="sub" id="winSub">Last 24 hours · updated ${updated}</div>
+      <div class="sub" id="winSub">Today (since 00:00) · updated ${updated}</div>
     </div>
     <span id="status" class="status"></span>
   </div>
 
   <div class="bar">
     <div class="seg" role="group" aria-label="Time window">
-      <button id="win1" type="button" class="active">24h</button>
+      <button id="win0" type="button" class="active">Today</button>
+      <button id="win1" type="button">24h</button>
       <button id="win7" type="button">7d</button>
       <button id="win30" type="button">30d</button>
     </div>
@@ -261,7 +288,7 @@ li:last-child{border-bottom:0}
     <button id="tab-guard" type="button" role="tab">Guard</button>
   </div>
 
-  <div class="cockpit">
+  <div id="cockpit" class="cockpit tab-overview">
     <div class="col-center">
       <div class="rings">
         <div class="ring-card" id="ringCtx">
@@ -284,7 +311,7 @@ li:last-child{border-bottom:0}
 
       <div class="alerts" id="healthBar"></div>
 
-      <div class="kpis">
+      <div class="kpis nt-overview">
         <div class="card">
           <div class="k">Actual Tokens</div>
           <div class="v" id="actualTok">${u.available ? fmtTok(u.totalTokens || 0) : "0"}</div>
@@ -307,7 +334,7 @@ li:last-child{border-bottom:0}
         </div>
       </div>
 
-      <div class="sec">
+      <div class="sec nt-sessions">
         <div class="sec-h">
           <span class="sec-t">Context Growth</span>
           <span class="sec-m" id="ctxChartMeta">Select a session</span>
@@ -315,7 +342,7 @@ li:last-child{border-bottom:0}
         <div class="svg-box" id="ctxChartWrap"><div class="empty">Select a session to inspect turn-by-turn context growth.</div></div>
       </div>
 
-      <div id="pane-overview">
+      <div id="pane-overview" class="nt-overview">
         <div class="sec">
           <div class="sec-h">
             <span class="sec-t">Token Mix</span>
@@ -334,7 +361,7 @@ li:last-child{border-bottom:0}
           <div class="spark-lbl" id="dailyLabels"></div>
         </div>
 
-        <div class="sec" id="latestCard">
+        <div class="sec clickable" id="latestCard" title="Inspect session steps">
           <div class="sec-h">
             <span class="sec-t">Latest Session</span>
             <span class="sec-m" id="latestAge">-</span>
@@ -348,7 +375,7 @@ li:last-child{border-bottom:0}
     </div>
 
     <div class="col-left">
-      <div id="pane-sessions" class="pane-hidden">
+      <div id="pane-sessions" class="pane-hidden nt-sessions">
         <div class="sec">
           <div class="sec-h"><span class="sec-t">Sessions</span><span class="sec-m">click to inspect</span></div>
           <input id="sessFilter" class="search-inp" type="text" placeholder="Filter session or model..." aria-label="Filter sessions">
@@ -358,29 +385,29 @@ li:last-child{border-bottom:0}
     </div>
 
     <div class="col-right">
-      <div class="sec">
+      <div class="sec nt-sessions">
         <div class="sec-h"><span class="sec-t">Step Inspector</span><span class="sec-m" id="stepsMeta">-</span></div>
         <div id="stepsWrap"><div class="empty">No steps loaded.</div></div>
       </div>
 
-      <div class="sec">
+      <div class="sec nt-overview">
         <div class="sec-h"><span class="sec-t">Models</span><span class="sec-m">tok · cache · cost</span></div>
         <div id="modelsWrap">${modelRows ? `<ul>${modelRows}</ul>` : '<div class="empty">No local transcript calls in this period.</div>'}</div>
       </div>
 
-      <div class="sec">
+      <div class="sec nt-diet">
         <div class="sec-h"><span class="sec-t">Top Tools</span><span class="sec-m">calls</span></div>
         <div id="toolsWrap"><div class="empty">No tool calls recorded.</div></div>
       </div>
 
-      <div id="pane-diet" class="pane-hidden">
+      <div id="pane-diet" class="pane-hidden nt-diet">
         <div class="sec">
           <div class="sec-h"><span class="sec-t">Context Diet</span><span class="sec-m" id="dietSummary">${fmtTok(d.estTokens || 0)} tok/turn</span></div>
           <div id="dietWrap"><div class="empty">Scanning context diet...</div></div>
         </div>
       </div>
 
-      <div id="pane-guard" class="pane-hidden">
+      <div id="pane-guard" class="pane-hidden nt-guard">
         <div class="kpis" style="grid-template-columns:1fr 1fr">
           <div class="card"><div class="k">Blocks</div><div class="v" id="blocks">${m.blockedCalls || 0}</div></div>
           <div class="card"><div class="k">Files</div><div class="v" id="files">${m.files || 0}</div></div>
@@ -400,7 +427,7 @@ li:last-child{border-bottom:0}
 <script>
 (function () {
   var pending = {}, nextId = 1, target = window.parent, timer = null;
-  var activeDays = 1, activeTab = "overview", inFlight = false, inFlightSession = false;
+  var activeDays = 0, activeTab = "overview", inFlight = false, inFlightSession = false;
   var selectedSessionId = "", lastPanelData = null;
 
   function send(msg) { try { target.postMessage(msg, "*"); } catch (e) {} }
@@ -644,7 +671,7 @@ li:last-child{border-bottom:0}
     var u = d.usage || {};
     var diet = d.diet || {};
     var savedTok = Math.round(Number(d.blockedBytes || 0) / 3.6);
-    var winLabel = (d.days === 30) ? "Last 30 days" : ((d.days === 7) ? "Last 7 days" : "Last 24 hours");
+    var winLabel = (d.days === 0) ? "Today (since 00:00)" : ((d.days === 30) ? "Last 30 days" : ((d.days === 7) ? "Last 7 days" : "Last 24 hours"));
     setText("winSub", winLabel + " · updated " + new Date(d.updatedAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
     setText("hero", fmt(d.blockedBytes));
     setText("heroSub", d.blockedCalls + " blocked" +
@@ -756,7 +783,7 @@ li:last-child{border-bottom:0}
   }
   function setActiveWindow(days) {
     activeDays = days;
-    [1, 7, 30].forEach(function (d) {
+    [0, 1, 7, 30].forEach(function (d) {
       var btn = document.getElementById("win" + d);
       if (btn) btn.className = (d === days) ? "active" : "";
     });
@@ -765,6 +792,8 @@ li:last-child{border-bottom:0}
   }
   function setActiveTab(tab) {
     activeTab = tab;
+    var cp = document.getElementById("cockpit");
+    if (cp) cp.className = "cockpit tab-" + tab;
     ["overview", "sessions", "diet", "guard"].forEach(function (t) {
       var btn = document.getElementById("tab-" + t);
       var pane = document.getElementById("pane-" + t);
@@ -787,7 +816,7 @@ li:last-child{border-bottom:0}
       width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight
     }});
   }
-  [1, 7, 30].forEach(function (d) {
+  [0, 1, 7, 30].forEach(function (d) {
     var btn = document.getElementById("win" + d);
     if (btn) btn.addEventListener("click", function () { setActiveWindow(d); });
   });
@@ -795,6 +824,10 @@ li:last-child{border-bottom:0}
     var btn = document.getElementById("tab-" + t);
     if (btn) btn.addEventListener("click", function () { setActiveTab(t); });
   });
+  var latestCard = document.getElementById("latestCard");
+  if (latestCard && typeof latestCard.addEventListener === "function") {
+    latestCard.addEventListener("click", function () { setActiveTab("sessions"); });
+  }
   var sWrap = document.getElementById("sessionsWrap");
   if (sWrap && typeof sWrap.addEventListener === "function") {
     sWrap.addEventListener("click", function (ev) {

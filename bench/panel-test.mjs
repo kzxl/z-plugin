@@ -150,6 +150,9 @@ check(
   entrypoints.some((e) => e.type === "aux_pane") && entrypoints.some((e) => e.type === "global")
 );
 
+const livePanelToday = await rpc("tools/call", { name: "diet", arguments: { scope: "panel", days: 0 } });
+check("diet(scope=panel, days=0) returns today window", livePanelToday.result?.structuredContent?.days === 0);
+
 const livePanel = await rpc("tools/call", { name: "diet", arguments: { scope: "panel", days: 1 } });
 const liveUsage = livePanel.result?.structuredContent?.usage;
 check(
@@ -253,17 +256,24 @@ check("renders the refreshed blocks", el("blocks").textContent === 7, String(el(
 check("renders the refreshed file row", /a\.cs/.test(el("recentWrap").innerHTML));
 
 el("tab-sessions").listeners.click();
-check("tab-sessions activates sessions pane", el("pane-sessions").className === "" && el("pane-overview").className === "pane-hidden");
+check("tab-sessions activates sessions pane and cockpit class", el("pane-sessions").className === "" && el("pane-overview").className === "pane-hidden" && el("cockpit").className === "cockpit tab-sessions");
 el("tab-diet").listeners.click();
-check("tab-diet activates diet pane", el("pane-diet").className === "" && el("pane-sessions").className === "pane-hidden");
+check("tab-diet activates diet pane and cockpit class", el("pane-diet").className === "" && el("pane-sessions").className === "pane-hidden" && el("cockpit").className === "cockpit tab-diet");
 el("tab-guard").listeners.click();
-check("tab-guard activates guard pane", el("pane-guard").className === "" && el("pane-diet").className === "pane-hidden");
+check("tab-guard activates guard pane and cockpit class", el("pane-guard").className === "" && el("pane-diet").className === "pane-hidden" && el("cockpit").className === "cockpit tab-guard");
 
 const before = sent.filter((m) => m.method === "tools/call").length;
 el("reload").listeners.click();
 await tick();
 await tick();
 check("reload button requests data again", sent.filter((m) => m.method === "tools/call").length === before + 1);
+
+const beforeWin0 = sent.filter((m) => m.method === "tools/call").length;
+el("win0").listeners.click();
+await tick();
+await tick();
+const win0Calls = sent.filter((m) => m.method === "tools/call");
+check("win0 Today button requests days=0", win0Calls.length === beforeWin0 + 1 && win0Calls[win0Calls.length - 1].params?.arguments?.days === 0);
 
 el("interval").value = "5000";
 el("interval").listeners.change();
