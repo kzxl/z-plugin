@@ -5,11 +5,11 @@
  * and falsification-first test matrix generation.
  */
 
-import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createProbeEngine } from './lib/probe-engine.mjs';
+import { startMcpServer } from './lib/mcp-stdio.mjs';
 import { SUPPORTED_FRAMEWORKS } from './lib/framework-detector.mjs';
 import { ADVISORY_AXES, ADVISOR_PERSPECTIVES, ADVISORY_OUTCOMES } from './lib/advisor-engine.mjs';
 
@@ -184,18 +184,6 @@ const TOOLS = [
 const workspaceRoot = process.env.Z_PLUGIN_WORKSPACE || process.cwd();
 const engine = createProbeEngine({ cwd: workspaceRoot });
 
-function send(obj) {
-  process.stdout.write(`${JSON.stringify(obj)}\n`);
-}
-
-function sendResult(id, result) {
-  send({ jsonrpc: '2.0', id, result });
-}
-
-function sendError(id, code, message) {
-  send({ jsonrpc: '2.0', id, error: { code, message } });
-}
-
 async function handleToolCall(name, args) {
   switch (name) {
     case 'zprobe_surface':
@@ -213,68 +201,19 @@ async function handleToolCall(name, args) {
   }
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-
-rl.on('line', async (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-
-  let req;
-  try {
-    req = JSON.parse(trimmed);
-  } catch {
-    return;
-  }
-
-  const { id, method, params } = req;
-
-  if (method === 'notifications/initialized') {
-    return;
-  }
-
-  if (method === 'initialize') {
-    return sendResult(id, {
-      protocolVersion: params?.protocolVersion || '2024-11-05',
-      capabilities: { tools: {} },
-      serverInfo: { name: pluginMeta.name || 'z-probe', version: pluginMeta.version || '1.12.0' }
-    });
-  }
-
-  if (method === 'ping') {
-    return sendResult(id, {});
-  }
-
-  if (method === 'tools/list') {
-    return sendResult(id, { tools: TOOLS });
-  }
-
-  if (method === 'tools/call') {
-    const toolName = params?.name;
-    const args = params?.arguments || {};
-    try {
-      const payload = await handleToolCall(toolName, args);
-      const text = typeof payload?.markdown === 'string' && args.format === 'markdown'
+startMcpServer({
+  name: pluginMeta.name || 'z-probe',
+  version: pluginMeta.version,
+  tools: TOOLS,
+  callTool: handleToolCall,
+  formatResult: (payload, _name, args) => ({
+    content: [{
+      type: 'text',
+      text: typeof payload?.markdown === 'string' && args.format === 'markdown'
         ? payload.markdown
-        : JSON.stringify(payload, null, 2);
-      return sendResult(id, { content: [{ type: 'text', text }] });
-    } catch (err) {
-      return sendResult(id, {
-        isError: true,
-        content: [{ type: 'text', text: `z-probe error: ${err?.message || String(err)}` }]
-      });
-    }
-  }
-
-  if (id !== undefined) {
-    sendError(id, -32601, `Method not found: ${method}`);
-  }
+        : JSON.stringify(payload, null, 2)
+    }]
+  }),
+  errorPrefix: 'z-probe error: ',
+  onShutdown: () => engine.close()
 });
-
-function shutdown() {
-  engine.close();
-  process.exit(0);
-}
-
-rl.on('close', () => engine.close());
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);

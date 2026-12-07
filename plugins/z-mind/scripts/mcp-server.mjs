@@ -4,7 +4,6 @@
  * Lightweight stdio JSON-RPC 2.0 server delivering engineering invariants & audits on demand.
  */
 
-import readline from "node:readline";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -14,6 +13,7 @@ import { bootstrapProjectRule } from "./lib/bootstrap.mjs";
 import { runDoctor } from "./lib/doctor.mjs";
 import { synthesizePlan } from "./lib/plan-generator.mjs";
 import { auditArchitecture } from "./lib/arch-doctor.mjs";
+import { startMcpServer } from "./lib/mcp-stdio.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -163,63 +163,12 @@ const TOOLS = [
   }
 ];
 
-const rl = readline.createInterface({
-  input: process.stdin,
-  output: process.stdout,
-  terminal: false
-});
+const pluginMetaPath = path.resolve(__dirname, "..", "plugin.json");
+const pluginMeta = fs.existsSync(pluginMetaPath)
+  ? JSON.parse(fs.readFileSync(pluginMetaPath, "utf8"))
+  : { name: "z-mind", version: "0.0.0" };
 
-rl.on("line", (line) => {
-  if (!line.trim()) return;
-
-  let request;
-  try {
-    request = JSON.parse(line);
-  } catch (err) {
-    sendResponse(null, null, { code: -32700, message: "Parse error" });
-    return;
-  }
-
-  const { id, method, params } = request;
-
-  if (!method || method.startsWith("notifications/")) {
-    return; // Notification, no response
-  }
-
-  try {
-    switch (method) {
-      case "ping":
-        sendResponse(id, {});
-        break;
-
-      case "initialize":
-        sendResponse(id, {
-          protocolVersion: "2024-11-05",
-          capabilities: { tools: {} },
-          serverInfo: { name: "z-mind", version: "1.2.0" }
-        });
-        break;
-
-      case "tools/list":
-        sendResponse(id, { tools: TOOLS });
-        break;
-
-      case "tools/call":
-        Promise.resolve(handleToolCall(id, params?.name, params?.arguments || {})).catch((err) => {
-          sendResponse(id, null, { code: -32603, message: `Internal error: ${err.message}` });
-        });
-        break;
-
-      default:
-        sendResponse(id, null, { code: -32601, message: `Method not found: ${method}` });
-        break;
-    }
-  } catch (err) {
-    sendResponse(id, null, { code: -32603, message: `Internal error: ${err.message}` });
-  }
-});
-
-async function handleToolCall(id, name, args) {
+async function handleToolCall(name, args) {
   switch (name) {
     case "zmind_init": {
       const targetDir = args.targetDir || process.cwd();
@@ -232,19 +181,17 @@ async function handleToolCall(id, name, args) {
         res.rules ? `Enforced Rules: ${res.rules.join(", ")}` : null,
         `Path: ${res.path}`
       ].filter(Boolean).join("\n");
-      sendResponse(id, {
+      return {
         content: [{ type: "text", text }]
-      });
-      break;
+      };
     }
 
     case "zmind_rules": {
       const rules = queryRules(args.topic || "all");
       const text = rules.map(r => `[${r.code}] ${r.title} [${r.category || "general"}] (${(r.tags || []).join(", ")}):\n  ${r.summary}`).join("\n\n");
-      sendResponse(id, {
+      return {
         content: [{ type: "text", text: text || "No matching rules found." }]
-      });
-      break;
+      };
     }
 
     case "zmind_audit": {
@@ -256,35 +203,31 @@ async function handleToolCall(id, name, args) {
         ``,
         res.warnings.length > 0 ? `⚠️ Warnings:\n` + res.warnings.map(w => ` - ${w}`).join("\n") : `✅ All invariant checks satisfied.`
       ].join("\n");
-      sendResponse(id, {
+      return {
         content: [{ type: "text", text }]
-      });
-      break;
+      };
     }
 
     case "zmind_plan": {
       const plan = synthesizePlan(args.task, { format: args.format || "markdown" });
       const text = args.format === "json" ? JSON.stringify(plan.raw, null, 2) : plan.markdown;
-      sendResponse(id, {
+      return {
         content: [{ type: "text", text }]
-      });
-      break;
+      };
     }
 
     case "zmind_doctor": {
       const dir = args?.directory || process.cwd();
       if (args?.mode === "arch") {
         const archReport = auditArchitecture(dir);
-        sendResponse(id, {
+        return {
           content: [{ type: "text", text: JSON.stringify(archReport, null, 2) }]
-        });
-      } else {
-        const report = runDoctor(dir);
-        sendResponse(id, {
-          content: [{ type: "text", text: JSON.stringify(report, null, 2) }]
-        });
+        };
       }
-      break;
+      const report = runDoctor(dir);
+      return {
+        content: [{ type: "text", text: JSON.stringify(report, null, 2) }]
+      };
     }
 
     case "zmind_route": {
@@ -292,8 +235,7 @@ async function handleToolCall(id, name, args) {
       if (!orchestrate) {
         const plan = synthesizePlan(args.prompt || "", { format: args.format || "markdown" });
         const text = args.format === "json" ? JSON.stringify(plan.raw, null, 2) : plan.markdown;
-        sendResponse(id, { content: [{ type: "text", text }] });
-        break;
+        return { content: [{ type: "text", text }] };
       }
       const res = await orchestrate(args.prompt || "", {
         cwd: process.cwd(),
@@ -301,8 +243,7 @@ async function handleToolCall(id, name, args) {
         targetSymbol: args.targetSymbol
       });
       const text = args.format === "json" ? JSON.stringify(res, null, 2) : res.briefMarkdown;
-      sendResponse(id, { content: [{ type: "text", text }] });
-      break;
+      return { content: [{ type: "text", text }] };
     }
 
     case "zmind_status": {
@@ -327,23 +268,19 @@ async function handleToolCall(id, name, args) {
         `  • Active Skills: z-mind, z-architecture, z-bugfix, z-refactor, z-teamwork`
       ].join("\n");
 
-      sendResponse(id, {
+      return {
         content: [{ type: "text", text }]
-      });
-      break;
+      };
     }
 
     default:
-      sendResponse(id, null, { code: -32601, message: `Unknown tool: ${name}` });
+      throw new Error(`Unknown tool: ${name}`);
   }
 }
 
-function sendResponse(id, result, error = null) {
-  const response = { jsonrpc: "2.0", id };
-  if (error) {
-    response.error = error;
-  } else {
-    response.result = result;
-  }
-  process.stdout.write(JSON.stringify(response) + "\n");
-}
+startMcpServer({
+  name: "z-mind",
+  version: pluginMeta.version,
+  tools: TOOLS,
+  callTool: handleToolCall,
+});

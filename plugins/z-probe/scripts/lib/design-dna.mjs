@@ -5,12 +5,11 @@
  * Zero external dependencies; never modifies brain.sqlite.
  */
 
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from './sqlite-store.mjs';
 import { buildTrigrams, trigramCosine } from './epistemic.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -293,11 +292,7 @@ export async function fetchOptionalBrainDesignDecisions(cwd, query = '') {
  */
 export function openDesignDnaStore(overridePath = null) {
   const dbPath = resolveDnaDbPath(overridePath);
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-
-  const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA busy_timeout = 3000;');
+  const db = openSqlite(dbPath, { busyTimeoutMs: 3000 });
   db.exec(SCHEMA_SQL);
 
   let isClosed = false;

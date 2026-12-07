@@ -5,7 +5,6 @@
  * Optimized for context preservation and sub-millisecond retrieval via local SQLite FTS5.
  */
 
-import readline from 'node:readline';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -60,6 +59,7 @@ import {
 import { isNonProjectSystemDir, resolveWorkspace, toWorkspaceRel } from './lib/workspace.mjs';
 import { buildPreflight } from './lib/preflight.mjs';
 import { compactKnowledge, supersedeAtom } from './lib/compaction.mjs';
+import { startMcpServer, rpcError, JSON_RPC_ERRORS } from './lib/mcp-stdio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WIKI_PANEL_URI = 'ui://z-brain/wiki.html';
@@ -645,159 +645,47 @@ async function handleToolCall(name, args) {
   }
 }
 
-// JSON-RPC 2.0 stdio Loop
-const rl = readline.createInterface({ input: process.stdin, terminal: false });
+const WIKI_PANEL_RESOURCE = {
+  uri: WIKI_PANEL_URI,
+  name: 'Z-Brain Repo Wiki',
+  description: 'Interactive repository architecture diagram and module wiki inspector',
+  mimeType: 'text/html;profile=mcp-app'
+};
 
-function send(msg) {
-  process.stdout.write(JSON.stringify(msg) + '\n');
+const EMPTY_WIKI_DATA = { project: 'No workspace selected', workspace: '', modules: [], edges: [], overview: null };
+
+async function readWikiPanel(uri) {
+  if (uri !== WIKI_PANEL_URI) throw rpcError(JSON_RPC_ERRORS.INVALID_PARAMS, `Unknown resource: ${uri}`);
+  const workspace = resolveWikiWorkspace(null);
+  const data = workspace
+    ? await collectWikiViewerData(db, workspace, { autoInit: !isNonProjectSystemDir(workspace) })
+    : EMPTY_WIKI_DATA;
+  return {
+    contents: [
+      {
+        uri: WIKI_PANEL_URI,
+        mimeType: 'text/html;profile=mcp-app',
+        text: renderWikiViewerHtml(data),
+        _meta: {
+          'ui/resourceUri': WIKI_PANEL_URI,
+          ui: { resourceUri: WIKI_PANEL_URI, prefersBorder: false }
+        }
+      }
+    ]
+  };
 }
 
-rl.on('line', (line) => {
-  const str = line.trim();
-  if (!str) return;
-
-  let req;
-  try {
-    req = JSON.parse(str);
-  } catch (err) {
-    send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
-    return;
+startMcpServer({
+  name: 'z-brain',
+  version: pluginMeta.version,
+  tools: TOOLS,
+  callTool: handleToolCall,
+  errorPrefix: '[ERROR] ',
+  resources: {
+    list: () => [WIKI_PANEL_RESOURCE],
+    templates: () => [],
+    read: readWikiPanel
   }
-
-  const { id, method, params } = req;
-
-  if (method === 'initialize') {
-    send({
-      jsonrpc: '2.0',
-      id,
-      result: {
-        protocolVersion: params?.protocolVersion || '2024-11-05',
-        serverInfo: { name: 'z-brain', version: pluginMeta.version },
-        capabilities: { tools: {}, resources: {} }
-      }
-    });
-    return;
-  }
-
-  if (method === 'notifications/initialized') {
-    return; // Ack
-  }
-
-  if (method === 'resources/list') {
-    send({
-      jsonrpc: '2.0',
-      id,
-      result: {
-        resources: [
-          {
-            uri: WIKI_PANEL_URI,
-            name: 'Z-Brain Repo Wiki',
-            description: 'Interactive repository architecture diagram and module wiki inspector',
-            mimeType: 'text/html;profile=mcp-app'
-          }
-        ]
-      }
-    });
-    return;
-  }
-
-  if (method === 'resources/templates/list') {
-    send({ jsonrpc: '2.0', id, result: { resourceTemplates: [] } });
-    return;
-  }
-
-  if (method === 'resources/read') {
-    if (params?.uri !== WIKI_PANEL_URI) {
-      send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown resource: ${params?.uri}` } });
-      return;
-    }
-    const workspace = resolveWikiWorkspace(null);
-    if (!workspace) {
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          contents: [
-            {
-              uri: WIKI_PANEL_URI,
-              mimeType: 'text/html;profile=mcp-app',
-              text: renderWikiViewerHtml({
-                project: 'No workspace selected',
-                workspace: '',
-                modules: [],
-                edges: [],
-                overview: null,
-              }),
-              _meta: {
-                'ui/resourceUri': WIKI_PANEL_URI,
-                ui: { resourceUri: WIKI_PANEL_URI, prefersBorder: false }
-              }
-            }
-          ]
-        }
-      });
-      return;
-    }
-    Promise.resolve()
-      .then(() => collectWikiViewerData(db, workspace, { autoInit: !isNonProjectSystemDir(workspace) }))
-      .then((data) => send({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          contents: [
-            {
-              uri: WIKI_PANEL_URI,
-              mimeType: 'text/html;profile=mcp-app',
-              text: renderWikiViewerHtml(data),
-              _meta: {
-                'ui/resourceUri': WIKI_PANEL_URI,
-                ui: { resourceUri: WIKI_PANEL_URI, prefersBorder: false }
-              }
-            }
-          ]
-        }
-      }))
-      .catch((err) => send({ jsonrpc: '2.0', id, error: { code: -32603, message: err.message } }));
-    return;
-  }
-
-  if (method === 'tools/list') {
-    send({
-      jsonrpc: '2.0',
-      id,
-      result: { tools: TOOLS }
-    });
-    return;
-  }
-
-  if (method === 'tools/call') {
-    const toolName = params?.name;
-    const toolArgs = params?.arguments || {};
-    Promise.resolve()
-      .then(() => handleToolCall(toolName, toolArgs))
-      .then((res) => send({ jsonrpc: '2.0', id, result: res }))
-      .catch((err) => send({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [{ type: 'text', text: `[ERROR] ${err.message}` }],
-          isError: true
-        }
-      }));
-    return;
-  }
-
-  // Ping or unhandled
-  if (method === 'ping') {
-    send({ jsonrpc: '2.0', id, result: {} });
-    return;
-  }
-
-  send({
-    jsonrpc: '2.0',
-    id,
-    error: { code: -32601, message: `Method not found: ${method}` }
-  });
 });
 
 // Start automatic capture after the handshake path is wired: watcher + baseline reconcile.

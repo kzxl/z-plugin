@@ -16,6 +16,12 @@ const runtime = {
   'z-craft': ['anti-slop-linter', 'spec-generator', 'generative-canvas', 'time-machine', 'scaffolder'],
   'z-probe': ['store', 'epistemic', 'framework-detector', 'graph-analyzer', 'evidence-collector', 'deep-analyzer', 'surface-scanner', 'test-compiler', 'perspectives', 'probe-engine'],
 };
+/** Every scripts/lib module of a plugin; keeps the package complete as libraries are added (e.g. mcp-stdio). */
+function listPluginLibs(id) {
+  const dir = path.join(root, 'plugins', id, 'scripts', 'lib');
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4));
+}
+
 const skills = {
   'z-token': ['Đọc và tìm kiếm mã nguồn gọn qua MCP khi cần outline, symbol, call graph hoặc tìm kiếm giới hạn.', 'Dùng outline, search, read_symbol trước khi đọc toàn bộ file. Dùng blast_radius và trace_data_flow khi cần đánh giá ảnh hưởng. Truyền đường dẫn workspace tuyệt đối khi schema cho phép. Chỉ chạy build/run theo yêu cầu hoặc phạm vi kiểm thử đã được cho phép. Không tuyên bố đã bật oversized-read guard: gói Qoder không đăng ký hooks. Các chế độ on/lite/ultra/off chỉ là sở thích hội thoại; không thay đổi cấu hình runtime. Dashboard là HTML được tạo, không phải UI Qoder đã xác minh; chỉ mở trình duyệt khi người dùng yêu cầu.'],
   'z-brain': ['Tra cứu tri thức cục bộ bằng MCP khi người dùng cần lịch sử quyết định hoặc thông tin đã lưu.', 'Dùng zbrain_fetch hoặc zbrain_query rồi zbrain_view cho chi tiết liên quan. Dùng zbrain_wiki(action: "init|map|page|stale|sync|view") khi người dùng gọi /wiki hoặc cần xem kiến trúc repo và sơ đồ tương tác. Trước khi sửa file quan trọng, gọi zbrain_impact với brief=true (hoặc z-brain preflight <file>) để lấy churn 30 ngày, blast radius, file cùng sửa, test bị ảnh hưởng, gotcha và invariant trong ~300 token. Kiểm chứng thông tin với mã nguồn hiện tại. Chỉ dùng zbrain_harvest, zbrain_observe hoặc zbrain_harvest_git khi người dùng yêu cầu lưu hoặc nhập tri thức; không tự lưu kết quả mỗi tác vụ. Không lưu secrets, dữ liệu khách hàng hoặc nội dung nhạy cảm. Không giả định CLI z-brain đã được cài.'],
@@ -47,7 +53,7 @@ try {
   for (const [id, libs] of Object.entries(runtime)) {
     copy(`plugins/${id}/plugin.json`);
     copy(`plugins/${id}/scripts/mcp-server.mjs`);
-    for (const lib of libs) copy(`plugins/${id}/scripts/lib/${lib}.mjs`);
+    for (const lib of new Set([...libs, ...listPluginLibs(id)])) copy(`plugins/${id}/scripts/lib/${lib}.mjs`);
     const serverFile = path.join(stage, `plugins/${id}/scripts/mcp-server.mjs`);
     let server = fs.readFileSync(serverFile, 'utf8');
     if (id === 'z-token') server = server.replace('".zcode-plugin", "plugin.json"', '"plugin.json"');

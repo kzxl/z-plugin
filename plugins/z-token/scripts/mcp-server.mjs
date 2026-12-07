@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Minimal MCP stdio server exposing four compact-context tools.
 
-import readline from "node:readline";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +26,7 @@ import { loadConfig } from "./lib/config.mjs";
 import { appendLedger, readLedger, savingsReport } from "./lib/ledger.mjs";
 import { collectUsageMetrics, readSessionSteps, formatUsageTerminalSummary } from "./lib/usage-reader.mjs";
 import { renderPanelHtml } from "./lib/panel-ui.mjs";
+import { startMcpServer, rpcError, JSON_RPC_ERRORS } from "./lib/mcp-stdio.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const config = loadConfig(here, process.cwd());
@@ -407,18 +407,6 @@ const TOOLS = [
   },
 ];
 
-function send(obj) {
-  process.stdout.write(JSON.stringify(obj) + "\n");
-}
-
-function result(id, payload) {
-  send({ jsonrpc: "2.0", id, result: payload });
-}
-
-function error(id, code, message) {
-  send({ jsonrpc: "2.0", id, error: { code, message } });
-}
-
 async function callTool(name, args) {
   const a = args || {};
   const searchOpts = {
@@ -572,115 +560,53 @@ async function callTool(name, args) {
   }
 }
 
-const rl = readline.createInterface({ input: process.stdin, terminal: false });
+const PANEL_UI_META = {
+  "ui/resourceUri": PANEL_URI,
+  ui: { resourceUri: PANEL_URI, showInline: true, preferredDisplayMode: "inline", prefersBorder: true },
+};
 
-rl.on("line", async (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  let msg;
+async function callToolWithLedger(name, args) {
+  const started = Date.now();
   try {
-    msg = JSON.parse(trimmed);
-  } catch {
-    return;
-  }
-
-  const { id, method, params } = msg;
-
-  if (method === "initialize") {
-    result(id, {
-      protocolVersion: params?.protocolVersion || "2024-11-05",
-      capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: "z-token", version },
-    });
-    return;
-  }
-
-  if (!method || method.startsWith("notifications/")) return;
-
-  if (method === "ping") {
-    result(id, {});
-    return;
-  }
-
-  if (method === "resources/list") {
-    result(id, {
-      resources: [
-        {
-          uri: PANEL_URI,
-          name: "Zero Token",
-          description: "Blocked calls and tool output from the local ledger",
-          mimeType: "text/html;profile=mcp-app",
-        },
-      ],
-    });
-    return;
-  }
-
-  if (method === "resources/templates/list") {
-    result(id, { resourceTemplates: [] });
-    return;
-  }
-
-  if (method === "resources/read") {
-    if (params?.uri !== PANEL_URI) {
-      error(id, -32602, `Unknown resource: ${params?.uri}`);
-      return;
-    }
-    result(id, {
-      contents: [
-        {
-          uri: PANEL_URI,
-          mimeType: "text/html;profile=mcp-app",
-          text: panelHtml(),
-          _meta: {
-            "ui/resourceUri": PANEL_URI,
-            ui: { resourceUri: PANEL_URI, showInline: true, preferredDisplayMode: "inline", prefersBorder: true },
-          },
-        },
-      ],
-    });
-    return;
-  }
-
-  if (method === "tools/list") {
-    result(id, { tools: TOOLS });
-    return;
-  }
-
-  if (method === "tools/call") {
-    const name = params?.name;
-    const started = Date.now();
-    try {
-      const out = await callTool(name, params?.arguments);
-      const isPanelRefresh = name === "diet" && (params?.arguments?.scope === "panel" || params?.arguments?.scope === "session");
-      if (!isPanelRefresh) {
-        appendLedger({
-          t: "tool",
-          tool: name,
-          outChars: out.text?.length || 0,
-          inChars: JSON.stringify(params?.arguments || {}).length,
-          ms: Date.now() - started,
-        });
-      }
-      const payload = { content: [{ type: "text", text: out.text }], isError: false };
-      if (out.structuredContent) payload.structuredContent = out.structuredContent;
-      // MCP Apps: a tool result can point at a UI resource; the host renders it.
-      // `diet scope=savings` and `diet scope=usage` trigger the mini-dashboard panel.
-      if (name === "diet" && (params?.arguments?.scope === "savings" || params?.arguments?.scope === "usage")) {
-        payload._meta = {
-          "ui/resourceUri": PANEL_URI,
-          ui: { resourceUri: PANEL_URI, showInline: true, preferredDisplayMode: "inline", prefersBorder: true },
-        };
-      }
-      result(id, payload);
-    } catch (e) {
-      result(id, {
-        content: [{ type: "text", text: `z-token ${name} failed: ${e.message}` }],
-        isError: true,
+    const out = await callTool(name, args);
+    const isPanelRefresh = name === "diet" && (args.scope === "panel" || args.scope === "session");
+    if (!isPanelRefresh) {
+      appendLedger({
+        t: "tool",
+        tool: name,
+        outChars: out.text?.length || 0,
+        inChars: JSON.stringify(args).length,
+        ms: Date.now() - started,
       });
     }
-    return;
+    const payload = { content: [{ type: "text", text: out.text }], isError: false };
+    if (out.structuredContent) payload.structuredContent = out.structuredContent;
+    // MCP Apps: `diet scope=savings|usage` points the host at the mini-dashboard panel resource.
+    if (name === "diet" && (args.scope === "savings" || args.scope === "usage")) payload._meta = PANEL_UI_META;
+    return payload;
+  } catch (e) {
+    return { content: [{ type: "text", text: `z-token ${name} failed: ${e.message}` }], isError: true };
   }
+}
 
-  error(id ?? null, -32601, `Method not found: ${method}`);
+startMcpServer({
+  name: "z-token",
+  version,
+  tools: TOOLS,
+  callTool: callToolWithLedger,
+  resources: {
+    list: () => [
+      {
+        uri: PANEL_URI,
+        name: "Zero Token",
+        description: "Blocked calls and tool output from the local ledger",
+        mimeType: "text/html;profile=mcp-app",
+      },
+    ],
+    templates: () => [],
+    read: (uri) => {
+      if (uri !== PANEL_URI) throw rpcError(JSON_RPC_ERRORS.INVALID_PARAMS, `Unknown resource: ${uri}`);
+      return { contents: [{ uri: PANEL_URI, mimeType: "text/html;profile=mcp-app", text: panelHtml(), _meta: PANEL_UI_META }] };
+    },
+  },
 });

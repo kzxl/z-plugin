@@ -4,10 +4,9 @@
  * Uses built-in node:sqlite (Node >= 22) with zero external dependencies.
  */
 
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { openSqlite, addMissingColumns } from './sqlite-store.mjs';
 
 /**
  * Resolves the workspace-scoped SQLite path for z-probe without touching ~/.z-plugin/brain.sqlite.
@@ -157,22 +156,14 @@ function deserializeNode(row) {
  */
 export function openStore(cwd = process.cwd()) {
   const dbPath = resolveDbPath(cwd);
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-
-  const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec('PRAGMA busy_timeout = 3000;');
+  const db = openSqlite(dbPath, { busyTimeoutMs: 3000, foreignKeys: true });
   db.exec(SCHEMA_SQL);
 
   // Idempotent migration for advisor mode & context profile on existing probe.sqlite DBs
-  const sessionCols = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
-  if (!sessionCols.includes('mode')) {
-    db.exec("ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'risk';");
-  }
-  if (!sessionCols.includes('context_json')) {
-    db.exec("ALTER TABLE sessions ADD COLUMN context_json TEXT NOT NULL DEFAULT '{}';");
-  }
+  addMissingColumns(db, 'sessions', {
+    mode: "TEXT NOT NULL DEFAULT 'risk'",
+    context_json: "TEXT NOT NULL DEFAULT '{}'"
+  });
 
   function computeSnapshotHash(sessionId) {
     const nodes = listNodes(sessionId).map(({ trigrams, ...rest }) => rest);

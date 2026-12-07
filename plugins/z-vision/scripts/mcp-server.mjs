@@ -3,11 +3,11 @@
  * Z-Vision MCP Server (Model Context Protocol)
  * Token-diet desktop perception (UIA + dHash + WinRT OCR) and safe precision arm.
  */
-import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createVisionEngine } from './lib/vision-engine.mjs';
+import { startMcpServer } from './lib/mcp-stdio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let pluginMeta = { name: 'z-vision', version: '1.11.0' };
@@ -381,59 +381,28 @@ async function handleTool(name, args = {}) {
   }
 }
 
-const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-
-rl.on('line', async (line) => {
-  if (!line.trim()) return;
-  let req;
-  try {
-    req = JSON.parse(line);
-  } catch {
-    return;
-  }
-  const reply = (result) => req.id != null && send({ jsonrpc: '2.0', id: req.id, result });
-
-  if (req.method === 'initialize') {
-    reply({
-      protocolVersion: '2024-11-05',
-      capabilities: { tools: {} },
-      serverInfo: { name: pluginMeta.name || 'z-vision', version: pluginMeta.version || '1.11.0' }
-    });
-    return;
-  }
-  if (req.method === 'notifications/initialized') return;
-  if (req.method === 'ping') { reply({}); return; }
-  if (req.method === 'tools/list') { reply({ tools: TOOLS }); return; }
-  if (req.method !== 'tools/call') {
-    if (req.id != null) send({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: 'Method not found' } });
-    return;
-  }
-
-  const { name, arguments: toolArgs = {} } = req.params || {};
+async function callToolExclusive(name, args) {
   const isControl = name === 'zvision_stop' || name === 'zvision_status';
   if (busy && !isControl) {
-    reply({ isError: true, content: [{ type: 'text', text: 'busy: Another desktop action is running.' }] });
-    return;
+    return { isError: true, content: [{ type: 'text', text: 'busy: Another desktop action is running.' }] };
   }
-
   if (!isControl) busy = true;
   try {
-    reply(await handleTool(name, toolArgs));
+    return await handleTool(name, args);
   } catch (err) {
-    reply({
-      isError: true,
-      content: [{ type: 'text', text: `${err.code || 'error'}: ${err.message}` }]
-    });
+    return { isError: true, content: [{ type: 'text', text: `${err.code || 'error'}: ${err.message}` }] };
   } finally {
     if (!isControl) busy = false;
   }
-});
+}
 
-const shutdown = async () => {
-  await engine.close();
-  process.exit(0);
-};
-rl.on('close', shutdown);
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+startMcpServer({
+  name: pluginMeta.name || 'z-vision',
+  version: pluginMeta.version,
+  tools: TOOLS,
+  callTool: callToolExclusive,
+  onShutdown: async () => {
+    await engine.close();
+    process.exit(0);
+  }
+});

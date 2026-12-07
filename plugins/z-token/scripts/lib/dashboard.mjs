@@ -14,7 +14,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { openSqlite } from "./sqlite-store.mjs";
 import { fileURLToPath } from "node:url";
 import { dietReport } from "./diet.mjs";
 import { ledgerPath } from "./ledger.mjs";
@@ -260,7 +260,7 @@ function collectBrainMetrics(customBrainDb = null) {
 
   let db = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    db = openSqlite(dbPath, { readOnly: true });
     const totalAtoms = Number(db.prepare("SELECT COUNT(*) AS c FROM knowledge_atoms").get()?.c || 0);
     const verifiedFacts = Number(
       db.prepare("SELECT COUNT(*) AS c FROM knowledge_atoms WHERE trust_level = 'verified_fact'").get()?.c || 0

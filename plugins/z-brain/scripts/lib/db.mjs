@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from './sqlite-store.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -127,14 +128,7 @@ export function getDb(customPath = null) {
 
   const adopt = (!customPath && !process.env.ZBRAIN_DB_PATH) ? adoptLegacyDb(dbPath) : null;
 
-  const db = new DatabaseSync(dbPath);
-
-  // Performance & Concurrency Tuning
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA synchronous = NORMAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec('PRAGMA cache_size = -32000;'); // 32MB cache
-  db.exec('PRAGMA busy_timeout = 8000;'); // Multiple hosts and hooks may write concurrently
+  const db = openSqlite(dbPath, { busyTimeoutMs: 8000, foreignKeys: true, cacheSizeKb: 32000 });
 
   // Initialize Tables and Triggers automatically
   initSchema(db);

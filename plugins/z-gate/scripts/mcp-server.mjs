@@ -5,7 +5,6 @@
  * Enforces Net Engineering Value (R_NEV), Unified Code Review, Asset Discovery (R_REUSE), and Git Invariants (R_GIT).
  */
 
-import readline from 'node:readline';
 import cp from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -17,6 +16,7 @@ import { auditDiff } from './lib/nev-auditor.mjs';
 import { reviewCode, registerLineReviewer } from './lib/code-reviewer.mjs';
 import { formatReviewReport } from './lib/review-formatter.mjs';
 import { installPreCommitHook } from './lib/git-hook.mjs';
+import { startMcpServer } from './lib/mcp-stdio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -305,69 +305,9 @@ async function handleToolCall(name, args) {
   }
 }
 
-// JSON-RPC 2.0 stdio loop
-const rl = readline.createInterface({ input: process.stdin, terminal: false });
-
-function send(msg) {
-  process.stdout.write(JSON.stringify(msg) + '\n');
-}
-
-rl.on('line', async (line) => {
-  if (!line.trim()) return;
-
-  let req;
-  try {
-    req = JSON.parse(line);
-  } catch (err) {
-    send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
-    return;
-  }
-
-  const { id, method, params } = req;
-
-  if (method === 'initialize') {
-    send({
-      jsonrpc: '2.0',
-      id,
-      result: {
-        protocolVersion: '2024-11-05',
-        capabilities: { tools: {} },
-        serverInfo: { name: 'z-gate', version: pluginMeta.version }
-      }
-    });
-    return;
-  }
-
-  if (!method || method.startsWith('notifications/')) return;
-
-  if (method === 'ping') {
-    send({ jsonrpc: '2.0', id, result: {} });
-    return;
-  }
-
-  if (method === 'tools/list') {
-    send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
-    return;
-  }
-
-  if (method === 'tools/call') {
-    try {
-      const toolName = params?.name;
-      const toolArgs = params?.arguments || {};
-      const res = await handleToolCall(toolName, toolArgs);
-      send({ jsonrpc: '2.0', id, result: res });
-    } catch (err) {
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [{ type: 'text', text: `Error: ${err.message}` }],
-          isError: true
-        }
-      });
-    }
-    return;
-  }
-
-  send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
+startMcpServer({
+  name: 'z-gate',
+  version: pluginMeta.version,
+  tools: TOOLS,
+  callTool: handleToolCall,
 });
