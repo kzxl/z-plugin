@@ -28,9 +28,22 @@ export const SHARED_MODULES = [
   {
     source: "packages/z-runtime/src/capability-loader.mjs",
     dest: "scripts/lib/capability-loader.mjs",
-    appliesTo: (pluginDir) => fs.existsSync(path.join(pluginDir, "scripts", "lib")),
+    appliesTo: (pluginDir) => referencesModule(path.join(pluginDir, "scripts"), "capability-loader.mjs"),
   },
 ];
+
+function referencesModule(dir, moduleName) {
+  if (!fs.existsSync(dir)) return false;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (referencesModule(full, moduleName)) return true;
+    } else if (entry.name.endsWith(".mjs") && entry.name !== moduleName && fs.readFileSync(full, "utf8").includes(moduleName)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function usesNodeSqlite(dir) {
   if (!fs.existsSync(dir)) return false;
