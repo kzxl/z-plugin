@@ -7,8 +7,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 import { pathToFileURL } from "node:url";
+import { loadCapability, loadRuntimeModule } from "./capability-loader.mjs";
 import {
   EXPRESSIVE_ARCHETYPES,
   buildDesignTokens,
@@ -21,7 +21,7 @@ let findHelpers = null;
 let searchKnowledge = null;
 
 try {
-  const { defaultServiceRegistry, autoBootstrapCoreServices } = await import("../../../../packages/z-runtime/src/service-registry.mjs");
+  const { defaultServiceRegistry, autoBootstrapCoreServices } = await loadRuntimeModule("service-registry.mjs", { from: import.meta.url });
   if (typeof autoBootstrapCoreServices === "function") {
     await autoBootstrapCoreServices(defaultServiceRegistry);
   }
@@ -29,42 +29,25 @@ try {
   searchKnowledge = defaultServiceRegistry.get("IKnowledgeEngine")?.searchKnowledge || null;
 } catch {}
 
-if (!findHelpers) {
-  const homeDir = os.homedir();
-  const gatePaths = [
-    process.env.ZGATE_MODULE_PATH,
-    path.resolve(homeDir, ".gemini", "config", "plugins", "z-gate", "scripts", "lib", "helper-discovery.mjs"),
-    path.resolve(homeDir, ".zcode", "plugins", "z-gate", "scripts", "lib", "helper-discovery.mjs"),
-    path.resolve(import.meta.dirname || path.dirname(new URL(import.meta.url).pathname), "..", "..", "..", "z-gate", "scripts", "lib", "helper-discovery.mjs")
-  ].filter(Boolean);
-  for (const p of gatePaths) {
-    if (fs.existsSync(p)) {
-      try {
-        const m = await import(pathToFileURL(p).href);
-        findHelpers = m.findHelpers;
-        break;
-      } catch {}
-    }
+async function importOverride(envPath) {
+  if (!envPath || !fs.existsSync(envPath)) return null;
+  try {
+    return await import(pathToFileURL(envPath).href);
+  } catch {
+    return null;
   }
 }
 
+if (!findHelpers) {
+  const m = (await importOverride(process.env.ZGATE_MODULE_PATH))
+    || (await loadCapability("capability:helper-discovery", { from: import.meta.url }));
+  findHelpers = m?.findHelpers || null;
+}
+
 if (!searchKnowledge) {
-  const homeDir = os.homedir();
-  const brainPaths = [
-    process.env.ZBRAIN_SEARCH_PATH,
-    path.resolve(homeDir, ".gemini", "config", "plugins", "z-brain", "scripts", "lib", "search.mjs"),
-    path.resolve(homeDir, ".zcode", "plugins", "z-brain", "scripts", "lib", "search.mjs"),
-    path.resolve(import.meta.dirname || path.dirname(new URL(import.meta.url).pathname), "..", "..", "..", "z-brain", "scripts", "lib", "search.mjs")
-  ].filter(Boolean);
-  for (const p of brainPaths) {
-    if (fs.existsSync(p)) {
-      try {
-        const m = await import(pathToFileURL(p).href);
-        searchKnowledge = m.searchKnowledge;
-        break;
-      } catch {}
-    }
-  }
+  const m = (await importOverride(process.env.ZBRAIN_SEARCH_PATH))
+    || (await loadCapability("capability:knowledge-engine", { from: import.meta.url }));
+  searchKnowledge = m?.searchKnowledge || null;
 }
 
 export const DOMAIN_PROFILES = [

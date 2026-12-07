@@ -7,30 +7,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { queryRules, auditPlan, registerRulesPack } from "./lib/rules.mjs";
 import { bootstrapProjectRule } from "./lib/bootstrap.mjs";
 import { runDoctor } from "./lib/doctor.mjs";
 import { synthesizePlan } from "./lib/plan-generator.mjs";
 import { auditArchitecture } from "./lib/arch-doctor.mjs";
 import { startMcpServer } from "./lib/mcp-stdio.mjs";
+import { loadRuntimeModule } from "./lib/capability-loader.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 async function loadOrchestrator() {
-  const candidates = [
-    path.resolve(__dirname, "..", "..", "..", "packages", "z-runtime", "src", "orchestrator.mjs"),
-    path.resolve(os.homedir(), ".gemini", "config", "packages", "z-runtime", "src", "orchestrator.mjs")
-  ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) {
-      try {
-        const mod = await import(pathToFileURL(p).href);
-        if (typeof mod.orchestrateTask === "function") return mod.orchestrateTask;
-      } catch {}
-    }
-  }
-  return null;
+  const mod = await loadRuntimeModule("orchestrator.mjs", { from: import.meta.url });
+  return typeof mod?.orchestrateTask === "function" ? mod.orchestrateTask : null;
 }
 
 function autoLoadExtensions() {

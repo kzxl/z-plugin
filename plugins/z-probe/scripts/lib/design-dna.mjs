@@ -8,11 +8,9 @@
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openSqlite } from './sqlite-store.mjs';
 import { buildTrigrams, trigramCosine } from './epistemic.mjs';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import { loadCapability } from './capability-loader.mjs';
 
 const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS dna_atoms (
@@ -268,11 +266,8 @@ export function computeTransferScore(atom, targetContext = {}, nowMs = Date.now(
  */
 export async function fetchOptionalBrainDesignDecisions(cwd, query = '') {
   try {
-    const searchUrl = pathToFileURL(
-      path.resolve(__dirname, '..', '..', '..', 'z-brain', 'scripts', 'lib', 'search.mjs')
-    ).href;
-    const mod = await import(searchUrl);
-    if (typeof mod.searchKnowledge === 'function') {
+    const mod = await loadCapability('capability:knowledge-engine', { from: import.meta.url });
+    if (mod && typeof mod.searchKnowledge === 'function') {
       const combinedQuery = `${String(query || '').trim()} decision design UI CLI`.trim();
       const atoms = mod.searchKnowledge({ query: combinedQuery, limit: 3, workspace: cwd }) || [];
       return atoms.slice(0, 3).map((a) => ({

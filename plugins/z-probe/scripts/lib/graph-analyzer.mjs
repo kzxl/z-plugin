@@ -6,10 +6,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { walkFiles } from './framework-detector.mjs';
+import { loadCapability } from './capability-loader.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CODE_FILE_RE = /\.(cs|fs|ts|tsx|js|jsx|mjs|cjs|py|go|java|kt|rs)$/i;
 const ATOMIC_CALLER_GUARD_RE = /\b(BEGIN\s+IMMEDIATE|BEGIN\s+TRAN|BeginTransaction(?:Async)?|TransactionScope|with\w*Transaction|transact\s*\(|UPDLOCK|HOLDLOCK|lock\s*\(|SemaphoreSlim|Mutex|Atomics\.)\b/i;
 
@@ -42,20 +41,8 @@ let cachedSymbolMod;
  */
 export async function loadTokenSymbolCache() {
   if (cachedSymbolMod !== undefined) return cachedSymbolMod;
-  const candidates = [
-    path.resolve(__dirname, '..', '..', '..', 'z-token', 'scripts', 'lib', 'symbol-cache.mjs'),
-    path.resolve(__dirname, '..', '..', '..', '..', 'z-token', 'scripts', 'lib', 'symbol-cache.mjs')
-  ];
-  for (const cand of candidates) {
-    if (fs.existsSync(cand)) {
-      try {
-        cachedSymbolMod = await import(pathToFileURL(cand).href);
-        return cachedSymbolMod;
-      } catch {}
-    }
-  }
-  cachedSymbolMod = null;
-  return null;
+  cachedSymbolMod = await loadCapability('capability:code-outline', { from: import.meta.url });
+  return cachedSymbolMod;
 }
 
 function normalizeRel(cwd, filePath) {

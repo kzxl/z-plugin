@@ -9,38 +9,32 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import cp from "node:child_process";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { loadConfig } from "./lib/config.mjs";
 import { appendLedger } from "./lib/ledger.mjs";
 import { evaluateTokenGuard, checkLoopAntigravity, checkLoopPost } from "./lib/guard-core.mjs";
+import { loadCapability, loadRuntimeModule } from "./lib/capability-loader.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let _harnessCache = null;
 
 async function loadHarnessModules() {
   if (_harnessCache) return _harnessCache;
-  const home = os.homedir();
-  const stateCandidates = [
-    path.resolve(here, "..", "..", "..", "packages", "z-runtime", "src", "harness-state.mjs"),
-    path.join(home, ".gemini", "config", "packages", "z-runtime", "src", "harness-state.mjs"),
-  ];
-  const gateCandidates = [
-    path.resolve(here, "..", "..", "..", "packages", "z-runtime", "src", "harness-gate.mjs"),
-    path.join(home, ".gemini", "config", "packages", "z-runtime", "src", "harness-gate.mjs"),
-  ];
-  const statePath = stateCandidates.find((p) => fs.existsSync(p));
-  const gatePath = gateCandidates.find((p) => fs.existsSync(p));
-  if (!statePath || !gatePath) return null;
-  try {
-    const [stateMod, gateMod] = await Promise.all([
-      import(pathToFileURL(statePath).href),
-      import(pathToFileURL(gatePath).href),
-    ]);
-    _harnessCache = { ...stateMod, ...gateMod };
-    return _harnessCache;
-  } catch {
-    return null;
-  }
+  const [stateMod, gateMod] = await Promise.all([
+    loadRuntimeModule("harness-state.mjs", { from: import.meta.url }),
+    loadRuntimeModule("harness-gate.mjs", { from: import.meta.url }),
+  ]);
+  if (!stateMod || !gateMod) return null;
+  _harnessCache = { ...stateMod, ...gateMod };
+  return _harnessCache;
+}
+
+async function loadBrainObserver() {
+  const [dbMod, obsMod] = await Promise.all([
+    loadCapability("capability:file-observer", { from: import.meta.url, module: "scripts/lib/db.mjs" }),
+    loadCapability("capability:file-observer", { from: import.meta.url }),
+  ]);
+  return dbMod && obsMod ? { ...dbMod, ...obsMod } : null;
 }
 const EDIT_TOOLS = new Set([
   "Edit",
@@ -159,10 +153,9 @@ async function runPre(ev, isAntigravity, cwd, tool, input) {
 
   // 1. z-gate fast security/git checks (ALWAYS deny on R_SEC / R_GIT / P0 commit blockers)
   if (SHELL_TOOLS.has(tool)) {
-    const zgatePath = path.resolve(here, "..", "..", "z-gate", "scripts", "git-guard.mjs");
-    if (fs.existsSync(zgatePath)) {
+    const mod = await loadCapability("capability:quality-gate", { from: import.meta.url, module: "scripts/git-guard.mjs" });
+    if (mod) {
       try {
-        const mod = await import(pathToFileURL(zgatePath).href);
         if (typeof mod.evaluateGitGuard === "function") {
           const gateResult = await mod.evaluateGitGuard(ev, tool, input);
           if (gateResult) {
@@ -261,15 +254,10 @@ async function runPost(ev, isAntigravity, cwd, tool, input) {
   const contexts = [];
 
   if (EDIT_TOOLS.has(tool)) {
-    const dbPath = path.resolve(here, "..", "..", "z-brain", "scripts", "lib", "db.mjs");
-    const obsPath = path.resolve(here, "..", "..", "z-brain", "scripts", "lib", "edit-observer.mjs");
-    if (fs.existsSync(dbPath) && fs.existsSync(obsPath)) {
+    const brain = await loadBrainObserver();
+    if (brain) {
       try {
-        const [{ getDb }, { recordHookInput }] = await Promise.all([
-          import(pathToFileURL(dbPath).href),
-          import(pathToFileURL(obsPath).href),
-        ]);
-        recordHookInput(getDb(), ev);
+        brain.recordHookInput(brain.getDb(), ev);
       } catch {}
     }
   }
@@ -307,14 +295,8 @@ async function collectOptionalGateFindings(cfg, state, cwd) {
     const diffRes = cp.spawnSync("git", ["diff", "HEAD"], { cwd, encoding: "utf8", timeout: 1200 });
     const diffText = (diffRes.stdout || "").trim();
     if (!diffText) return [];
-    const reviewerCandidates = [
-      path.resolve(here, "..", "..", "z-gate", "scripts", "lib", "code-reviewer.mjs"),
-      path.join(os.homedir(), ".gemini", "config", "plugins", "z-gate", "scripts", "lib", "code-reviewer.mjs"),
-    ];
-    const reviewerPath = reviewerCandidates.find((p) => fs.existsSync(p));
-    if (!reviewerPath) return [];
-    const mod = await import(pathToFileURL(reviewerPath).href);
-    if (typeof mod.reviewCode !== "function") return [];
+    const mod = await loadCapability("capability:quality-gate", { from: import.meta.url });
+    if (typeof mod?.reviewCode !== "function") return [];
     const res = await Promise.race([
       mod.reviewCode({ diff: diffText, cwd, focus: "security" }),
       new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
@@ -327,15 +309,8 @@ async function collectOptionalGateFindings(cfg, state, cwd) {
 
 async function flushBrainObserverSafe() {
   try {
-    const dbPath = path.resolve(here, "..", "..", "z-brain", "scripts", "lib", "db.mjs");
-    const obsPath = path.resolve(here, "..", "..", "z-brain", "scripts", "lib", "edit-observer.mjs");
-    if (fs.existsSync(dbPath) && fs.existsSync(obsPath)) {
-      const [{ getDb }, { flushSpool }] = await Promise.all([
-        import(pathToFileURL(dbPath).href),
-        import(pathToFileURL(obsPath).href),
-      ]);
-      if (typeof flushSpool === "function") flushSpool(getDb());
-    }
+    const brain = await loadBrainObserver();
+    if (brain && typeof brain.flushSpool === "function") brain.flushSpool(brain.getDb());
   } catch {}
 }
 

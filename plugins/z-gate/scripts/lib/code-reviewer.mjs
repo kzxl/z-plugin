@@ -10,8 +10,8 @@
 
 import path from 'node:path';
 import fs from 'node:fs';
-import os from 'node:os';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { loadCapability, loadRuntimeModule } from './capability-loader.mjs';
 import { parseDiff } from './diff-parser.mjs';
 import { findHelpers } from './helper-discovery.mjs';
 
@@ -45,7 +45,7 @@ async function lookupBrainGotchas(files) {
 
     // 1. Check Service Registry if active
     try {
-      const { defaultServiceRegistry, autoBootstrapCoreServices } = await import('../../../../packages/z-runtime/src/service-registry.mjs');
+      const { defaultServiceRegistry, autoBootstrapCoreServices } = await loadRuntimeModule('service-registry.mjs', { from: import.meta.url });
       if (typeof autoBootstrapCoreServices === 'function') {
         await autoBootstrapCoreServices(defaultServiceRegistry);
       }
@@ -71,20 +71,12 @@ async function lookupBrainGotchas(files) {
       }
     } catch {}
 
-    // 2. Discover via environment or standard installed plugin locations
-    const homeDir = os.homedir();
-    const candidatePaths = [
-      process.env.ZBRAIN_MODULE_PATH,
-      path.resolve(homeDir, '.gemini', 'config', 'plugins', 'z-brain', 'scripts', 'lib', 'db.mjs'),
-      path.resolve(homeDir, '.zcode', 'plugins', 'z-brain', 'scripts', 'lib', 'db.mjs'),
-      path.resolve(import.meta.dirname || path.dirname(new URL(import.meta.url).pathname), '..', '..', '..', 'z-brain', 'scripts', 'lib', 'db.mjs')
-    ].filter(Boolean);
-
-    for (const p of candidatePaths) {
-      if (fs.existsSync(p)) {
-        brainModule = await import(pathToFileURL(p).href);
-        break;
-      }
+    // 2. Discover via environment override or the knowledge-engine capability provider
+    const overridePath = process.env.ZBRAIN_MODULE_PATH;
+    if (overridePath && fs.existsSync(overridePath)) {
+      brainModule = await import(pathToFileURL(overridePath).href);
+    } else {
+      brainModule = await loadCapability('capability:knowledge-engine', { from: import.meta.url, module: 'scripts/lib/db.mjs' });
     }
 
     if (brainModule && typeof brainModule.getDb === 'function') {
@@ -146,9 +138,9 @@ async function analyzeBlastRadius(files, addedLines, cwd) {
     let getBlastRadiusFn = null;
     let traceDataFlowFn = null;
     try {
-      const tokenMod = await import('../../../z-token/scripts/lib/symbol-cache.mjs');
-      getBlastRadiusFn = tokenMod.getBlastRadius;
-      traceDataFlowFn = tokenMod.traceDataFlow;
+      const tokenMod = await loadCapability('capability:code-outline', { from: import.meta.url });
+      getBlastRadiusFn = tokenMod?.getBlastRadius;
+      traceDataFlowFn = tokenMod?.traceDataFlow;
     } catch {}
 
     if (typeof getBlastRadiusFn !== 'function') return blastFindings;
@@ -258,32 +250,18 @@ const CANONICAL_UI_ERROR_RE = /^(?:AS-0[1-9](?:[a-z])?|AS-I1|AS-D[13]|AS-C[23])$
 const DESKTOP_CS_RULE_RE = /^AS-D[1-4]$/;
 
 /**
- * Lazy-load z-craft's canonical Anti-Slop linter from repo-relative or installed plugin paths.
+ * Lazy-load z-craft's canonical Anti-Slop linter: ZCRAFT_LINTER_PATH override first, then the ui-craftsmanship capability.
  */
 async function loadCanonicalUiLinter() {
-  try {
-    const repoRel = await import('../../../z-craft/scripts/lib/anti-slop-linter.mjs');
-    if (typeof repoRel?.lintUiContent === 'function') return repoRel;
-  } catch {}
-
-  const homeDir = os.homedir();
-  const hereDir = path.dirname(fileURLToPath(import.meta.url));
-  const candidatePaths = [
-    process.env.ZCRAFT_LINTER_PATH,
-    path.resolve(hereDir, '..', '..', '..', 'z-craft', 'scripts', 'lib', 'anti-slop-linter.mjs'),
-    path.resolve(homeDir, '.gemini', 'config', 'plugins', 'z-craft', 'scripts', 'lib', 'anti-slop-linter.mjs'),
-    path.resolve(homeDir, '.zcode', 'plugins', 'z-craft', 'scripts', 'lib', 'anti-slop-linter.mjs')
-  ].filter(Boolean);
-
-  for (const p of candidatePaths) {
-    if (fs.existsSync(p)) {
-      try {
-        const mod = await import(pathToFileURL(p).href);
-        if (typeof mod?.lintUiContent === 'function') return mod;
-      } catch {}
-    }
+  const overridePath = process.env.ZCRAFT_LINTER_PATH;
+  if (overridePath && fs.existsSync(overridePath)) {
+    try {
+      const mod = await import(pathToFileURL(overridePath).href);
+      if (typeof mod?.lintUiContent === 'function') return mod;
+    } catch {}
   }
-  return null;
+  const provided = await loadCapability('capability:ui-craftsmanship', { from: import.meta.url });
+  return typeof provided?.lintUiContent === 'function' ? provided : null;
 }
 
 /**

@@ -26,14 +26,7 @@ import {
   transact,
 } from "./db.mjs";
 import { resolveWorkspace, gitHead, gitBranch, gitChangedFilesSince } from "./workspace.mjs";
-
-async function optionalImport(relativeUrl) {
-  try {
-    return await import(new URL(relativeUrl, import.meta.url).href);
-  } catch {
-    return null;
-  }
-}
+import { loadCapability } from "./capability-loader.mjs";
 
 function sha1Short(text) {
   return crypto.createHash("sha1").update(String(text || "")).digest("hex").slice(0, 12);
@@ -129,7 +122,7 @@ function fallbackRepoMap(workspace) {
 }
 
 async function buildMapWithToken(workspace, opts = {}) {
-  const mod = await optionalImport("../../../z-token/scripts/lib/repo-map.mjs");
+  const mod = await loadCapability("capability:repo-map", { from: import.meta.url });
   if (mod && typeof mod.buildRepoMap === "function") {
     return { map: mod.buildRepoMap(workspace, opts), generateMermaidGraph: mod.generateMermaidGraph };
   }

@@ -23,6 +23,7 @@ import {
   readTextFile,
   toWorkspaceRel,
 } from './workspace.mjs';
+import { loadCapability } from './capability-loader.mjs';
 
 const DAY = 86400000;
 const DEFAULT_BUDGET = 300;
@@ -45,14 +46,6 @@ const TEST_PATH_RE = new RegExp(
 
 function isTestPath(file) {
   return TEST_PATH_RE.test(String(file || ''));
-}
-
-async function optionalImport(relativeUrl) {
-  try {
-    return await import(new URL(relativeUrl, import.meta.url).href);
-  } catch {
-    return null;
-  }
 }
 
 function oneLine(value, max) {
@@ -240,8 +233,8 @@ export async function buildPreflight({
   const entry = getFileIndexEntry(db, root, rel);
   const history = getFileHistory(db, { workspace: root, file: rel, limit: 200 });
   const source = abs ? readTextFile(abs) : null;
-  const tokenApi = source ? await optionalImport('../../../z-token/scripts/lib/symbol-cache.mjs') : null;
-  const mindApi = await optionalImport('../../../z-mind/scripts/lib/rules.mjs');
+  const tokenApi = source ? await loadCapability('capability:code-outline', { from: import.meta.url }) : null;
+  const mindApi = await loadCapability('capability:cognitive-invariants', { from: import.meta.url });
   const fileSymbols = (source && tokenApi?.extractFileSymbols) ? tokenApi.extractFileSymbols(source) : [];
 
   const info = [

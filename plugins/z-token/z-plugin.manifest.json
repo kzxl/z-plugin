@@ -22,17 +22,20 @@
       {
         "id": "capability:context-guard",
         "version": "1.1.0",
-        "description": "PreToolUse and PostToolUse token guard and loop breaker."
+        "description": "PreToolUse and PostToolUse token guard and loop breaker.",
+        "contract": "scripts/unified-hook.mjs"
       },
       {
         "id": "capability:code-outline",
         "version": "1.1.0",
-        "description": "Multi-language symbol outline and declaration extraction."
+        "description": "Multi-language symbol outline and declaration extraction.",
+        "contract": "scripts/lib/symbol-cache.mjs"
       },
       {
         "id": "capability:repo-map",
         "version": "1.0.0",
-        "description": "Deterministic repository module topology, dependency graph, and Mermaid generation."
+        "description": "Deterministic repository module topology, dependency graph, and Mermaid generation.",
+        "contract": "scripts/lib/repo-map.mjs"
       }
     ],
     "requires": [

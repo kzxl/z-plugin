@@ -52,6 +52,7 @@ try {
   const mcpServers = {};
   for (const [id, libs] of Object.entries(runtime)) {
     copy(`plugins/${id}/plugin.json`);
+    copy(`plugins/${id}/z-plugin.manifest.json`);
     copy(`plugins/${id}/scripts/mcp-server.mjs`);
     for (const lib of new Set([...libs, ...listPluginLibs(id)])) copy(`plugins/${id}/scripts/lib/${lib}.mjs`);
     const serverFile = path.join(stage, `plugins/${id}/scripts/mcp-server.mjs`);

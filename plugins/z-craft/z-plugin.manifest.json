@@ -22,7 +22,8 @@
       {
         "id": "capability:ui-craftsmanship",
         "version": "1.1.0",
-        "description": "Anti-slop AST linter, design token bridge, and desktop UI invariants."
+        "description": "Anti-slop AST linter, design token bridge, and desktop UI invariants.",
+        "contract": "scripts/lib/anti-slop-linter.mjs"
       },
       {
         "id": "capability:canvas-preview",

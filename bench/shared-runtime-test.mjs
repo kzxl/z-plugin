@@ -62,4 +62,14 @@ ok((await call({ jsonrpc: "2.0", id: 8, method: "custom/hello" })).result.hello,
 ok((await call({ jsonrpc: "2.0", id: 9, method: "missing/method" })).error.code === -32601, "unknown methods return -32601");
 ok((await handle("{not json")).error.code === -32700, "malformed JSON returns -32700");
 
+const loaderUrl = new URL("../plugins/z-gate/scripts/lib/capability-loader.mjs", import.meta.url).href;
+const { locateCapability, locateRuntimeModule, loadCapability } = await import(loaderUrl);
+const fromGate = new URL("../plugins/z-gate/scripts/lib/code-reviewer.mjs", import.meta.url).href;
+const outlinePath = locateCapability("capability:code-outline", { from: fromGate });
+ok(outlinePath && outlinePath.endsWith(path.join("z-token", "scripts", "lib", "symbol-cache.mjs")), "capability resolves to the provider's contract module");
+ok(locateCapability("capability:file-observer", { from: fromGate, module: "scripts/lib/db.mjs" })?.endsWith(path.join("z-brain", "scripts", "lib", "db.mjs")), "module override resolves inside the provider");
+ok(locateCapability("capability:does-not-exist", { from: fromGate }) === null, "unknown capability resolves to null");
+ok(locateRuntimeModule("harness-state.mjs", { from: fromGate })?.endsWith(path.join("packages", "z-runtime", "src", "harness-state.mjs")), "runtime module resolves to packages/z-runtime");
+ok(typeof (await loadCapability("capability:repo-map", { from: fromGate }))?.buildRepoMap === "function", "loadCapability imports the provider module");
+
 console.log("PASS: shared runtime contract");

@@ -22,12 +22,14 @@
       {
         "id": "capability:quality-gate",
         "version": "1.1.0",
-        "description": "Differential multi-dimensional code reviewer (P0-P4)."
+        "description": "Differential multi-dimensional code reviewer (P0-P4).",
+        "contract": "scripts/lib/code-reviewer.mjs"
       },
       {
         "id": "capability:helper-discovery",
         "version": "1.1.0",
-        "description": "Discovers existing codebase utility methods and extensions (R_REUSE)."
+        "description": "Discovers existing codebase utility methods and extensions (R_REUSE).",
+        "contract": "scripts/lib/helper-discovery.mjs"
       }
     ],
     "requires": [

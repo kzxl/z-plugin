@@ -5,10 +5,7 @@
  * and compiles a bounded, human-selectable Proposal Matrix.
  */
 
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import { loadCapability } from './capability-loader.mjs';
 
 export const ADVISORY_AXES = Object.freeze([
   'UX_EFFICIENCY',
@@ -273,11 +270,8 @@ export async function fetchOptionalCraftLint(cwd, targetFiles = []) {
   if (uiFiles.length === 0) return null;
 
   try {
-    const linterUrl = pathToFileURL(
-      path.resolve(__dirname, '..', '..', '..', 'z-craft', 'scripts', 'lib', 'anti-slop-linter.mjs')
-    ).href;
-    const mod = await import(linterUrl);
-    if (typeof mod.lintUiFiles !== 'function') return null;
+    const mod = await loadCapability('capability:ui-craftsmanship', { from: import.meta.url });
+    if (!mod || typeof mod.lintUiFiles !== 'function') return null;
 
     const results = mod.lintUiFiles(uiFiles, cwd) || [];
     if (results.length === 0) return null;

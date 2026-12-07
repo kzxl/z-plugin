@@ -5,28 +5,16 @@
  * when a session begins, referencing recent decisions and key gotchas for the current project.
  */
 
-import path from 'node:path';
-import fs from 'node:fs';
-import os from 'node:os';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getDb, getRecentObservations, getRecentAtoms, getRecentFileEvents, getWikiStats } from './lib/db.mjs';
 import { detectCurrentProject } from './lib/search.mjs';
 import { reconcile } from './lib/edit-observer.mjs';
 import { isNonProjectSystemDir, resolveWorkspace } from './lib/workspace.mjs';
-
-const __here = path.dirname(fileURLToPath(import.meta.url));
+import { loadRuntimeModule } from './lib/capability-loader.mjs';
 
 async function loadPendingHandover(workspace) {
   try {
-    const home = os.homedir();
-    const candidates = [
-      path.resolve(__here, '..', '..', '..', 'packages', 'z-runtime', 'src', 'harness-state.mjs'),
-      path.join(home, '.gemini', 'config', 'packages', 'z-runtime', 'src', 'harness-state.mjs'),
-    ];
-    const modPath = candidates.find((p) => fs.existsSync(p));
-    if (!modPath) return null;
-    const mod = await import(pathToFileURL(modPath).href);
-    if (typeof mod.readWorkspaceHandover !== 'function') return null;
+    const mod = await loadRuntimeModule('harness-state.mjs', { from: import.meta.url });
+    if (!mod || typeof mod.readWorkspaceHandover !== 'function') return null;
     return mod.readWorkspaceHandover(workspace);
   } catch {
     return null;

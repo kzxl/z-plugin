@@ -9,7 +9,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import cp from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   IGNORE_DIRS,
   walkFiles,
@@ -19,10 +18,10 @@ import {
 import { analyzeCallGraph } from './graph-analyzer.mjs';
 import { collectRealCoverage, collectGitChurnAsync } from './evidence-collector.mjs';
 import { runDeepAnalysis } from './deep-analyzer.mjs';
+import { loadCapability } from './capability-loader.mjs';
 
 export { detectTestFramework };
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MAX_LINES_PER_FILE = 2000;
 const MAX_COMPACT_ANCHORS = 5;
 
@@ -849,9 +848,8 @@ export function synthesizeCompoundPairs(anchorsByAxis, findCallEdge = null) {
 export async function fetchOptionalBrainGotchas(cwd, query) {
   if (!query) return [];
   try {
-    const searchUrl = pathToFileURL(path.resolve(__dirname, '..', '..', '..', 'z-brain', 'scripts', 'lib', 'search.mjs')).href;
-    const mod = await import(searchUrl);
-    if (typeof mod.searchKnowledge === 'function') {
+    const mod = await loadCapability('capability:knowledge-engine', { from: import.meta.url });
+    if (mod && typeof mod.searchKnowledge === 'function') {
       const atoms = mod.searchKnowledge({ query, limit: 2, workspace: cwd }) || [];
       return atoms.map((a) => ({
         id: a.id,

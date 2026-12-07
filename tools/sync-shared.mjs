@@ -25,6 +25,11 @@ export const SHARED_MODULES = [
     dest: "scripts/lib/sqlite-store.mjs",
     appliesTo: (pluginDir) => usesNodeSqlite(path.join(pluginDir, "scripts")),
   },
+  {
+    source: "packages/z-runtime/src/capability-loader.mjs",
+    dest: "scripts/lib/capability-loader.mjs",
+    appliesTo: (pluginDir) => fs.existsSync(path.join(pluginDir, "scripts", "lib")),
+  },
 ];
 
 function usesNodeSqlite(dir) {
