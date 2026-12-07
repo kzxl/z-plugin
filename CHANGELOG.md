@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`z-brain` rule**: `POST-Task` line now names the real `zbrain_harvest` parameters (`lesson`, `tags`, `project`, `evidence`, `trust_level`); agents previously called it with a non-existent `content` field.
+- **`z-gate` rules & skill**:
+  - `R_REUSE` now covers cross-cutting hooks: list existing `Handlers/`, `Filters/`, `Middleware/` components before adding timing, logging, auth, or caching hooks.
+  - Added `skills/z-gate/references/partial-staging.md` (stage only the agent's hunks via `git hash-object` + `git update-index --cacheinfo` when a file also holds the user's uncommitted edits), linked from `rules/AGENTS.md` and `SKILL.md` §3.
+
 ## 1.16.0 (2026-12-03)
 
 - **Execution Harness (`packages/z-runtime`, `z-token`, `z-brain`, `bin/z-plugin.mjs`)**:

@@ -70,7 +70,7 @@ Or via MCP Tool:
 ## 3. Pre-Commit & Zero-Leak Credentials Hook (`R_GIT`, `R_SEC`)
 
 The `PreToolUse` hook intercepts `run_command` / `git`:
-- **Targeted Staging**: Rejects lazy `git add -A` / `git add .` (`R_GIT`).
+- **Targeted Staging**: Rejects lazy `git add -A` / `git add .` (`R_GIT`). When a file mixes your changes with the user's uncommitted edits, read [references/partial-staging.md](references/partial-staging.md) to stage only your hunks.
 - **P0 Blocker**: Rejects commits with critical security leaks, SQL injection, or sync-over-async deadlocks.
 - **Zero-Leak Credentials (`R_SEC`)**: Blocks direct `.env` reads (`cat .env`, `Get-Content .env`), full environment dumps (`printenv`, `Get-ChildItem Env:`), and secret variable echoing. Read [references/safe-credentials.md](references/safe-credentials.md) for silent presence checks (`Select-String -Quiet` / `grep -sq`) and masked-input user prompts.
 
