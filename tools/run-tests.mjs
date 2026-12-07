@@ -6,7 +6,7 @@
  *   node tools/run-tests.mjs gate brain   run tests whose path contains any filter
  *   node tools/run-tests.mjs --list       print the discovered list
  *
- * Discovery: test/**\/*-test.mjs, bench/*-test.mjs, plugins/*\/test(s)/*.mjs, plus EXTRA_TESTS.
+ * Discovery: test/**\/*-test.mjs, plugins/*\/test(s)/*.mjs, plus EXTRA_TESTS (evals kept in bench/).
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Test scripts whose names do not end in -test.mjs. */
+/** Quality evals that live in bench/ but gate `npm test`. */
 const EXTRA_TESTS = ["bench/retrieval-eval.mjs", "bench/probe-ui-experiment.mjs"];
 
 /** Tests that validate a build artifact; skipped until the artifact exists (e.g. `npm run package:qoder`). */
@@ -49,7 +49,6 @@ export function discoverTests() {
   const isTest = (name) => name.endsWith("-test.mjs");
   const found = new Set([
     ...listDir("test", isTest, true),
-    ...listDir("bench", isTest),
     ...EXTRA_TESTS.filter((t) => fs.existsSync(path.join(root, t))),
   ]);
   const pluginsDir = path.join(root, "plugins");

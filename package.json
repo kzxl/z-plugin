@@ -68,7 +68,7 @@
     "dlc": "node tools/dlc-cli.mjs",
     "build:manifests": "node tools/build-manifests.mjs",
     "package:qoder": "node tools/package-qoder.mjs",
-    "test:qoder": "node bench/qoder-package-test.mjs",
+    "test:qoder": "node test/qoder-package-test.mjs",
     "agent:bridge": "node tools/agent-bridge.mjs",
     "check": "node tools/check-all.mjs",
     "test": "node tools/run-tests.mjs",

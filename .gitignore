@@ -1,6 +1,7 @@
 node_modules/
 .token-diet/
 bench/fixtures/
+test/fixtures/
 bench/results.json
 bench/run.log
 *.log

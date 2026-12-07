@@ -5,7 +5,7 @@
   "type": "module",
   "main": "scripts/mcp-server.mjs",
   "scripts": {
-    "test": "node ../../bench/craft-test.mjs"
+    "test": "node ../../test/craft-test.mjs"
   },
   "keywords": [
     "z-craft",

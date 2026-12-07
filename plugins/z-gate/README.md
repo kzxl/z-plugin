@@ -93,5 +93,5 @@ node scripts/cli.mjs status
 Run the dedicated test suite:
 
 ```bash
-node bench/gate-test.mjs
+node test/gate-test.mjs
 ```

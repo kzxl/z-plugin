@@ -8,7 +8,7 @@
  *
  * A capability is resolved through the provider's z-plugin.manifest.json: `capabilities.provides[].id`
  * must match and `contract` names the default module (plugin-relative). Callers must also declare the
- * capability in their own `capabilities.requires` (enforced by bench/coupling-test.mjs).
+ * capability in their own `capabilities.requires` (enforced by test/coupling-test.mjs).
  *
  *   const outline = await loadCapability("capability:code-outline", { from: import.meta.url });
  *   const db = await loadCapability("capability:file-observer", { from: import.meta.url, module: "scripts/lib/db.mjs" });

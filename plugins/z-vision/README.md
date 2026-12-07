@@ -71,7 +71,7 @@ node plugins/z-vision/scripts/cli.mjs stop [reset]
 
 ## Native Host Backends
 
-Both backends implement the full 20-command NDJSON RPC contract and pass all 132 verification assertions in `bench/vision-test.mjs`:
+Both backends implement the full 20-command NDJSON RPC contract and pass all 132 verification assertions in `test/vision-test.mjs`:
 
 | Env Variable | Values | Behavior |
 | :--- | :--- | :--- |

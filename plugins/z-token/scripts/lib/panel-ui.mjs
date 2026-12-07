@@ -6,7 +6,7 @@
  * - Zero hardcoded hex colors (Living Slate hsl() + Antigravity host CSS vars).
  * - Adaptive layout: 1-column 4-tab view in narrow aux_pane (<840px), expanding
  *   to a 3-column telemetry cockpit in wide global sidebar (>=840px).
- * - Mock-DOM safe ES5 controller script for bench/panel-test.mjs.
+ * - Mock-DOM safe ES5 controller script for test/panel-test.mjs.
  */
 
 import { fmtTok, fmtInt, fmtUsd } from "./usage-reader.mjs";

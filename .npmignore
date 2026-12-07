@@ -5,6 +5,7 @@
 .gemini/
 .zcode/
 bench/
+test/
 scratch/
 .system_generated/
 *.log

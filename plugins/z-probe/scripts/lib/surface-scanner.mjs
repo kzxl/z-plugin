@@ -623,7 +623,7 @@ export function findRelatedTestFiles(cwd, targetFiles, fileLineMap = null) {
 
     for (const candidate of testFiles) {
       const cRel = path.relative(cwd, candidate).replace(/\\/g, '/');
-      if (cRel === 'bench/probe-test.mjs' && !cleanRel.startsWith('plugins/z-probe/')) {
+      if (cRel === 'test/probe-test.mjs' && !cleanRel.startsWith('plugins/z-probe/')) {
         continue;
       }
       let rawText = '';

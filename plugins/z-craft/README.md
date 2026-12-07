@@ -92,5 +92,5 @@ node scripts/cli.mjs status
 ## Testing & Verification
 
 ```bash
-node bench/craft-test.mjs
+node test/craft-test.mjs
 ```
