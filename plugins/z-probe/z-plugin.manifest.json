@@ -35,6 +35,18 @@
         "id": "capability:knowledge-engine",
         "version": "^1.1.0",
         "optional": true
+      },
+      {
+        "id": "capability:ui-craftsmanship",
+        "version": "^1.0.0",
+        "description": "advisor-engine.mjs runs z-craft anti-slop-linter on UI targets (craft_lint).",
+        "optional": true
+      },
+      {
+        "id": "capability:code-outline",
+        "version": "^1.0.0",
+        "description": "graph-analyzer.mjs reuses z-token symbol-cache for symbol extraction.",
+        "optional": true
       }
     ]
   },

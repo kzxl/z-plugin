@@ -34,6 +34,20 @@
         "version": "1.0.0",
         "description": "Deterministic repository module topology, dependency graph, and Mermaid generation."
       }
+    ],
+    "requires": [
+      {
+        "id": "capability:quality-gate",
+        "version": "^1.0.0",
+        "description": "unified-hook.mjs runs z-gate git-guard (R_GIT, R_SEC, P0 commit blockers) on shell commands.",
+        "optional": true
+      },
+      {
+        "id": "capability:file-observer",
+        "version": "^1.0.0",
+        "description": "unified-hook.mjs PostToolUse feeds edits to z-brain db/edit-observer.",
+        "optional": true
+      }
     ]
   },
   "mcp": {

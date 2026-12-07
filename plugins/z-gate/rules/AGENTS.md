@@ -11,7 +11,7 @@ Z-GATE IS ACTIVE.
 - Keep nesting <=3, preserve 100% test contracts, avoid >30% LOC bloat on refactors, and delete single-implementation `IFoo` wrappers.
 
 ## 3. Git & Safe Credentials (R_GIT, R_SEC)
-- Atomic Conventional Commits (`<type>(<scope>): <subject>`), targeted `git add <files>` only (never `git add -A`), and no subjective self-praise (`R_PROOF`).
+- Atomic commits in the repository's own commit format (`.project-rule.md`, `GEMINI.md`, or recent `git log`); default to Conventional Commits (`<type>(<scope>): <subject>`) when none is defined. Targeted `git add <files>` only (never `git add -A`), and no subjective self-praise (`R_PROOF`).
 - Never read `.env` or dump secret env vars into context; read `z-gate/references/safe-credentials.md` for silent exit-code checks and masked user prompts.
 - When a file you must commit also holds the user's unrelated uncommitted edits, stage only your hunks; read `z-gate/references/partial-staging.md`.
 <!-- z-gate:end -->

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Test & check tooling (`tools/run-tests.mjs`, `tools/check-all.mjs`)**: `npm test` now discovers every `*-test.mjs` (plus plugin `tests/`), runs them sequentially with a PASS/FAIL summary, and skips artifact tests until the current-version artifact exists; `npm run check` syntax-checks all sources (previously 20 of 108 plugin/runtime files were missing from the hand-written list). Added `npm run test:list`.
+- **Cross-plugin coupling contract (`bench/coupling-test.mjs`, manifests)**: every runtime reference into a sibling plugin must be declared as an optional `capabilities.requires` entry with a `description` (schema extended). Declared the 12 existing edges (z-gate, z-token, z-brain, z-probe).
+- **`z-gate` docs**: SKILL §3 states that the live `git-guard` runs inside the z-token `PreToolUse` hook and falls back to `zgate_install_hook`; the commit rule follows the repository's own commit format before defaulting to Conventional Commits.
+- **Repo hygiene**: ignore per-machine state directories (`.agent/`, `.qoder/`, `.z-plugin/`, `.z-probe/`, `.z-wiki/`, `.zero-craft/`, `.zero-token/`).
 - **`z-brain` rule**: `POST-Task` line now names the real `zbrain_harvest` parameters (`lesson`, `tags`, `project`, `evidence`, `trust_level`); agents previously called it with a non-existent `content` field.
 - **`z-gate` rules & skill**:
   - `R_REUSE` now covers cross-cutting hooks: list existing `Handlers/`, `Filters/`, `Middleware/` components before adding timing, logging, auth, or caching hooks.

@@ -44,6 +44,26 @@
         "version": "1.0.0",
         "description": "Persistent repository architecture wiki with FTS5 search, staleness tracking, Markdown sync, and interactive diagram viewer."
       }
+    ],
+    "requires": [
+      {
+        "id": "capability:code-outline",
+        "version": "^1.0.0",
+        "description": "preflight.mjs uses z-token symbol-cache for symbol context.",
+        "optional": true
+      },
+      {
+        "id": "capability:repo-map",
+        "version": "^1.0.0",
+        "description": "wiki.mjs uses z-token repo-map for module topology.",
+        "optional": true
+      },
+      {
+        "id": "capability:cognitive-invariants",
+        "version": "^1.0.0",
+        "description": "preflight.mjs loads z-mind rules.",
+        "optional": true
+      }
     ]
   },
   "events": {

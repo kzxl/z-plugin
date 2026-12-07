@@ -35,6 +35,24 @@
         "id": "capability:knowledge-engine",
         "version": "^1.1.0",
         "optional": true
+      },
+      {
+        "id": "capability:context-guard",
+        "version": "^1.0.0",
+        "description": "z-token unified PreToolUse hook hosts scripts/git-guard.mjs; without it only the zgate_install_hook pre-commit guard applies.",
+        "optional": true
+      },
+      {
+        "id": "capability:code-outline",
+        "version": "^1.0.0",
+        "description": "z-token symbol-cache powers blast-radius analysis in code-reviewer.mjs.",
+        "optional": true
+      },
+      {
+        "id": "capability:ui-craftsmanship",
+        "version": "^1.0.0",
+        "description": "z-craft anti-slop-linter adds UI findings to reviews.",
+        "optional": true
       }
     ]
   },

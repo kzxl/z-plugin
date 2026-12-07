@@ -19,3 +19,12 @@ plugins/z-brain/data/*.sqlite*
 
 # Build artifacts
 dist/
+
+# Local agent/plugin state (per-machine, regenerated)
+.agent/
+.qoder/
+.z-plugin/
+.z-probe/
+.z-wiki/
+.zero-craft/
+.zero-token/
