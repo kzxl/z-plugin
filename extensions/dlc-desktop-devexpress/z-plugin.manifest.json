@@ -1,0 +1,47 @@
+{
+  "$schema": "../../schemas/manifest-v2.schema.json",
+  "id": "dlc-desktop-devexpress",
+  "name": "Desktop WinForms/WPF & DevExpress Engineering DLC",
+  "version": "1.16.0",
+  "kind": "extension-dlc",
+  "dlcType": "domain-suite",
+  "description": "Desktop WinForms/WPF & DevExpress invariants, grid batching linters, and UI lifecycle checks.",
+  "main": "index.mjs",
+  "extends": {
+    "plugin": "z-mind",
+    "slot": "domain-rules"
+  },
+  "dependencies": {
+    "plugins": {
+      "z-mind": ">=1.1.0",
+      "z-gate": ">=1.1.0"
+    }
+  },
+  "contributions": {
+    "rules": [
+      "./rules/desktop-devexpress-rules.json"
+    ],
+    "synonyms": "./synonyms/desktop-devexpress-synonyms.json",
+    "concepts": "./synonyms/desktop-devexpress-concepts.json",
+    "gateChecks": [
+      {
+        "id": "DX-BINDING-SOURCE",
+        "name": "No WinForms BindingSource",
+        "handler": "checkNoBindingSource"
+      },
+      {
+        "id": "DX-DO-EVENTS",
+        "name": "No Application.DoEvents Re-entrancy",
+        "handler": "checkApplicationDoEvents"
+      },
+      {
+        "id": "DX-CROSS-THREAD-BYPASS",
+        "name": "No Cross-Thread Check Bypass",
+        "handler": "checkCrossThreadUiBypass"
+      }
+    ]
+  },
+  "runtime": {
+    "node": ">=22"
+  }
+}

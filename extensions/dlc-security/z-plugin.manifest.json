@@ -1,0 +1,52 @@
+{
+  "$schema": "../../schemas/manifest-v2.schema.json",
+  "id": "dlc-security",
+  "name": "Application Security & Compliance Engineering DLC",
+  "version": "1.16.0",
+  "kind": "extension-dlc",
+  "dlcType": "domain-suite",
+  "description": "OWASP/CWE security invariants, unsafe deserialization, TLS bypass, weak crypto, and command injection linters.",
+  "main": "index.mjs",
+  "extends": {
+    "plugin": "z-mind",
+    "slot": "security-rules"
+  },
+  "dependencies": {
+    "plugins": {
+      "z-mind": ">=1.1.0",
+      "z-gate": ">=1.1.0"
+    }
+  },
+  "contributions": {
+    "rules": [
+      "./rules/security-rules.json"
+    ],
+    "synonyms": "./synonyms/security-synonyms.json",
+    "concepts": "./synonyms/security-concepts.json",
+    "gateChecks": [
+      {
+        "id": "SEC-UNSAFE-DESER",
+        "name": "Unsafe Deserialization (CWE-502)",
+        "handler": "checkUnsafeDeserialization"
+      },
+      {
+        "id": "SEC-TLS-BYPASS",
+        "name": "TLS Certificate Verification Bypass (CWE-295)",
+        "handler": "checkTlsBypass"
+      },
+      {
+        "id": "SEC-WEAK-CRYPTO",
+        "name": "Weak Cryptographic Primitive (CWE-327)",
+        "handler": "checkWeakCrypto"
+      },
+      {
+        "id": "SEC-EXEC-INJECTION",
+        "name": "Dynamic Code / Shell Command Injection (CWE-78/95)",
+        "handler": "checkDynamicExec"
+      }
+    ]
+  },
+  "runtime": {
+    "node": ">=22"
+  }
+}

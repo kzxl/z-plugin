@@ -1,0 +1,25 @@
+[
+  {
+    "id": "security_deserialization",
+    "weight": 1.45,
+    "terms": [
+      "deserialization", "binaryformatter", "soapformatter", "typenamehandling", "pickle", "yaml load", "cwe 502"
+    ]
+  },
+  {
+    "id": "security_tls_crypto",
+    "weight": 1.4,
+    "terms": [
+      "tls", "ssl", "certificate", "rejectunauthorized", "node tls reject unauthorized", "md5", "sha1",
+      "weak crypto", "cwe 295", "cwe 327", "xac thuc chung chi"
+    ]
+  },
+  {
+    "id": "security_exec_injection",
+    "weight": 1.45,
+    "terms": [
+      "command injection", "eval", "shell true", "execsync", "path traversal", "xss", "csrf",
+      "cwe 78", "cwe 22", "tiem lenh", "lo hong bao mat"
+    ]
+  }
+]

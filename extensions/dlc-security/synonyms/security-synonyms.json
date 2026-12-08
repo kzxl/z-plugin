@@ -1,0 +1,8 @@
+{
+  "xss": ["cross_site_scripting", "output_encoding", "sanitize", "html_injection"],
+  "csrf": ["cross_site_request_forgery", "antiforgery", "samesite"],
+  "deserialization": ["binaryformatter", "typenamehandling", "pickle", "rce", "cwe_502"],
+  "tls": ["ssl", "certificate", "verify_false", "rejectunauthorized", "cwe_295"],
+  "bao mat": ["security", "vulnerability", "lo_hong", "owasp"],
+  "ma hoa": ["encryption", "crypto", "hash", "sha256", "argon2"]
+}

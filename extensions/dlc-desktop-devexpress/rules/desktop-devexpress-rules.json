@@ -1,0 +1,53 @@
+{
+  "R_DESKTOP_DEVEXPRESS_GRID": {
+    "title": "DevExpress GridControl & Batch Update Safety",
+    "category": "domain",
+    "tags": [
+      "desktop",
+      "devexpress",
+      "gridcontrol",
+      "gridview",
+      "beginupdate",
+      "endupdate"
+    ],
+    "summary": "DevExpress Grid: Wrap batch cell, column, and datasource mutations in BeginUpdate/EndUpdate or BeginDataUpdate/EndDataUpdate try/finally blocks; never span BeginUpdate across await boundaries."
+  },
+  "R_DESKTOP_WINFORMS_LIFECYCLE": {
+    "title": "WinForms Lifecycle & Re-entrancy Safety",
+    "category": "domain",
+    "tags": [
+      "desktop",
+      "winforms",
+      "lifecycle",
+      "doevents",
+      "dispose",
+      "async"
+    ],
+    "summary": "WinForms Lifecycle: Defer heavy async initialization until after the form is shown, forbid blocking I/O in constructors or Load handlers, never call Application.DoEvents(), and dispose GDI handles deterministically."
+  },
+  "R_DESKTOP_WPF_DISPATCHER": {
+    "title": "WPF Dispatcher & UI Thread Isolation",
+    "category": "domain",
+    "tags": [
+      "desktop",
+      "wpf",
+      "dispatcher",
+      "virtualizingstackpanel",
+      "ui-thread"
+    ],
+    "summary": "WPF Dispatcher: Marshal cross-thread UI updates with await Dispatcher.InvokeAsync or Control.BeginInvoke, enable VirtualizingStackPanel for large collections, and never disable CheckForIllegalCrossThreadCalls."
+  },
+  "R_DESKTOP_DPI_MAPPING": {
+    "title": "Desktop High-DPI & Explicit View Mapping",
+    "category": "domain",
+    "tags": [
+      "desktop",
+      "dpi",
+      "autoscalemode",
+      "bindingsource",
+      "mapping",
+      "svg"
+    ],
+    "summary": "Desktop DPI & Mapping: Declare Per-Monitor V2 DPI awareness (AutoScaleMode.Dpi), prefer vector/SVG icons, and map DTOs explicitly in view helpers instead of mutable BindingSource chains."
+  }
+}

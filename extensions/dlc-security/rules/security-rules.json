@@ -1,0 +1,56 @@
+{
+  "R_SEC_OWASP_INPUT": {
+    "title": "OWASP Input Validation & Traversal Defense",
+    "category": "domain",
+    "tags": [
+      "security",
+      "owasp",
+      "cwe-22",
+      "cwe-79",
+      "cwe-89",
+      "validation",
+      "xss"
+    ],
+    "summary": "OWASP Input Safety: Enforce strict allow-list validation on untrusted boundaries, parameterized SQL queries (CWE-89), context-aware output encoding (CWE-79), and canonical root-boundary checks against path traversal (CWE-22)."
+  },
+  "R_SEC_CRYPTO_TLS": {
+    "title": "Modern Cryptography & Strict TLS Validation",
+    "category": "domain",
+    "tags": [
+      "security",
+      "crypto",
+      "tls",
+      "cwe-295",
+      "cwe-327",
+      "sha256",
+      "argon2"
+    ],
+    "summary": "Crypto & TLS Integrity: Use authenticated encryption (AES-GCM/ChaCha20-Poly1305), SHA-256+ or Argon2id for hashing/passwords, and never disable TLS certificate validation (CWE-295, CWE-327)."
+  },
+  "R_SEC_DESER_EXEC": {
+    "title": "Safe Deserialization & Process Execution",
+    "category": "domain",
+    "tags": [
+      "security",
+      "deserialization",
+      "rce",
+      "cwe-78",
+      "cwe-502",
+      "command-injection"
+    ],
+    "summary": "Deserialization & Execution: Forbid unsafe polymorphic deserializers (BinaryFormatter, TypeNameHandling.All, pickle, unsafe yaml.load) and shell-interpolated command execution (CWE-78, CWE-502)."
+  },
+  "R_SEC_PII_AUDIT": {
+    "title": "PII Redaction & Least-Privilege Auditability",
+    "category": "domain",
+    "tags": [
+      "security",
+      "pii",
+      "compliance",
+      "rbac",
+      "audit-log",
+      "redaction"
+    ],
+    "summary": "PII & Compliance: Redact secrets, tokens, and PII from logs and error responses, enforce authorization checks on backend handlers with least privilege, and emit immutable audit trails for sensitive mutations."
+  }
+}

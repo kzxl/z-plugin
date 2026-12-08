@@ -1,0 +1,24 @@
+[
+  {
+    "id": "desktop_devexpress_grid",
+    "weight": 1.35,
+    "terms": [
+      "devexpress", "gridcontrol", "gridview", "xtraform", "beginupdate", "endupdate", "begindataupdate", "enddataupdate"
+    ]
+  },
+  {
+    "id": "desktop_winforms_reentrancy",
+    "weight": 1.35,
+    "terms": [
+      "winforms", "bindingsource", "doevents", "application doevents", "cross thread", "checkforillegalcrossthreadcalls",
+      "dong bang giao dien", "treo giao dien"
+    ]
+  },
+  {
+    "id": "desktop_dpi_dispatcher",
+    "weight": 1.25,
+    "terms": [
+      "autoscalemode", "per monitor", "dpi", "dispatcher", "invokeasync", "begininvoke", "virtualizingstackpanel"
+    ]
+  }
+]

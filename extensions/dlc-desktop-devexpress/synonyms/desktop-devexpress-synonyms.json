@@ -1,0 +1,7 @@
+{
+  "devexpress": ["gridcontrol", "gridview", "xtraform", "beginupdate", "endupdate"],
+  "bindingsource": ["manual_mapping", "populatecontrols", "collectdata", "dto_mapping"],
+  "doevents": ["reentrancy", "async_await", "ui_freeze"],
+  "dpi": ["autoscalemode", "per_monitor_v2", "scaling", "ti_le_man_hinh"],
+  "dispatcher": ["invokeasync", "begininvoke", "ui_thread", "cross_thread"]
+}

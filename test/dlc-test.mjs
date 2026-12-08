@@ -225,8 +225,48 @@ try {
   );
   clearCustomLineReviewers();
   ok(guardWithoutErp === null, 'git-guard emits 0 ERP warnings when extensions: []');
+
+  console.log('dlc-desktop-devexpress & dlc-security: manifest, checkers & workspace scoping');
+  const dxDir = path.join(root, 'extensions', 'dlc-desktop-devexpress');
+  const secDir = path.join(root, 'extensions', 'dlc-security');
+  const dxValidation = validateDlc(dxDir);
+  const secValidation = validateDlc(secDir);
+  ok(dxValidation.valid === true && dxValidation.dlcId === 'dlc-desktop-devexpress', 'validateDlc passes on dlc-desktop-devexpress');
+  ok(secValidation.valid === true && secValidation.dlcId === 'dlc-security', 'validateDlc passes on dlc-security');
+
+  const allInstalled = listDlcs();
+  ok(allInstalled.some((d) => d.id === 'dlc-erp'), 'listDlcs includes dlc-erp');
+  ok(allInstalled.some((d) => d.id === 'dlc-desktop-devexpress'), 'listDlcs includes dlc-desktop-devexpress');
+  ok(allInstalled.some((d) => d.id === 'dlc-security'), 'listDlcs includes dlc-security');
+
+  const dxMod = await import('../extensions/dlc-desktop-devexpress/index.mjs');
+  const secMod = await import('../extensions/dlc-security/index.mjs');
+
+  ok(dxMod.gateChecks.checkNoBindingSource('private BindingSource _bs = new BindingSource();', 'OrderForm.cs', 10)?.category === 'DOMAIN_DESKTOP', 'DX-BINDING-SOURCE catches BindingSource');
+  ok(dxMod.gateChecks.checkNoBindingSource('PopulateControls(dto);', 'OrderForm.cs', 11) === null, 'DX-BINDING-SOURCE allows manual mapping');
+  ok(dxMod.gateChecks.checkApplicationDoEvents('Application.DoEvents();', 'OrderForm.cs', 20)?.rule.includes('DX-DO-EVENTS'), 'DX-DO-EVENTS catches Application.DoEvents()');
+  ok(dxMod.gateChecks.checkApplicationDoEvents('await Task.Yield();', 'OrderForm.cs', 21) === null, 'DX-DO-EVENTS allows async await');
+  ok(dxMod.gateChecks.checkCrossThreadUiBypass('Control.CheckForIllegalCrossThreadCalls = false;', 'OrderForm.cs', 30)?.severity === 'P0', 'DX-CROSS-THREAD-BYPASS catches cross-thread bypass as P0');
+  ok(dxMod.gateChecks.checkCrossThreadUiBypass('await Dispatcher.InvokeAsync(() => RefreshGrid());', 'OrderForm.cs', 31) === null, 'DX-CROSS-THREAD-BYPASS allows Dispatcher.InvokeAsync');
+
+  ok(secMod.gateChecks.checkUnsafeDeserialization('var bf = new BinaryFormatter();', 'AuthService.cs', 12)?.severity === 'P0', 'SEC-UNSAFE-DESER catches BinaryFormatter');
+  ok(secMod.gateChecks.checkUnsafeDeserialization('JsonSerializer.Deserialize<UserDto>(body);', 'AuthService.cs', 13) === null, 'SEC-UNSAFE-DESER allows System.Text.Json');
+  ok(secMod.gateChecks.checkTlsBypass('const agent = new https.Agent({ rejectUnauthorized: false });', 'HttpClient.js', 18)?.severity === 'P0', 'SEC-TLS-BYPASS catches rejectUnauthorized: false');
+  ok(secMod.gateChecks.checkTlsBypass('const agent = new https.Agent({ rejectUnauthorized: true });', 'HttpClient.js', 19) === null, 'SEC-TLS-BYPASS allows strict TLS');
+  ok(secMod.gateChecks.checkWeakCrypto('const h = crypto.createHash("md5").update(v).digest("hex");', 'AuthService.js', 25)?.rule.includes('SEC-WEAK-CRYPTO'), 'SEC-WEAK-CRYPTO catches MD5');
+  ok(secMod.gateChecks.checkWeakCrypto('const h = crypto.createHash("sha256").update(v).digest("hex");', 'AuthService.js', 26) === null, 'SEC-WEAK-CRYPTO allows SHA-256');
+  ok(secMod.gateChecks.checkDynamicExec('subprocess.run(cmd, shell=True)', 'Loader.py', 40)?.severity === 'P0', 'SEC-EXEC-INJECTION catches shell=True');
+  ok(secMod.gateChecks.checkDynamicExec('subprocess.run(["git", "status"], shell=False)', 'Loader.py', 41) === null, 'SEC-EXEC-INJECTION allows shell=False');
+
+  const wsDxSec = path.join(scopeWsRoot, 'ws-dx-sec');
+  fs.mkdirSync(wsDxSec, { recursive: true });
+  fs.writeFileSync(path.join(wsDxSec, '.project-rule.md'), 'extensions: [dlc-desktop-devexpress, dlc-security]\n', 'utf8');
+  const scopedRules = loadDlcRules({ cwd: wsDxSec });
+  ok(Object.keys(scopedRules).length === 8, `loads 8 rules for [dlc-desktop-devexpress, dlc-security] (got: ${Object.keys(scopedRules).length})`);
+  ok(Boolean(scopedRules.R_DESKTOP_DEVEXPRESS_GRID) && Boolean(scopedRules.R_SEC_OWASP_INPUT), 'includes desktop + security rules');
+  ok(!scopedRules.R_DOMAIN_INV, 'excludes dlc-erp when not listed in workspace extensions');
 } finally {
   fs.rmSync(scopeWsRoot, { recursive: true, force: true });
 }
 
-console.log('\nall dlc-erp and dlc-cli tests passed!');
+console.log('\nall dlc extension and dlc-cli tests passed!');
