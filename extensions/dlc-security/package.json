@@ -1,6 +1,6 @@
 {
   "name": "@z-plugin/dlc-security",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "description": "Application security, OWASP/CWE invariants, bilingual security lexicon, and static gate linters.",
   "type": "module",
   "main": "index.mjs",

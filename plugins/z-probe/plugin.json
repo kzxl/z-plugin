@@ -2,6 +2,6 @@
   "name": "z-probe",
   "displayName": "Z-Probe Adversarial Risk & Test Matrix Engine",
   "description": "Adversarial failure-surface explorer and falsification-first test matrix generator with 6-class epistemic typing, compound risk synthesis, and bug-yield calibration.",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "author": "kzxl"
 }

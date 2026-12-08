@@ -1,6 +1,6 @@
 # z-plugin Roadmap
 
-Current release: **v1.16.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
+Current release: **v1.17.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
 
 ---
 
@@ -12,6 +12,7 @@ Current release: **v1.16.0**. Every milestone below is grounded in measured repo
 - **Canonical Anti-AI-Slop & Unified Gate (v1.11+)**: Unified `AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-S1`, `AS-D1..AS-D4` taxonomy, WCAG 2.1 AA token contrast auditor, host CSP-compliant previews (`gstatic` Tailwind + `<agent-embed>`), and `z-gate` delegation to `z-craft` + Windows-safe DLC loading (`pathToFileURL`).
 - **Token Search & Outline Precision (v1.11+)**: Adaptive sparse context (`contextSparse: 1` when matches `<= 10`), non-destructive `windows-1258` legacy encoding fallback, and multiline C#/TypeScript declaration folding in `outline`.
 - **Live Cognitive Orchestration (v1.11+)**: `z-runtime` `orchestrateTask()` wired into `zmind_route` and the unified `z-plugin` CLI (`route`, `review`, `lint`, `preflight`, `doctor`, real-symbol `canvas`).
+- **Execution Harness, Repo Wiki, Shared Runtime & Domain DLCs (v1.12 – v1.17)**: Zero-daemon session harness + 8-scenario A/B eval (`eval:harness`), deterministic `z-wiki` architecture viewer, `z-probe` 7-axis risk & UX Design DNA advisor, unified MCP stdio / SQLite / `capability-loader` shared runtime (`test/` vs `bench/`), hardened Antigravity hooks, and workspace-scoped DLC packs (`dlc-erp`, `dlc-desktop-devexpress`, `dlc-security`).
 
 ---
 
@@ -20,7 +21,7 @@ Current release: **v1.16.0**. Every milestone below is grounded in measured repo
 1. **Optional Local Vector Index (Zero-Daemon Opt-In)**:
    - Support optional local ONNX INT8 embedding plugin for repositories exceeding 5,000+ knowledge atoms while keeping the default install 100% zero-dependency.
 2. **Additional Domain DLC Packs**:
-   - Extract `dlc-dotnet` (WinForms/WPF/MSBuild specifics) and `dlc-web` (Next.js/Tailwind/Accessibility) following the `extensions/dlc-erp` contract.
+   - `dlc-erp`, `dlc-desktop-devexpress`, and `dlc-security` are shipped under `extensions/` via `dlc-loader`; next candidate is `dlc-web` (Next.js/Tailwind/Accessibility).
 3. **Interactive Visual Regression Harness**:
    - Pair `zcraft_preview` + computed-style DOM checks for layout density, focal-point restraint, and overflow auditing.
 4. **Ledger-Driven Threshold Calibration**:

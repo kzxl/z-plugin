@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.17.0 (2026-12-08)
+
+- **Workspace-Scoped DLC Architecture & Core/Domain Separation (`packages/z-runtime/src/dlc-loader.mjs`, `z-gate`, `z-mind`, `z-brain`, `schemas/manifest-v2.schema.json`)**: opt-in per-workspace extension loading via `.project-rule.md` `extensions: [...]`; removed all hardcoded ERP rules, linters, synonyms, and concepts from core plugins and deleted dead `z-mind/rules/rules.json`.
+- **New Extension Packs (`extensions/dlc-desktop-devexpress`, `extensions/dlc-security`)**: added WinForms/DevExpress UI safety pack (`DX-BINDING-SOURCE`, `DX-DO-EVENTS`, `DX-CROSS-THREAD-BYPASS`) and application security pack (`SEC-UNSAFE-DESER`, `SEC-TLS-BYPASS`, `SEC-WEAK-CRYPTO`, `SEC-EXEC-INJECTION`), alongside `extensions/dlc-erp`.
+- **Hardened Antigravity Hooks & Unified Observer (`z-token`, `z-gate`, `z-craft`, `z-brain`)**: closed `read_file`/`view_file` `.env*`, Windows `Get-ChildItem -Hidden`, and `write_file(Overwrite: true)` config overwrite gaps; fixed Antigravity flat `Stop` hook schema (`decision: "continue"` + `continuationActive` loop guard) and `PostToolUse` `ev.error` detection; re-enabled `z-craft` `vibe-guard.mjs`; unified `z-brain` `PostToolUse`/`Stop` inside `unified-hook.mjs`.
+- **Promoted & Consolidated Skills (`z-brain`, `z-mind`, `z-gate`)**: added `continue-tasks`, `hotfix`, `pre-release-checklist`, `domain-modeling`, `feature-implementation`, `writing-for-agents`, `dotnet-publish-release`, and `retro` skills into owning plugins and compacted `engineering-rules.md` / `AGENTS.md`.
+- **Telemetry Cockpit & Native Rust Vision Host (`z-token`, `z-vision`)**: adaptive 3-column MCP App cockpit with Today window, session breakdown, B/T token scaling, and incremental usage reader with OOM guard; auto-discovery and fallback routing for native Rust `zvision-host`.
 
 - **Test & check tooling (`tools/run-tests.mjs`, `tools/check-all.mjs`)**: `npm test` now discovers every `*-test.mjs` (plus plugin `tests/`), runs them sequentially with a PASS/FAIL summary, and skips artifact tests until the current-version artifact exists; `npm run check` syntax-checks all sources (previously 20 of 108 plugin/runtime files were missing from the hand-written list). Added `npm run test:list`.
 - **Cross-plugin coupling contract (`test/coupling-test.mjs`, manifests)**: every runtime reference into a sibling plugin must be declared as an optional `capabilities.requires` entry with a `description` (schema extended). Declared the 12 existing edges (z-gate, z-token, z-brain, z-probe).

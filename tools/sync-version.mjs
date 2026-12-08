@@ -141,7 +141,7 @@ for (const readmeName of ["README.md", "README.vi.md"]) {
   const readme = fs.readFileSync(readmePath, "utf8");
   let updated = readme
     .replace(/badge\/version-\d+\.\d+\.\d+(-[a-zA-Z0-9.\-_]+)?-blue\.svg/g, `badge/version-${targetVersion}-blue.svg`)
-    .replace(/(\|\s*\[?\*\*`(?:z-[a-z]+|dlc-[a-z]+)`\*\*\]?\([^\)]+\)\s*\|[^|]+\|\s*)`\d+\.\d+\.\d+(-[a-zA-Z0-9.\-_]+)?`(\s*\|)/g, `$1\`${targetVersion}\`$3`);
+    .replace(/(\|\s*\[?\*\*`(?:z-[a-z0-9-]+|dlc-[a-z0-9-]+)`\*\*\]?\([^\)]+\)\s*\|[^|]+\|\s*)`\d+\.\d+\.\d+(-[a-zA-Z0-9.\-_]+)?`(\s*\|)/g, `$1\`${targetVersion}\`$3`);
   if (updated !== readme) {
     fs.writeFileSync(readmePath, updated, "utf8");
     console.log(`  ✓ Updated ${readmeName} version badges & table -> ${targetVersion}`);

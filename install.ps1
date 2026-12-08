@@ -392,7 +392,7 @@ if ($IncludeExtensions -and (Test-Path $extensionsDir)) {
         }
     }
 } elseif (-not $IncludeExtensions -and -not $Uninstall -and (Test-Path $extensionsDir)) {
-    Write-Host "`n[Extensions] Skipped optional DLC extensions (pass -IncludeExtensions to install dlc-erp)." -ForegroundColor DarkGray
+    Write-Host "`n[Extensions] Skipped optional DLC extensions (pass -IncludeExtensions to install dlc-erp, dlc-desktop-devexpress, dlc-security)." -ForegroundColor DarkGray
 }
 
 # 3. Synchronize Antigravity config.json (UTF-8 without BOM) & clean duplicate global mcp_config entries

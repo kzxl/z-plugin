@@ -1,10 +1,10 @@
 # 🔌 z-plugin — The Context-Saving & Quality Engine for AI Coding Agents
 
-[![Version](https://img.shields.io/badge/version-1.16.0-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-1.17.0-blue.svg)](package.json)
 [![Runtime](https://img.shields.io/badge/Runtime-Node.js%2022+-339933?logo=node.js)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/Platform-Cursor%20%7C%20Claude%20Code%20%7C%20Antigravity%20%7C%20ZCode%20%7C%20Qoder%20%7C%20Windsurf-FF6F00)](https://github.com/kzxl/z-plugin)
 [![Protocol](https://img.shields.io/badge/Protocol-MCP%20JSON--RPC%202.0-8A2BE2)](https://modelcontextprotocol.io)
-[![Tests](https://img.shields.io/badge/Tests-35%20passing%20%7C%20900%2B%20assertions-brightgreen)](package.json)
+[![Tests](https://img.shields.io/badge/Tests-41%20passing%20%7C%20900%2B%20assertions-brightgreen)](package.json)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/kzxl/z-plugin?style=social)](https://github.com/kzxl/z-plugin/stargazers)
 
@@ -127,7 +127,7 @@ Every plugin runs independently over MCP and degrades gracefully when sibling pl
 
 - **Tier 1 — Core (Recommended Start):** [`z-token`](plugins/z-token/README.md) (Context Diet & Call-Graph) · [`z-brain`](plugins/z-brain/README.md) (Episodic Memory & Pre-Flight Briefs)
 - **Tier 2 — Engineering Quality & Testing:** [`z-mind`](plugins/z-mind/README.md) (58+ Rules & Orchestration) · [`z-gate`](plugins/z-gate/README.md) (Taint & Pre-Commit Review) · [`z-probe`](plugins/z-probe/README.md) (Adversarial Risk & Test Matrix)
-- **Tier 3 — Specialized Domains (Opt-In):** [`z-craft`](plugins/z-craft/README.md) (Anti-Slop UI Linter & 4-State Scaffolder) · [`z-vision`](plugins/z-vision/README.md) (Windows Desktop Vision & Arm) · [`dlc-erp`](extensions/dlc-erp) (ERP Domain Pack)
+- **Tier 3 — Specialized Domains (Opt-In):** [`z-craft`](plugins/z-craft/README.md) (Anti-Slop UI Linter & 4-State Scaffolder) · [`z-vision`](plugins/z-vision/README.md) (Windows Desktop Vision & Arm) · Workspace-scoped DLC packs via `.project-rule.md` `extensions: [...]` ([`dlc-erp`](extensions/dlc-erp), [`dlc-desktop-devexpress`](extensions/dlc-desktop-devexpress), [`dlc-security`](extensions/dlc-security))
 
 ```
                     ┌──────────────────────────────────────────────┐
@@ -171,12 +171,12 @@ Every plugin runs independently over MCP and degrades gracefully when sibling pl
 - **58+ Canonical Invariants:** Mechanically enforces SOLID (`R_CORE`), Test-Driven Development (`R_TDD`), Net Engineering Value (`R_NEV`), and Zero-Trust Empirical Proof (`R_PROOF`) with deduplicated Single Source of Truth (`AGENTS.md`) rules.
 - **Live Cognitive Router (`zmind_route`):** Executes `z-runtime` `orchestrateTask()` in one call — classifying intent, budgeting tokens, and assembling matching invariants, `z-brain` gotchas, `z-token` blast radius, and `z-craft`/`z-gate` hints.
 - **Autonomous 4-Tier Subagent Routing (`R_TEAM`):** Routes `scout` (`flash_lite`), parallel `self` coding workers (`flash`), and specialist `architect` / `investigator` / `reviewer` subagents (`pro` / `inherit`) under zero-collision file ownership contracts.
-- **4-Phase Bugfix Diagnosis & Dynamic Rule Packs:** Structured root-cause isolation plus extensible domain rule packs (e.g., `dlc-erp`).
+- **4-Phase Bugfix Diagnosis & Workspace-Scoped DLC Packs:** Structured root-cause isolation plus opt-in extension rule packs loaded per workspace via `dlc-loader` (`dlc-erp`, `dlc-desktop-devexpress`, `dlc-security`).
 
 ### 4. 🔍 `z-gate` — Asset Discovery, Taint Flow & Unified Pre-Commit Review
 - **Codebase Asset Discovery (`R_REUSE`):** Scans existing utilities and extension methods to stop the agent from re-inventing existing helpers.
 - **Inter-Procedural Taint Analysis (`trace_data_flow`):** Detects SQL injections, shell command executions, and path traversals with early-return guard awareness (`if return`, `ThrowIfNull`).
-- **Unified Pre-Commit Diff Audit (`zgate_review`):** Catches wrapper hell (single-impl interfaces), sync-over-async deadlocks (`.Result`, `.Wait()`), production LOC bloat (excluding test files), cross-platform `dlc-erp` checks, and delegates UI diffs directly to `z-craft`'s canonical Anti-Slop linter.
+- **Unified Pre-Commit Diff Audit (`zgate_review`):** Catches wrapper hell (single-impl interfaces), sync-over-async deadlocks (`.Result`, `.Wait()`), production LOC bloat (excluding test files), workspace-scoped DLC checks via `dlc-loader`, and delegates UI diffs directly to `z-craft`'s canonical Anti-Slop linter.
 
 ### 5. ✨ `z-craft` — Canonical Anti-Slop Linter & UI Craftsmanship
 - **Canonical Anti-AI-Slop Linter (`AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-S1`, `AS-D1..AS-D4`):** Enforces token discipline, flat surfaces, neutral elevation, one-shot compositor motion (`enterprise`/`expressive` GSAP allowlist), inline `anti-slop-ignore` suppressions, git `--diff` scoping, and **WCAG 2.1 AA CSS token contrast math** (`--tokens`).
@@ -202,15 +202,17 @@ Every plugin runs independently over MCP and degrades gracefully when sibling pl
 
 | Component | Type | Version | Focus & Core Capabilities |
 | :--- | :---: | :---: | :--- |
-| [**`z-runtime`**](packages/z-runtime) | **Kernel** | `1.16.0` | **Core Micro-Kernel & Execution Harness:** In-memory EventBus, Service Registry, <1ms Cognitive Router & `orchestrateTask()`, zero-daemon session state/trace, 3-cycle thrash detector, and circuit-broken `Stop` gate. |
-| [**`z-token`**](plugins/z-token) | **Plugin** | `1.16.0` | **Context Diet & Call-Graph:** Sub-2ms shortest-path BFS (`trace_path`), blast radius, AST outline, capped search, and lean build log filter. |
-| [**`z-brain`**](plugins/z-brain) | **Plugin** | `1.16.0` | **Episodic Memory:** Embedded SQLite WAL, hybrid BM25 + Trigram search, code gotchas graph, async harvest queue, automatic edit history + workspace file index, token-capped pre-flight briefs, and one shared per-user database. |
-| [**`z-mind`**](plugins/z-mind) | **Plugin** | `1.16.0` | **Cognitive OS & Invariants:** 58 canonical rules across 6 engineering pillars, 4-phase bug diagnosis, and Net Engineering Value refactor gate. |
-| [**`z-gate`**](plugins/z-gate) | **Plugin** | `1.16.0` | **Safety & Review Gate:** Taint data-flow analysis, helper reuse discovery (`R_REUSE`), pre-commit diff audit, and Git PreToolUse hook. |
-| [**`z-craft`**](plugins/z-craft) | **Plugin** | `1.16.0` | **UI Craftsmanship:** Anti-slop AST linter, 4-state UX micro-spec generator, interactive SVG topology canvas, and vibe time-machine. |
-| [**`z-vision`**](plugins/z-vision) | **Plugin** | `1.16.0` | **Desktop Vision & Agent Arm:** Zero-dependency C# native host, dHash/UIA/WinRT OCR/SoM, auto/virtual/pen/physical actuation, region input-lock HUD, 200-step 1-RPC batching with macros/assertions, and redacted audit log. |
-| [**`z-probe`**](plugins/z-probe) | **Plugin** | `1.16.0` | **Adversarial Risk, Test Matrix & Design Advisor:** Workspace-isolated SQLite PDAG, 7-axis Zwicky + TOCTOU/`finally` detectors, blind challenge envelopes, falsification-first test specs, bug-yield calibration, and opt-in UX/UI Advisory & cross-app Design DNA (`mode: "advisor"`). |
-| [**`dlc-erp`**](extensions/dlc-erp) | **DLC** | `1.16.0` | **ERP Domain Extension:** Financial precision audits (`decimal` vs `double`), WMS handover validation, and SQL `UPDLOCK` enforcement. |
+| [**`z-runtime`**](packages/z-runtime) | **Kernel** | `1.17.0` | **Core Micro-Kernel & Execution Harness:** Shared MCP stdio & SQLite helpers, manifest-resolved `capability-loader` & workspace `dlc-loader`, EventBus, Service Registry, <1ms Cognitive Router & `orchestrateTask()`, and circuit-broken `Stop` gate. |
+| [**`z-token`**](plugins/z-token) | **Plugin** | `1.17.0` | **Context Diet & Call-Graph:** Sub-2ms shortest-path BFS (`trace_path`), blast radius, AST outline, capped search, and lean build log filter. |
+| [**`z-brain`**](plugins/z-brain) | **Plugin** | `1.17.0` | **Episodic Memory:** Embedded SQLite WAL, hybrid BM25 + Trigram search, code gotchas graph, async harvest queue, automatic edit history + workspace file index, token-capped pre-flight briefs, and one shared per-user database. |
+| [**`z-mind`**](plugins/z-mind) | **Plugin** | `1.17.0` | **Cognitive OS & Invariants:** Core engineering invariants across 6 pillars, 4-phase bug diagnosis, and Net Engineering Value refactor gate. |
+| [**`z-gate`**](plugins/z-gate) | **Plugin** | `1.17.0` | **Safety & Review Gate:** Taint data-flow analysis, helper reuse discovery (`R_REUSE`), pre-commit diff audit, and Git/secret PreToolUse hook. |
+| [**`z-craft`**](plugins/z-craft) | **Plugin** | `1.17.0` | **UI Craftsmanship:** Anti-slop AST linter, 4-state UX micro-spec generator, interactive SVG topology canvas, and vibe time-machine. |
+| [**`z-vision`**](plugins/z-vision) | **Plugin** | `1.17.0` | **Desktop Vision & Agent Arm:** Native C#/Rust host routing, dHash/UIA/WinRT OCR/SoM, auto/virtual/pen/physical actuation, region input-lock HUD, 200-step 1-RPC batching with macros/assertions, and redacted audit log. |
+| [**`z-probe`**](plugins/z-probe) | **Plugin** | `1.17.0` | **Adversarial Risk, Test Matrix & Design Advisor:** Workspace-isolated SQLite PDAG, 7-axis Zwicky + TOCTOU/`finally` detectors, blind challenge envelopes, falsification-first test specs, bug-yield calibration, and opt-in UX/UI Advisory & cross-app Design DNA (`mode: "advisor"`). |
+| [**`dlc-erp`**](extensions/dlc-erp) | **DLC** | `1.17.0` | **ERP Domain Extension:** Financial precision audits (`decimal` vs `double`), WMS handover validation, and SQL `UPDLOCK` enforcement. |
+| [**`dlc-desktop-devexpress`**](extensions/dlc-desktop-devexpress) | **DLC** | `1.17.0` | **WinForms / DevExpress Extension:** Detects banned `BindingSource` wiring, `Application.DoEvents` reentrancy, and unmarshaled cross-thread UI mutations. |
+| [**`dlc-security`**](extensions/dlc-security) | **DLC** | `1.17.0` | **App Security Extension:** Blocks unsafe deserialization (`BinaryFormatter`), TLS certificate bypasses, weak crypto hashes/ciphers, and shell/SQL injection sinks. |
 
 ---
 
@@ -325,7 +327,7 @@ All modules are backed by rigorous automated test suites adhering to Level 3+ em
 # Check syntax across all packages & plugins
 npm run check
 
-# Run all 35 test suites (900+ passing assertions)
+# Run all 41 test suites (900+ passing assertions)
 npm test
 
 # Run 8-scenario Execution Harness A/B evaluation (off vs warn vs enforce)
