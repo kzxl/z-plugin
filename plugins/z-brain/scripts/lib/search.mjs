@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDb } from './db.mjs';
+import { loadRuntimeModule } from './capability-loader.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SYNONYMS_PATH = path.resolve(__dirname, '..', '..', 'data', 'synonyms.json');
+const dlcLoader = await loadRuntimeModule('dlc-loader.mjs', { from: import.meta.url });
 
-let _cachedSynonyms = null;
+const _cachedSynonymsByCwd = new Map();
+const _cachedConceptsByCwd = new Map();
 
 // Per-DB semantic index cache (invalidated when active atom count or max id/updated_at changes)
 const _semanticIndexCache = new WeakMap();
@@ -60,7 +63,7 @@ const RAW_CONCEPT_LEXICON = [
     id: 'sqlite_wal',
     weight: 1.4,
     terms: [
-      'sqlite', 'wal', 'sqlite busy', 'busy timeout', 'database is locked', 'litesql'
+      'sqlite', 'wal', 'sqlite busy', 'busy timeout', 'database is locked'
     ]
   },
   {
@@ -171,60 +174,6 @@ const RAW_CONCEPT_LEXICON = [
     ]
   },
   {
-    id: 'order_entity',
-    weight: 1.1,
-    terms: [
-      'order', 'orders', 'cancelorder', 'don hang', 'don'
-    ]
-  },
-  {
-    id: 'order_cancel',
-    weight: 1.4,
-    terms: [
-      'cancel', 'cancelled', 'canceled', 'cancellation', 'cancelorder',
-      'huy', 'huy don', 'huy don hang'
-    ]
-  },
-  {
-    id: 'inventory_stock',
-    weight: 1.15,
-    terms: [
-      'inventory', 'stock', 'on hand', 'negative', 'lot',
-      'ton kho', 'hang trong kho', 'hang hoa', 'hang', 'kho', 'am kho', 'so luong'
-    ]
-  },
-  {
-    id: 'stock_reservation',
-    weight: 1.45,
-    terms: [
-      'reservation', 'reserve', 'reserved', 'release', 'locked', 'hold',
-      'giu cho', 'giu hang', 'bi giu', 'dat cho', 'tam giu', 'giai phong'
-    ]
-  },
-  {
-    id: 'barcode_scanner',
-    weight: 1.5,
-    terms: [
-      'barcode', 'scanner', 'scan', 'debounce', 'double enters', 'double', 'twice', 'trailing enter',
-      'ma vach', 'quet ma vach', 'quet', 'hai lan', '2 lan', 'nhap dup', 'bi tru hai lan', 'tru hai lan'
-    ]
-  },
-  {
-    id: 'goods_receipt',
-    weight: 1.35,
-    terms: [
-      'goods receipt', 'receipt', 'phieu nhap', 'nhap kho', 'duyet phieu'
-    ]
-  },
-  {
-    id: 'warehouse_ledger',
-    weight: 1.3,
-    terms: [
-      'warehouse', 'transfer', 'ledger', 'sync', 'debit', 'credit',
-      'chuyen kho', 'so cai', 'dong bo'
-    ]
-  },
-  {
     id: 'memory_atom',
     weight: 1.25,
     terms: [
@@ -319,23 +268,43 @@ const RAW_CONCEPT_LEXICON = [
   }
 ];
 
-const CONCEPT_LEXICON = RAW_CONCEPT_LEXICON.map((c) => ({
-  id: c.id,
-  weight: c.weight,
-  terms: [...new Set(c.terms.map(normalizeText).filter(Boolean))]
-}));
+function compileConceptEntries(rawEntries) {
+  return (rawEntries || []).map((c) => ({
+    id: c.id,
+    weight: c.weight,
+    terms: [...new Set((c.terms || []).map(normalizeText).filter(Boolean))]
+  }));
+}
+
+const CORE_CONCEPT_LEXICON = compileConceptEntries(RAW_CONCEPT_LEXICON);
+
+export function getConceptLexicon(cwd = process.cwd()) {
+  const key = path.resolve(cwd || process.cwd());
+  if (_cachedConceptsByCwd.has(key)) return _cachedConceptsByCwd.get(key);
+  let merged = CORE_CONCEPT_LEXICON;
+  if (dlcLoader?.loadDlcConcepts) {
+    try {
+      const extConcepts = dlcLoader.loadDlcConcepts({ cwd: key });
+      if (Array.isArray(extConcepts) && extConcepts.length > 0) {
+        merged = [...CORE_CONCEPT_LEXICON, ...compileConceptEntries(extConcepts)];
+      }
+    } catch {}
+  }
+  _cachedConceptsByCwd.set(key, merged);
+  return merged;
+}
 
 /**
  * Extract normalized engineering concepts present in text.
  * Uses padded word-boundary substring checks (` ${term} `) for zero-regex speed and precision.
  */
-export function extractConcepts(text) {
+export function extractConcepts(text, cwd = process.cwd()) {
   const norm = normalizeText(text);
   const matched = new Map();
   if (!norm) return matched;
   const padded = ` ${norm} `;
 
-  for (const concept of CONCEPT_LEXICON) {
+  for (const concept of getConceptLexicon(cwd)) {
     let hitCount = 0;
     for (const term of concept.terms) {
       if (padded.includes(` ${term} `)) {
@@ -501,23 +470,20 @@ function getSemanticIndex(db, includeSuperseded = false) {
   return dbCache;
 }
 
-export function reloadSynonymsDictionary(customPath = null) {
-  _cachedSynonyms = null;
-  return getSynonymsDictionary(customPath);
+export function reloadSynonymsDictionary(customPath = null, cwd = process.cwd()) {
+  _cachedSynonymsByCwd.clear();
+  _cachedConceptsByCwd.clear();
+  return getSynonymsDictionary(customPath, cwd);
 }
 
-export function getSynonymsDictionary(customPath = null) {
-  if (_cachedSynonyms && !customPath) return _cachedSynonyms;
+export function getSynonymsDictionary(customPath = null, cwd = process.cwd()) {
+  const cacheKey = path.resolve(cwd || process.cwd());
+  if (!customPath && _cachedSynonymsByCwd.has(cacheKey)) {
+    return _cachedSynonymsByCwd.get(cacheKey);
+  }
   const dictPath = customPath || process.env.ZBRAIN_SYNONYMS_PATH || DEFAULT_SYNONYMS_PATH;
   let dict = {
-    "ton kho": ["inventory", "stock", "ton_kho", "lot"],
-    "tồn kho": ["inventory", "stock", "ton_kho", "lot"],
-    "inventory": ["stock", "ton_kho", "lot", "tồn kho"],
-    "deadlock": ["result", "sync-over-async", "configureawait", "wait"],
-    "don hang": ["order", "don_hang", "sales"],
-    "đơn hàng": ["order", "don_hang", "sales"],
-    "phieu nhap": ["goods_receipt", "purchase_order", "phieu_nhap"],
-    "phiếu nhập": ["goods_receipt", "purchase_order", "phieu_nhap"]
+    "deadlock": ["result", "sync-over-async", "configureawait", "wait"]
   };
   try {
     if (fs.existsSync(dictPath)) {
@@ -525,44 +491,23 @@ export function getSynonymsDictionary(customPath = null) {
     }
   } catch {}
 
-  // Auto-merge contributed synonyms from installed DLC extensions
-  if (!customPath) {
-    const extDir = path.resolve(__dirname, '..', '..', '..', '..', 'extensions');
-    if (fs.existsSync(extDir)) {
-      try {
-        const entries = fs.readdirSync(extDir, { withFileTypes: true });
-        for (const ent of entries) {
-          if (ent.isDirectory() && ent.name.startsWith('dlc-')) {
-            const manifestPath = path.join(extDir, ent.name, 'z-plugin.manifest.json');
-            if (fs.existsSync(manifestPath)) {
-              try {
-                const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-                if (manifest.contributions?.synonyms) {
-                  const synFile = path.resolve(extDir, ent.name, manifest.contributions.synonyms);
-                  if (fs.existsSync(synFile)) {
-                    const extSyns = JSON.parse(fs.readFileSync(synFile, 'utf8'));
-                    Object.assign(dict, extSyns);
-                  }
-                }
-              } catch {}
-            }
-          }
-        }
-      } catch {}
-    }
+  // Auto-merge contributed synonyms from workspace-allowed DLC extensions
+  if (!customPath && dlcLoader?.loadDlcSynonyms) {
+    try {
+      Object.assign(dict, dlcLoader.loadDlcSynonyms({ cwd: cacheKey }));
+    } catch {}
   }
 
-  _cachedSynonyms = dict;
-  return _cachedSynonyms;
+  if (!customPath) {
+    _cachedSynonymsByCwd.set(cacheKey, dict);
+  }
+  return dict;
 }
 
 export function detectCurrentProject(cwd = process.cwd()) {
   try {
     const base = path.basename(cwd).toLowerCase().replace(/[^a-z0-9_\-]/g, '_');
     if (base && !['repos', 'source', 'desktop', 'documents', 'c', 'e'].includes(base)) {
-      if (base.includes('erp')) return 'erp';
-      if (base.includes('zero_universe') || base.includes('zerouniverse')) return 'zero_universe';
-      if (base.includes('z-plugin') || base.includes('zplugin')) return 'z-plugin';
       return base;
     }
   } catch {}

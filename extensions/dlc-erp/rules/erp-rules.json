@@ -61,10 +61,9 @@
       "order",
       "pricing",
       "packaging",
-      "nkdg",
       "erp"
     ],
-    "summary": "Sales & Packaging Flow: Deterministic price and discount calculation decoupled from UI, mandatory approval gate before warehouse stock-out, selective packing log (NKDG) generation, immutable audit journaling."
+    "summary": "Sales & Packaging Flow: Deterministic price and discount calculation decoupled from UI, mandatory approval gate before warehouse stock-out, selective packing log generation, immutable audit journaling."
   },
   "R_DOMAIN_AUTH": {
     "title": "ERP Enterprise RBAC & Data Tenancy",

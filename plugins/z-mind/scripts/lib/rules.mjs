@@ -1,37 +1,9 @@
 /**
  * Engineering Invariants & Standards Dictionary for Z-Mind
- * Complete SSoT containing 56 rules categorized across 6 engineering pillars.
+ * Core SSoT containing 54 domain-agnostic rules across 6 engineering pillars (extensible via DLC domain packs).
  */
 
 export const ENGINEERING_RULES = {
-  "R_DOMAIN_FIN": {
-    "title": "ERP Finance & Accounting Invariants",
-    "category": "domain",
-    "tags": [
-        "finance",
-        "accounting",
-        "period-lock",
-        "double-entry",
-        "tax",
-        "rounding",
-        "ledger"
-    ],
-    "summary": "ERP Finance: Strict accounting period lock (strictly no retroactive edits to closed financial periods), double-entry balance verification (Total Debit == Total Credit on all posted vouchers), currency rounding discipline, and immutable posted general ledger transactions."
-},
-  "R_DOMAIN_WMS": {
-    "title": "ERP Warehouse Management & Stock Handover",
-    "category": "domain",
-    "tags": [
-        "wms",
-        "warehouse",
-        "handover",
-        "location",
-        "bin",
-        "transfer",
-        "two-step"
-    ],
-    "summary": "ERP WMS & Handover: Strict 2-step transfer gate (Dispatched -> In-Transit -> Received), bin/location capacity validation before storage assignment, and mandatory physical handover acknowledgment before stock ledger debit/credit."
-},
   "R_CORE": {
     "title": "Universal Core & SOLID",
     "category": "invariants",
@@ -83,18 +55,16 @@ export const ENGINEERING_RULES = {
     "summary": "C# .NET: Modern C# syntax, Task/async naming suffixes (e.g. GetListAsync), pattern matching, native ArgumentNullException, <=40 lines/method, strong typing."
   },
   "R_WPF": {
-    "title": "WinForms & WPF ERP Architecture",
+    "title": "WinForms & WPF Desktop Architecture",
     "category": "lang",
     "tags": [
       "wpf",
       "winforms",
       "desktop",
-      "devexpress",
       "ui",
-      "csharp",
-      "erp"
+      "csharp"
     ],
-    "summary": "WinForms/WPF ERP: STRICTLY NO BindingSource. BaseForm/XtraForm pattern, RunAfterShown delegate initialization, PopulateControls/CollectData 1-way manual mapping, safe async void exception catching."
+    "summary": "WinForms/WPF Desktop: Separate UI from business logic (MVVM/MVP), marshal cross-thread UI updates via Dispatcher.InvokeAsync/BeginInvoke, wrap batch grid/list updates in BeginUpdate/EndUpdate, handle async event exceptions safely, and dispose unmanaged handles explicitly."
   },
   "R_API": {
     "title": "Clean Architecture Web API",
@@ -119,7 +89,7 @@ export const ENGINEERING_RULES = {
       "channels",
       "goroutines"
     ],
-    "summary": "Go: Goroutines, Channels, GoFlow toolkit, errgroup, typed worker pools (PoolWithFunc), explicit error handling, interface segregation."
+    "summary": "Go: Goroutines, Channels, errgroup, bounded worker pools, explicit error handling, interface segregation."
   },
   "R_PHP": {
     "title": "Modern PHP 8+ Standards",
@@ -130,7 +100,7 @@ export const ENGINEERING_RULES = {
       "laravel",
       "psr"
     ],
-    "summary": "PHP 8+: strict_types=1, PSR-4 autoloading, PDO parameterized queries (LiteORM CLI), JWT/Crypto security, thin controllers."
+    "summary": "PHP 8+: strict_types=1, PSR-4 autoloading, PDO parameterized queries, JWT/Crypto security, thin controllers."
   },
   "R_DB": {
     "title": "Database Reliability & Query Safety",
@@ -591,57 +561,6 @@ export const ENGINEERING_RULES = {
     ],
     "summary": "Asset-First Discovery & Zero-Redundancy Reuse: STRICTLY FORBID writing hand-rolled utility logic, custom helper classes, or duplicate extension methods without first surveying the repository. Before implementing any utility, parsing, formatting, or common business operation, the agent MUST grep the codebase for existing helpers (Helpers/, Extensions/, Utils/, Common/, Constants/). Reuse and compose existing project assets first. Writing redundant code when a project helper or standard library API already exists is an immediate regression."
   },
-  "R_DOMAIN_INV": {
-    "title": "ERP Inventory & Warehouse Invariants",
-    "category": "domain",
-    "tags": [
-      "inventory",
-      "warehouse",
-      "erp",
-      "stock",
-      "locking",
-      "fifo"
-    ],
-    "summary": "Inventory & Warehouse Invariants: Strict physical vs ledger reconciliation, transactional row-level stock locks (UPDLOCK, ROWLOCK), FIFO/LIFO ledger immutability, zero negative inventory unless explicit backorder configuration, atomic lot reservations."
-  },
-  "R_DOMAIN_PROD": {
-    "title": "ERP Production & Lot Traceability",
-    "category": "domain",
-    "tags": [
-      "production",
-      "manufacturing",
-      "lot",
-      "serial",
-      "traceability",
-      "bom"
-    ],
-    "summary": "Production & Lot Traceability: End-to-end Lot/Serial traceability across BOM stages, immutable process sign-offs, ticket-to-journal stage transitions, zero unverified scrap or material substitution, continuous defect logging."
-  },
-  "R_DOMAIN_SALES": {
-    "title": "ERP Sales Order & Packaging Flow",
-    "category": "domain",
-    "tags": [
-      "sales",
-      "order",
-      "pricing",
-      "packaging",
-      "nkdg",
-      "erp"
-    ],
-    "summary": "Sales & Packaging Flow: Deterministic price and discount calculation decoupled from UI, mandatory approval gate before warehouse stock-out, selective packing log (NKDG) generation, immutable audit journaling."
-  },
-  "R_DOMAIN_AUTH": {
-    "title": "ERP Enterprise RBAC & Data Tenancy",
-    "category": "domain",
-    "tags": [
-      "auth",
-      "rbac",
-      "permission",
-      "security",
-      "row-level-security"
-    ],
-    "summary": "Enterprise RBAC & Data Sovereignty: 2-tier authorization matrix (Feature-Action CRUD/Export/Approve + Row-Level Security tenancy filters), client UI signal delegation vs backend hard authorization filters, least-privilege service delegation."
-  },
   "R_VER": {
     "title": "Semantic Versioning & Release Governance",
     "category": "ops",
@@ -787,13 +706,7 @@ export function auditPlan(text) {
     checks.push({ check: "Zero-Trust Empirical Proof (R_PROOF)", passed: true });
   }
 
-  // 4. WinForms BindingSource violation (R_WPF)
-  if (/BindingSource/i.test(text)) {
-    warnings.push("WinForms/WPF invariant violation: STRICTLY NO BindingSource. Use BaseForm/XtraForm with PopulateControls/CollectData manual mapping (R_WPF).");
-    checks.push({ check: "WinForms No BindingSource (R_WPF)", passed: false });
-  }
-
-  // 5. Raw SQL concatenation or unparameterized queries (R_DB, R_SEC_STD)
+  // 4. Raw SQL concatenation or unparameterized queries (R_DB, R_SEC_STD)
   if (/SELECT\s+.*\+\s*\$/i.test(text) || /\$\"SELECT\s+.*\{/i.test(text) || /SELECT\s+.*\+\s*[a-zA-Z0-9_]+/i.test(text)) {
     warnings.push("Potential SQL injection vulnerability: Parameterized queries ONLY (R_DB, R_SEC_STD).");
     checks.push({ check: "Database Parameterized Query Safety (R_DB)", passed: false });

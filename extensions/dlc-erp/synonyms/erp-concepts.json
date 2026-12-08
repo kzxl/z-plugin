@@ -1,0 +1,56 @@
+[
+  {
+    "id": "order_entity",
+    "weight": 1.1,
+    "terms": [
+      "order", "orders", "cancelorder", "don hang", "don"
+    ]
+  },
+  {
+    "id": "order_cancel",
+    "weight": 1.4,
+    "terms": [
+      "cancel", "cancelled", "canceled", "cancellation", "cancelorder",
+      "huy", "huy don", "huy don hang"
+    ]
+  },
+  {
+    "id": "inventory_stock",
+    "weight": 1.15,
+    "terms": [
+      "inventory", "stock", "on hand", "negative", "lot",
+      "ton kho", "hang trong kho", "hang hoa", "hang", "kho", "am kho", "so luong"
+    ]
+  },
+  {
+    "id": "stock_reservation",
+    "weight": 1.45,
+    "terms": [
+      "reservation", "reserve", "reserved", "release", "locked", "hold",
+      "giu cho", "giu hang", "bi giu", "dat cho", "tam giu", "giai phong"
+    ]
+  },
+  {
+    "id": "barcode_scanner",
+    "weight": 1.5,
+    "terms": [
+      "barcode", "scanner", "scan", "debounce", "double enters", "double", "twice", "trailing enter",
+      "ma vach", "quet ma vach", "quet", "hai lan", "2 lan", "nhap dup", "bi tru hai lan", "tru hai lan"
+    ]
+  },
+  {
+    "id": "goods_receipt",
+    "weight": 1.35,
+    "terms": [
+      "goods receipt", "receipt", "phieu nhap", "nhap kho", "duyet phieu"
+    ]
+  },
+  {
+    "id": "warehouse_ledger",
+    "weight": 1.3,
+    "terms": [
+      "warehouse", "transfer", "ledger", "sync", "debit", "credit",
+      "chuyen kho", "so cai", "dong bo"
+    ]
+  }
+]

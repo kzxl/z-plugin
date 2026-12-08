@@ -74,7 +74,6 @@ export function auditDiff({ diff = '', commitMessage = '', cwd = process.cwd(), 
   }
 
   // 5. Invariant Checks on Added Lines
-  let flaggedBindingSource = false;
   let flaggedSqlConcat = false;
   let flaggedSelfPraise = false;
   let flaggedAntiSlop = false;
@@ -82,14 +81,7 @@ export function auditDiff({ diff = '', commitMessage = '', cwd = process.cwd(), 
   for (const lineObj of parsed.addedLines) {
     const code = lineObj.code;
 
-    // A. WinForms / WPF BindingSource Violation (R_WPF)
-    if (!flaggedBindingSource && /BindingSource\b/i.test(code)) {
-      warnings.push(`WinForms/WPF invariant violation: STRICTLY NO BindingSource. Use BaseForm with PopulateControls/CollectData manual mapping (R_WPF). File: ${lineObj.file}`);
-      checks.push({ check: "No BindingSource (R_WPF)", passed: false });
-      flaggedBindingSource = true;
-    }
-
-    // B. SQL Concatenation Injection (R_DB)
+    // A. SQL Concatenation Injection (R_DB)
     if (!flaggedSqlConcat && (/SELECT\s+.*\+\s*[$a-zA-Z0-9_]/i.test(code) || /\$\"SELECT\s+.*\{/i.test(code))) {
       warnings.push(`SQL concatenation vulnerability detected: Parameterized queries ONLY (R_DB). File: ${lineObj.file}`);
       checks.push({ check: "Database Parameterized Query Safety (R_DB)", passed: false });

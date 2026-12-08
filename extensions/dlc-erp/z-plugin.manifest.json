@@ -22,6 +22,7 @@
       "./rules/erp-rules.json"
     ],
     "synonyms": "./synonyms/erp-synonyms.json",
+    "concepts": "./synonyms/erp-concepts.json",
     "gateChecks": [
       {
         "id": "ERP-DECIMAL",

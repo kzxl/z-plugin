@@ -20,7 +20,7 @@ This reference provides production-ready code snippets and direct architectural 
 ```csharp
 using System.Drawing;
 
-namespace AgentOption.UI.WinForms
+namespace App.UI.WinForms
 {
     public static class EnterpriseTheme
     {
@@ -270,7 +270,7 @@ export function EnterpriseTable<T>({ columns, data }: TableProps<T>) {
 ## 4. MOBILE (ANDROID JETPACK COMPOSE) MAPPING
 
 ```kotlin
-package com.agentoption.ui.theme
+package com.app.ui.theme
 
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.graphics.Color

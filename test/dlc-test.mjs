@@ -8,12 +8,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import cp from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { ZRuntime } from '../packages/z-runtime/src/index.mjs';
-import { registerLineReviewer, reviewCode } from '../plugins/z-gate/scripts/lib/code-reviewer.mjs';
+import {
+  ZRuntime,
+  parseWorkspaceExtensions,
+  discoverDlcExtensions,
+  loadDlcRules,
+  loadDlcSynonyms,
+  loadDlcConcepts,
+} from '../packages/z-runtime/src/index.mjs';
+import { registerLineReviewer, reviewCode, clearCustomLineReviewers } from '../plugins/z-gate/scripts/lib/code-reviewer.mjs';
+import { evaluateGitGuard } from '../plugins/z-gate/scripts/git-guard.mjs';
 import { scaffoldDlc, validateDlc, listDlcs } from '../tools/dlc-cli.mjs';
-import dlcErp, { rules, synonyms, gateChecks, activateDlc } from '../extensions/dlc-erp/index.mjs';
+import dlcErp, { rules, synonyms, concepts, gateChecks, activateDlc } from '../extensions/dlc-erp/index.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -40,7 +49,9 @@ ok(manifest.extends && manifest.extends.plugin === 'z-mind', 'extends z-mind plu
 ok(manifest.extends.slot === 'domain-rules', 'extends domain-rules slot');
 ok(manifest.contributions && Array.isArray(manifest.contributions.rules), 'declares contributed rules');
 ok(manifest.contributions.synonyms, 'declares contributed synonyms');
+ok(manifest.contributions.concepts, 'declares contributed concepts');
 ok(manifest.contributions.gateChecks.length === 2, 'declares 2 contributed gate checks');
+ok(Array.isArray(concepts) && concepts.length === 7, `contains 7 canonical ERP concepts (got: ${concepts.length})`);
 
 console.log('dlc-erp: domain rules and bilingual synonyms dictionary');
 
@@ -135,5 +146,87 @@ ok(scaffoldValidation.dlcId === 'dlc-security', 'scaffolded DLC validated as dlc
 
 // Cleanup temporary folder
 fs.rmSync(tempDlcDir, { recursive: true, force: true });
+
+console.log('dlc-loader: workspace scoping & git-guard pre-commit DLC integration');
+
+const scopeWsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dlc-scope-ws-'));
+try {
+  // Missing .project-rule.md -> null (allow all installed)
+  ok(parseWorkspaceExtensions(scopeWsRoot) === null, 'missing .project-rule.md returns null');
+
+  // extensions: [dlc-erp]
+  const wsAllowed = path.join(scopeWsRoot, 'ws-erp');
+  fs.mkdirSync(wsAllowed, { recursive: true });
+  fs.writeFileSync(path.join(wsAllowed, '.project-rule.md'), '---\nextensions: [dlc-erp]\n---\n', 'utf8');
+  const setAllowed = parseWorkspaceExtensions(wsAllowed);
+  ok(setAllowed instanceof Set && setAllowed.has('dlc-erp') && setAllowed.size === 1, 'parses extensions: [dlc-erp]');
+  ok(discoverDlcExtensions({ cwd: wsAllowed }).some((e) => e.id === 'dlc-erp'), 'discovers dlc-erp when allowed');
+  ok(Object.keys(loadDlcRules({ cwd: wsAllowed })).length === 6, 'loads 6 ERP rules when allowed');
+  ok(Boolean(loadDlcSynonyms({ cwd: wsAllowed })['tồn kho']), 'loads ERP synonyms when allowed');
+  ok(loadDlcConcepts({ cwd: wsAllowed }).length === 7, 'loads 7 ERP concepts when allowed');
+
+  // extensions: [] and extensions: none -> empty Set
+  const wsDisabled = path.join(scopeWsRoot, 'ws-empty');
+  fs.mkdirSync(wsDisabled, { recursive: true });
+  fs.writeFileSync(path.join(wsDisabled, '.project-rule.md'), 'extensions: []\n', 'utf8');
+  const setDisabled = parseWorkspaceExtensions(wsDisabled);
+  ok(setDisabled instanceof Set && setDisabled.size === 0, 'parses extensions: [] as empty Set');
+  ok(discoverDlcExtensions({ cwd: wsDisabled }).length === 0, 'discovers 0 DLCs when extensions: []');
+  ok(Object.keys(loadDlcRules({ cwd: wsDisabled })).length === 0, 'loads 0 DLC rules when extensions: []');
+  ok(Object.keys(loadDlcSynonyms({ cwd: wsDisabled })).length === 0, 'loads 0 DLC synonyms when extensions: []');
+  ok(loadDlcConcepts({ cwd: wsDisabled }).length === 0, 'loads 0 DLC concepts when extensions: []');
+
+  const wsNone = path.join(scopeWsRoot, 'ws-none');
+  fs.mkdirSync(wsNone, { recursive: true });
+  fs.writeFileSync(path.join(wsNone, '.project-rule.md'), 'extensions: none\n', 'utf8');
+  const setNone = parseWorkspaceExtensions(wsNone);
+  ok(setNone instanceof Set && setNone.size === 0, 'parses extensions: none as empty Set');
+
+  const wsAll = path.join(scopeWsRoot, 'ws-all');
+  fs.mkdirSync(wsAll, { recursive: true });
+  fs.writeFileSync(path.join(wsAll, '.project-rule.md'), 'extensions: all\n', 'utf8');
+  ok(parseWorkspaceExtensions(wsAll) === null, 'parses extensions: all as null');
+
+  // git-guard evaluateGitGuard on staged ERP-DECIMAL diff
+  const gitRepo = path.join(scopeWsRoot, 'git-erp');
+  fs.mkdirSync(gitRepo, { recursive: true });
+  const git = (...args) => cp.execFileSync('git', args, { cwd: gitRepo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  git('init');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test User');
+  fs.writeFileSync(path.join(gitRepo, 'OrderLine.cs'), 'public class OrderLine {}\n', 'utf8');
+  git('add', 'OrderLine.cs');
+  git('commit', '-m', 'chore: init');
+
+  fs.writeFileSync(
+    path.join(gitRepo, 'OrderLine.cs'),
+    'public class OrderLine {\n    public double UnitPrice { get; set; }\n}\n',
+    'utf8'
+  );
+  git('add', 'OrderLine.cs');
+
+  fs.writeFileSync(path.join(gitRepo, '.project-rule.md'), 'extensions: [dlc-erp]\n', 'utf8');
+  const guardWithErp = await evaluateGitGuard(
+    { cwd: gitRepo },
+    'run_command',
+    { CommandLine: 'git commit -m "feat(order): add unit price"' }
+  );
+  ok(
+    guardWithErp?.decision === 'ask' &&
+      guardWithErp.reason.includes('ERP Financial Precision'),
+    'git-guard catches staged ERP-DECIMAL violation when dlc-erp is enabled'
+  );
+
+  fs.writeFileSync(path.join(gitRepo, '.project-rule.md'), 'extensions: []\n', 'utf8');
+  const guardWithoutErp = await evaluateGitGuard(
+    { cwd: gitRepo },
+    'run_command',
+    { CommandLine: 'git commit -m "feat(order): add unit price"' }
+  );
+  clearCustomLineReviewers();
+  ok(guardWithoutErp === null, 'git-guard emits 0 ERP warnings when extensions: []');
+} finally {
+  fs.rmSync(scopeWsRoot, { recursive: true, force: true });
+}
 
 console.log('\nall dlc-erp and dlc-cli tests passed!');

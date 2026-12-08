@@ -58,6 +58,7 @@
           ]
         },
         "synonyms": { "type": "string" },
+        "concepts": { "type": "string" },
         "gateChecks": {
           "type": "array",
           "items": {

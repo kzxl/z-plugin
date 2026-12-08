@@ -1,5 +1,5 @@
 // Comprehensive test suite for z-mind cognitive engineering plugin
-import { queryRules, auditPlan } from "../plugins/z-mind/scripts/lib/rules.mjs";
+import { queryRules, auditPlan, registerRulesPack } from "../plugins/z-mind/scripts/lib/rules.mjs";
 import { detectProject, bootstrapProjectRule } from "../plugins/z-mind/scripts/lib/bootstrap.mjs";
 import { synthesizePlan } from "../plugins/z-mind/scripts/lib/plan-generator.mjs";
 import { auditArchitecture } from "../plugins/z-mind/scripts/lib/arch-doctor.mjs";
@@ -17,7 +17,7 @@ function ok(cond, msg) {
 
 console.log("z-mind: rules catalog coverage");
 const allRules = queryRules("all");
-ok(allRules.length === 60, `all 60 canonical rules loaded (verified: ${allRules.length})`);
+ok(allRules.length === 54, `all 54 core domain-agnostic rules loaded (verified: ${allRules.length})`);
 
 // Category queries
 const invariants = queryRules("invariants");
@@ -32,11 +32,18 @@ ok(archRules.length === 8, `architecture category has 8 rules (got: ${archRules.
 const cogRules = queryRules("cognition");
 ok(cogRules.length === 10, `cognition category has 10 rules (got: ${cogRules.length})`);
 
-const domainRules = queryRules("domain");
-ok(domainRules.length === 7, `domain category has 7 rules (got: ${domainRules.length})`);
+const coreDomainRules = queryRules("domain");
+ok(coreDomainRules.length === 1 && coreDomainRules[0].code === "R_DB", `core domain category has only R_DB (got: ${coreDomainRules.length})`);
 
 const opsRules = queryRules("ops");
 ok(opsRules.length === 12, `ops category has 12 rules (got: ${opsRules.length})`);
+
+// Dynamic DLC extension rules loading
+const erpRulesData = JSON.parse(fs.readFileSync(path.resolve("extensions/dlc-erp/rules/erp-rules.json"), "utf8"));
+registerRulesPack(erpRulesData);
+ok(queryRules("all").length === 60, `60 total rules loaded after dlc-erp pack (verified: ${queryRules("all").length})`);
+const domainRules = queryRules("domain");
+ok(domainRules.length === 7, `domain category has 7 rules with dlc-erp (got: ${domainRules.length})`);
 
 console.log("z-mind: keyword & tag queries");
 const csRules = queryRules("csharp");
@@ -79,7 +86,7 @@ const bindingSourcePlan = auditPlan(`
 feat(ui): bind customer grid with BindingSource
 - Write test in CustomerViewTests.cs
 `);
-ok(bindingSourcePlan.warnings.some(w => w.includes("R_WPF")), "BindingSource caught by R_WPF");
+ok(!bindingSourcePlan.warnings.some(w => w.includes("BindingSource")), "core auditPlan does not reject standard WinForms BindingSource");
 
 const sqlConcatPlan = auditPlan(`
 feat(rep): dynamic query via SELECT * FROM Orders + id

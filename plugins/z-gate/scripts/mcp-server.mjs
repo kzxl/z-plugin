@@ -17,6 +17,7 @@ import { reviewCode, registerLineReviewer } from './lib/code-reviewer.mjs';
 import { formatReviewReport } from './lib/review-formatter.mjs';
 import { installPreCommitHook } from './lib/git-hook.mjs';
 import { startMcpServer } from './lib/mcp-stdio.mjs';
+import { loadRuntimeModule } from './lib/capability-loader.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -29,44 +30,13 @@ try {
 } catch {}
 
 async function autoLoadExtensions() {
-  const homeDir = os.homedir();
-  const candidateDirs = [
-    path.resolve(__dirname, '..', '..', '..', 'extensions'),
-    path.resolve(homeDir, '.gemini', 'config', 'extensions'),
-    path.resolve(homeDir, '.zcode', 'extensions')
-  ];
-
-  for (const extDir of candidateDirs) {
-    if (fs.existsSync(extDir)) {
-      try {
-        const entries = fs.readdirSync(extDir, { withFileTypes: true });
-        for (const ent of entries) {
-          if (ent.isDirectory() && ent.name.startsWith('dlc-')) {
-            const manifestPath = path.join(extDir, ent.name, 'z-plugin.manifest.json');
-            if (fs.existsSync(manifestPath)) {
-              try {
-                const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-                if (manifest.contributions?.gateChecks) {
-                  const entryFile = path.resolve(extDir, ent.name, manifest.main || 'index.mjs');
-                  if (fs.existsSync(entryFile)) {
-                    const dlcModule = await import(pathToFileURL(entryFile).href);
-                    if (dlcModule.gateChecks) {
-                      for (const gc of manifest.contributions.gateChecks) {
-                        const fn = dlcModule.gateChecks[gc.handler];
-                        if (typeof fn === 'function') {
-                          registerLineReviewer(fn);
-                        }
-                      }
-                    }
-                  }
-                }
-              } catch {}
-            }
-          }
-        }
-      } catch {}
+  try {
+    const dlcMod = await loadRuntimeModule('dlc-loader.mjs', { from: import.meta.url });
+    if (dlcMod?.loadDlcGateChecks) {
+      const checks = await dlcMod.loadDlcGateChecks({ cwd: process.cwd() });
+      for (const fn of checks) registerLineReviewer(fn);
     }
-  }
+  } catch {}
 }
 
 autoLoadExtensions().catch(() => {});

@@ -33,6 +33,14 @@ export {
   detectThrashLoop,
   evaluateStopGate,
 } from './harness-gate.mjs';
+export {
+  parseWorkspaceExtensions,
+  discoverDlcExtensions,
+  loadDlcRules,
+  loadDlcSynonyms,
+  loadDlcConcepts,
+  loadDlcGateChecks,
+} from './dlc-loader.mjs';
 
 import { EventBus } from './event-bus.mjs';
 import { defaultServiceRegistry, autoBootstrapCoreServices } from './service-registry.mjs';

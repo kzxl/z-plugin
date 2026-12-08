@@ -3,7 +3,7 @@
   "id": "z-gate",
   "name": "Z-Gate Unified Quality & Code Review Gate",
   "version": "1.16.0",
-  "description": "Unified quality, security and code review gate: NEV audit, wrapper hell check, helper discovery, and ERP domain invariants.",
+  "description": "Unified quality, security and code review gate: NEV audit, wrapper hell check, helper discovery, and extensible domain linters.",
   "author": "kzxl",
   "license": "MIT",
   "kind": "domain-module",

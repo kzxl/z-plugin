@@ -18,7 +18,7 @@ function ok(cond, msg) {
 const { parseDiff } = await import("../plugins/z-gate/scripts/lib/diff-parser.mjs");
 const { findHelpers } = await import("../plugins/z-gate/scripts/lib/helper-discovery.mjs");
 const { auditDiff } = await import("../plugins/z-gate/scripts/lib/nev-auditor.mjs");
-const { reviewCode } = await import("../plugins/z-gate/scripts/lib/code-reviewer.mjs");
+const { reviewCode, registerLineReviewer, clearCustomLineReviewers } = await import("../plugins/z-gate/scripts/lib/code-reviewer.mjs");
 const { formatReviewReport } = await import("../plugins/z-gate/scripts/lib/review-formatter.mjs");
 const { installPreCommitHook } = await import("../plugins/z-gate/scripts/lib/git-hook.mjs");
 
@@ -152,8 +152,8 @@ const audit3 = auditDiff({
   commitMessage: "feat(order): clean optimal fix",
   cwd: tempRepo
 });
-ok(!audit3.passed, "audit fails on BindingSource and SQL concatenation");
-ok(audit3.warnings.some(w => w.includes("BindingSource")), "caught BindingSource violation (R_WPF)");
+ok(!audit3.passed, "audit fails on SQL concatenation");
+ok(!audit3.warnings.some(w => w.includes("BindingSource")), "core auditDiff does not impose project-specific BindingSource ban");
 ok(audit3.warnings.some(w => w.includes("SQL concatenation") || w.includes("SQL injection")), "caught SQL concat (R_DB)");
 ok(audit3.warnings.some(w => w.includes("self-praise") || w.includes("optimal")), "caught subjective word in commit (R_PROOF)");
 
@@ -230,8 +230,8 @@ const cleanReview = await reviewCode({
 ok(cleanReview.status === "PASS", "clean review passes");
 ok(cleanReview.score === 100, `clean score is 100 (got: ${cleanReview.score})`);
 
-// 4. ERP Domain & Concurrency Hazards (v1.1.0 R_ERP_GATE)
-console.log("z-gate: ERP domain & financial precision review (v1.1.0)");
+// 4. ERP Domain & Concurrency Hazards via extensions/dlc-erp (core remains domain-agnostic)
+console.log("z-gate: ERP domain & financial precision review via dlc-erp extension");
 const erpDiff = `
 diff --git a/Services/InventoryService.cs b/Services/InventoryService.cs
 --- a/Services/InventoryService.cs
@@ -241,13 +241,25 @@ diff --git a/Services/InventoryService.cs b/Services/InventoryService.cs
 +    var sql = "UPDATE Inventory SET Quantity = Quantity - 1 WHERE ItemId = @id";
 +    await connection.ExecuteAsync(sql, new { id });
 `;
+const coreOnlyReview = await reviewCode({
+  diff: erpDiff,
+  commitMessage: "feat(inventory): update stock without lock",
+  cwd: tempRepo
+});
+ok(!coreOnlyReview.findings.some(f => f.category === "DOMAIN_ERP"), "core z-gate produces 0 DOMAIN_ERP findings without dlc-erp");
+
+const { gateChecks: erpGateChecks } = await import("../extensions/dlc-erp/index.mjs");
+registerLineReviewer((code, file, line) => erpGateChecks.checkDecimalPrecision(code, file, line));
+registerLineReviewer((code, file, line) => erpGateChecks.checkInventoryLock(code, file, line));
+
 const erpReview = await reviewCode({
   diff: erpDiff,
   commitMessage: "feat(inventory): update stock without lock",
   cwd: tempRepo
 });
-ok(erpReview.findings.some(f => f.category === "DOMAIN_ERP" && f.rule.includes("Financial Precision")), "caught double UnitPrice violation (ERP-DECIMAL)");
-ok(erpReview.findings.some(f => f.category === "DOMAIN_ERP" && f.rule.includes("Inventory Lock")), "caught UPDATE Inventory without UPDLOCK (ERP-LOCK)");
+clearCustomLineReviewers();
+ok(erpReview.findings.some(f => f.category === "DOMAIN_ERP" && f.rule.includes("Financial Precision")), "caught double UnitPrice violation (ERP-DECIMAL via dlc-erp)");
+ok(erpReview.findings.some(f => f.category === "DOMAIN_ERP" && f.rule.includes("Inventory Lock")), "caught UPDATE Inventory without UPDLOCK (ERP-LOCK via dlc-erp)");
 
 // 5. Pre-commit hook installation check
 const hookGitDir = path.join(tempRepo, ".git");

@@ -23,43 +23,19 @@ async function loadOrchestrator() {
   return typeof mod?.orchestrateTask === "function" ? mod.orchestrateTask : null;
 }
 
-function autoLoadExtensions() {
-  const homeDir = os.homedir();
-  const candidateDirs = [
-    path.resolve(__dirname, "..", "..", "..", "extensions"),
-    path.resolve(homeDir, ".gemini", "config", "extensions"),
-    path.resolve(homeDir, ".zcode", "extensions")
-  ];
-
-  for (const extDir of candidateDirs) {
-    if (fs.existsSync(extDir)) {
-      try {
-        const entries = fs.readdirSync(extDir, { withFileTypes: true });
-        for (const ent of entries) {
-          if (ent.isDirectory() && ent.name.startsWith("dlc-")) {
-            const manifestPath = path.join(extDir, ent.name, "z-plugin.manifest.json");
-            if (fs.existsSync(manifestPath)) {
-              try {
-                const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-                if (manifest.contributions?.rules) {
-                  for (const rRel of manifest.contributions.rules) {
-                    const rFull = path.resolve(extDir, ent.name, rRel);
-                    if (fs.existsSync(rFull)) {
-                      const ruleData = JSON.parse(fs.readFileSync(rFull, "utf8"));
-                      registerRulesPack(ruleData);
-                    }
-                  }
-                }
-              } catch {}
-            }
-          }
-        }
-      } catch {}
+async function autoLoadExtensions() {
+  try {
+    const dlcMod = await loadRuntimeModule("dlc-loader.mjs", { from: import.meta.url });
+    if (dlcMod?.loadDlcRules) {
+      const ruleData = dlcMod.loadDlcRules({ cwd: process.cwd() });
+      if (ruleData && Object.keys(ruleData).length > 0) {
+        registerRulesPack(ruleData);
+      }
     }
-  }
+  } catch {}
 }
 
-autoLoadExtensions();
+await autoLoadExtensions();
 
 const TOOLS = [
   {

@@ -1,7 +1,7 @@
 {
   "name": "z-gate",
   "displayName": "Z-Gate",
-  "description": "Unified quality, security and code review gate: NEV audit, wrapper hell check, helper discovery, and ERP domain invariants.",
+  "description": "Unified quality, security and code review gate: NEV audit, wrapper hell check, helper discovery, and extensible domain linters.",
   "version": "1.16.0",
   "author": "kzxl",
   "suggestedPrompts": [
