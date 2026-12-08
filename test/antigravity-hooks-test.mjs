@@ -177,6 +177,63 @@ console.log("2. Antigravity PreToolUse: z-gate security rules inside unified-hoo
     }).out, label);
     assert.equal(res.decision, "allow", `${label} must return decision: allow`);
   }
+
+  // read_file on .env -> deny; .env.example -> allow
+  const envReadDeny = parseJson(runHook(unifiedHookScript, ["pre"], {
+    hookEventName: "PreToolUse",
+    conversationId: "conv-env-read-1",
+    workspacePaths: [tmp],
+    cwd: tmp,
+    toolCall: { id: "toolu_env_r1", name: "read_file", args: { Path: path.join(tmp, ".env") } },
+  }).out, "read_file .env deny");
+  assert.equal(envReadDeny.decision, "deny");
+  assert.ok(envReadDeny.reason.includes("R_SEC"));
+
+  const envExampleRead = parseJson(runHook(unifiedHookScript, ["pre"], {
+    hookEventName: "PreToolUse",
+    conversationId: "conv-env-read-2",
+    workspacePaths: [tmp],
+    cwd: tmp,
+    toolCall: { id: "toolu_env_r2", name: "read_file", args: { Path: path.join(tmp, ".env.example") } },
+  }).out, "read_file .env.example allow");
+  assert.equal(envExampleRead.decision, "allow");
+
+  // Windows Get-ChildItem -Hidden -> deny
+  const hiddenDeny = parseJson(runHook(unifiedHookScript, ["pre"], {
+    hookEventName: "PreToolUse",
+    conversationId: "conv-hidden-1",
+    workspacePaths: [tmp],
+    cwd: tmp,
+    toolCall: { id: "toolu_hidden_1", name: "run_command", args: { CommandLine: "Get-ChildItem -Hidden" } },
+  }).out, "Get-ChildItem -Hidden deny");
+  assert.equal(hiddenDeny.decision, "deny");
+
+  // write_file Overwrite:true on settings.json -> ask; artifact path in \brain\ -> allow
+  const overwriteAsk = parseJson(runHook(unifiedHookScript, ["pre"], {
+    hookEventName: "PreToolUse",
+    conversationId: "conv-ow-1",
+    workspacePaths: [tmp],
+    cwd: tmp,
+    toolCall: {
+      id: "toolu_ow_1",
+      name: "write_file",
+      args: { TargetFile: path.join(tmp, "settings.json"), Overwrite: true },
+    },
+  }).out, "write_file Overwrite settings.json ask");
+  assert.equal(overwriteAsk.decision, "ask");
+
+  const overwriteArtifact = parseJson(runHook(unifiedHookScript, ["pre"], {
+    hookEventName: "PreToolUse",
+    conversationId: "conv-ow-2",
+    workspacePaths: [tmp],
+    cwd: tmp,
+    toolCall: {
+      id: "toolu_ow_2",
+      name: "write_file",
+      args: { TargetFile: path.join(tmp, "brain", "conv-1", "plan.md"), Overwrite: true },
+    },
+  }).out, "write_file Overwrite brain artifact allow");
+  assert.equal(overwriteArtifact.decision, "allow");
 }
 
 console.log("3. Antigravity SessionStart & PostToolUse: z-brain");
@@ -258,15 +315,52 @@ console.log("5. Single-process hooks consolidation, MCP config, & installer hygi
     "z-token/hooks.json must invoke unified-hook.mjs post"
   );
   assert.ok(
-    tokenHooks["z-token-guard"]?.Stop?.[0]?.hooks?.[0]?.command?.includes("unified-hook.mjs stop"),
-    "z-token/hooks.json must invoke unified-hook.mjs stop"
+    tokenHooks["z-token-guard"]?.Stop?.[0]?.command?.includes("unified-hook.mjs stop"),
+    "z-token/hooks.json must invoke unified-hook.mjs stop in flat Antigravity Stop array"
+  );
+  assert.equal(
+    tokenHooks["z-token-guard"]?.Stop?.[0]?.hooks,
+    undefined,
+    "z-token/hooks.json Stop must use flat handler objects without nested hooks wrapper"
   );
   const gateHooks = JSON.parse(fs.readFileSync(path.join(root, "plugins", "z-gate", "hooks.json"), "utf8"));
   assert.equal(gateHooks["z-gate-guard"]?.enabled, false, "z-gate/hooks.json must be disabled after consolidation");
   assert.equal(gateHooks["z-gate-guard"]?.PreToolUse?.length || 0, 0, "z-gate/hooks.json must not spawn a 2nd PreToolUse process");
   const brainHooks = JSON.parse(fs.readFileSync(path.join(root, "plugins", "z-brain", "hooks.json"), "utf8"));
-  const brainPostMatchers = (brainHooks["z-brain-guard"]?.PostToolUse || []).map((g) => g.matcher).join("|");
-  assert.ok(!brainPostMatchers.includes("run_command"), "z-brain/hooks.json must not hook run_command");
+  assert.ok(Array.isArray(brainHooks["z-brain-guard"]?.SessionStart) && brainHooks["z-brain-guard"].SessionStart.length > 0, "z-brain/hooks.json must keep SessionStart");
+  assert.equal(brainHooks["z-brain-guard"]?.PostToolUse, undefined, "z-brain/hooks.json must omit duplicate PostToolUse handled by unified-hook");
+  assert.equal(brainHooks["z-brain-guard"]?.Stop, undefined, "z-brain/hooks.json must omit duplicate Stop handled by unified-hook");
+
+  // z-craft vibe-guard on Antigravity
+  const craftHooks = JSON.parse(fs.readFileSync(path.join(root, "plugins", "z-craft", "hooks.json"), "utf8"));
+  assert.equal(craftHooks["z-craft-guard"]?.enabled, true, "z-craft/hooks.json must be enabled");
+  const vibeGuardScript = path.join(root, "plugins", "z-craft", "scripts", "vibe-guard.mjs");
+  const sloppyTsx = path.join(tmp, "Sloppy.tsx");
+  const cleanTsx = path.join(tmp, "Clean.tsx");
+  fs.writeFileSync(sloppyTsx, 'export function Sloppy() {\n  return <div className="bg-[#ff00aa] shadow-2xl animate-bounce">Hi</div>;\n}\n');
+  fs.writeFileSync(cleanTsx, 'export function Clean() {\n  return <div className="p-2 border border-border bg-card text-foreground">Ok</div>;\n}\n');
+
+  const sloppyVibe = parseJson(runHook(vibeGuardScript, [], {
+    hookEventName: "PostToolUse",
+    workspacePaths: [tmp],
+    toolCall: { id: "toolu_vg_1", name: "write_file", args: { TargetFile: sloppyTsx } },
+  }).out, "vibe-guard sloppy .tsx");
+  assert.ok(sloppyVibe.overwriteResult?.includes("Anti-Slop Alert"), "sloppy .tsx must return overwriteResult with Anti-Slop Alert");
+
+  const errorVibe = parseJson(runHook(vibeGuardScript, [], {
+    hookEventName: "PostToolUse",
+    workspacePaths: [tmp],
+    error: "edit failed",
+    toolCall: { id: "toolu_vg_2", name: "write_file", args: { TargetFile: sloppyTsx } },
+  }).out, "vibe-guard error passthrough");
+  assert.deepEqual(errorVibe, {}, "vibe-guard must not overwrite tool errors");
+
+  const cleanVibe = parseJson(runHook(vibeGuardScript, [], {
+    hookEventName: "PostToolUse",
+    workspacePaths: [tmp],
+    toolCall: { id: "toolu_vg_3", name: "write_file", args: { TargetFile: cleanTsx } },
+  }).out, "vibe-guard clean .tsx");
+  assert.deepEqual(cleanVibe, {}, "clean .tsx must return {}");
 
   const installPs1 = fs.readFileSync(path.join(root, "install.ps1"), "utf8");
   assert.ok(

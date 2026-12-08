@@ -1,6 +1,6 @@
 {
   "z-craft-guard": {
-    "enabled": false,
+    "enabled": true,
     "PostToolUse": [
       {
         "matcher": "write_file|edit_file|Edit|Write",

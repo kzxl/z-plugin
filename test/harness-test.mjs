@@ -267,8 +267,29 @@ try {
       { Z_HARNESS_STOP_MODE: "enforce" }
     );
     const agyEnforceJson = JSON.parse(agyStopEnforce.out);
-    assert.equal(agyEnforceJson.decision, "deny");
+    assert.equal(agyEnforceJson.decision, "continue");
     assert.ok(agyEnforceJson.reason?.includes("UNTESTED_EDITS"));
+
+    const agyStopContinuation = runHook(
+      unifiedHookScript,
+      ["stop"],
+      { hookEventName: "Stop", conversationId: agyId, workspacePaths: [workDir], cwd: workDir, continuationActive: true },
+      { Z_HARNESS_STOP_MODE: "enforce" }
+    );
+    assert.equal(JSON.parse(agyStopContinuation.out).decision, "allow", "continuationActive=true must prevent infinite Stop loop");
+
+    const agyPostFail = runHook(unifiedHookScript, ["post"], {
+      hookEventName: "PostToolUse",
+      conversationId: agyId,
+      workspacePaths: [workDir],
+      cwd: workDir,
+      error: "exit status 1",
+      toolCall: { id: "t2", name: "run_command", args: { CommandLine: "npm test" } },
+    });
+    assert.equal(agyPostFail.out, "{}");
+    const agyLoaded = stateMod.loadHarnessState(agyId, workDir, { harnessDir });
+    assert.equal(agyLoaded.lastTest?.passed, false, "Antigravity ev.error must record lastTest.passed=false");
+    assert.equal(agyLoaded.lastTest?.exitCode, 1, "Antigravity ev.error must record exitCode=1");
   }
 
   console.log("PASS: all harness-test assertions succeeded.");

@@ -28,40 +28,58 @@ async function main() {
   }
 
   const isAntigravity = Boolean(ev.toolCall || ev.hookEventName || ev.workspacePaths);
-  if (isAntigravity) {
+  if (isAntigravity && ev.error) {
     process.stdout.write('{}');
     return;
   }
 
   const tool = ev.toolCall?.name || ev.tool_name || '';
   const input = ev.toolCall?.args || ev.tool_input || {};
+  const cwd = ev.cwd || ev.workspacePaths?.[0] || process.cwd();
 
   // Extract file path & content if available
-  let filePath = input.path || input.Path || input.file_path || '';
-  let content = input.content || input.Content || input.replacement || input.Replacement || '';
+  const filePath = input.Path || input.path || input.file_path || input.TargetFile || '';
 
   // Check if target is a UI file
   const isUiFile = /\.(tsx|jsx|html|vue|svelte|xaml)$/i.test(filePath);
-  if (!isUiFile) return;
-
-  // If content is not in input, try reading from disk
-  if (!content && filePath && fs.existsSync(filePath)) {
-    try {
-      content = fs.readFileSync(filePath, 'utf8');
-    } catch {
-      return;
-    }
+  if (!isUiFile) {
+    if (isAntigravity) process.stdout.write('{}');
+    return;
   }
 
-  if (!content) return;
+  // Prefer reading saved file from disk so edit_file partial replacements get full-file context and line numbers
+  let content = '';
+  const resolvedPath = filePath && !path.isAbsolute(filePath) ? path.resolve(cwd, filePath) : filePath;
+  if (resolvedPath && fs.existsSync(resolvedPath)) {
+    try {
+      content = fs.readFileSync(resolvedPath, 'utf8');
+    } catch {
+      content = '';
+    }
+  }
+  if (!content) {
+    content = input.Content || input.content || input.Replacement || input.replacement || '';
+  }
 
-  const report = lintUiContent(content, path.basename(filePath));
+  if (!content) {
+    if (isAntigravity) process.stdout.write('{}');
+    return;
+  }
+
+  const report = lintUiContent(content, path.basename(filePath), cwd);
   if (report.violations.length > 0 && report.errorCount > 0) {
     const errorDetails = report.violations
       .filter(v => v.severity === 'error')
       .slice(0, 3)
       .map(v => `• [${v.ruleId}] Line ${v.line}: ${v.message} (${v.fixHint})`)
       .join('\n');
+
+    if (isAntigravity) {
+      process.stdout.write(JSON.stringify({
+        overwriteResult: `Updated ${path.basename(filePath)}.\n\n[z-craft] Anti-Slop Alert (${report.errorCount} error(s)):\n${errorDetails}\nFix these MUST violations or run 'zcraft_lint_ui'.`
+      }));
+      return;
+    }
 
     const reminder = {
       hookSpecificOutput: {
@@ -70,6 +88,11 @@ async function main() {
       }
     };
     process.stdout.write(JSON.stringify(reminder));
+    return;
+  }
+
+  if (isAntigravity) {
+    process.stdout.write('{}');
   }
 }
 

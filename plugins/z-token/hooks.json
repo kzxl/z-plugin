@@ -2,7 +2,7 @@
   "z-token-guard": {
     "PreToolUse": [
       {
-        "matcher": "read_file|run_command",
+        "matcher": "read_file|view_file|run_command|write_file",
         "hooks": [
           {
             "type": "command",
@@ -26,13 +26,9 @@
     ],
     "Stop": [
       {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ./scripts/unified-hook.mjs stop",
-            "timeout": 5
-          }
-        ]
+        "type": "command",
+        "command": "node ./scripts/unified-hook.mjs stop",
+        "timeout": 5
       }
     ]
   }

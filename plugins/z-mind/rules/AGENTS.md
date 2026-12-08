@@ -1,8 +1,9 @@
 # Z-Mind Engineering Invariants
 
 <!-- z-mind:begin -->
-Z-MIND IS ACTIVE. Consult `engineering-rules.md` or `zmind_rules` for full catalog.
+Z-MIND IS ACTIVE. Query `zmind_rules(topic)` for stack/domain rules.
 
+- **Repo & Plan Gates**: Run `zmind_init` when `.project-rule.md` is absent, and `zmind_audit` before finalizing architectural or complex refactoring plans.
 - **SOLID & Deep Modules (`R_CORE`)**: Single responsibility, simple interfaces over deep logic, standard English identifiers.
 - **TDD (`R_TDD`)**: Failing reproduction test first before fixing bugs; preserve 100% contracts during refactors.
 - **Perf & Async (`R_PERF`)**: Avoid hot-path GC allocations (`Span<T>`, `ArrayPool<T>`), parameterized indexed DB queries with row locks, propagate `CancellationToken`, `ConfigureAwait(false)` in libs, no `async void` outside top-level handlers.

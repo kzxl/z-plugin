@@ -51,6 +51,8 @@ const EDIT_TOOLS = new Set([
   "multi_edit",
 ]);
 const SHELL_TOOLS = new Set(["Bash", "run_command", "Terminal", "execute_command"]);
+const READ_TOOLS = new Set(["Read", "read_file", "view_file"]);
+const WRITE_TOOLS = new Set(["write_file", "Write", "write_to_file"]);
 const TEST_COMMAND_REGEX = /\b(dotnet\s+test|npm\s+(test|run\s+test)|pytest|cargo\s+test|go\s+test|mvn\s+test)\b/i;
 
 function readStdin() {
@@ -152,7 +154,7 @@ async function runPre(ev, isAntigravity, cwd, tool, input) {
   const cfg = loadConfig(here, cwd);
 
   // 1. z-gate fast security/git checks (ALWAYS deny on R_SEC / R_GIT / P0 commit blockers)
-  if (SHELL_TOOLS.has(tool)) {
+  if (SHELL_TOOLS.has(tool) || READ_TOOLS.has(tool) || WRITE_TOOLS.has(tool)) {
     const mod = await loadCapability("capability:quality-gate", { from: import.meta.url, module: "scripts/git-guard.mjs" });
     if (mod) {
       try {
@@ -220,7 +222,15 @@ async function updateHarnessPost(cfg, ev, cwd, tool, input, contexts) {
   if (SHELL_TOOLS.has(tool)) {
     const command = String(input.command || input.CommandLine || input.cmd || "");
     if (!h.isTestCommand(command)) return;
-    const outcome = h.parseTestOutcome(ev.tool_result ?? ev.toolResult ?? {});
+    let outcome;
+    if (ev.tool_result !== undefined || ev.toolResult !== undefined) {
+      outcome = h.parseTestOutcome(ev.tool_result ?? ev.toolResult);
+    } else if (typeof ev.error === "string" && ev.error.trim().length > 0) {
+      const m = ev.error.match(/\b(\d+)\b/);
+      outcome = { passed: false, exitCode: m ? Number(m[1]) || 1 : 1 };
+    } else {
+      outcome = { passed: true, exitCode: 0 };
+    }
     const state = h.loadHarnessState(sessionId, cwd);
     h.recordTestEvent(state, { command, passed: outcome.passed, exitCode: outcome.exitCode });
     const thrash = h.detectThrashLoop(state, cfg);
@@ -244,6 +254,14 @@ async function runPost(ev, isAntigravity, cwd, tool, input) {
   const cfg = loadConfig(here, cwd);
 
   if (isAntigravity) {
+    if (EDIT_TOOLS.has(tool)) {
+      const brain = await loadBrainObserver();
+      if (brain) {
+        try {
+          brain.recordHookInput(brain.getDb(), ev);
+        } catch {}
+      }
+    }
     try {
       await updateHarnessPost(cfg, ev, cwd, tool, input, null);
     } catch {}
@@ -329,6 +347,15 @@ async function runStop(ev, isAntigravity, cwd) {
     return;
   }
 
+  if (isAntigravity && ev.continuationActive === true) {
+    const sessionId = h.resolveSessionKey(ev, cwd);
+    if (cfg?.harness?.trace?.enabled !== false) {
+      h.appendHarnessTrace(sessionId, { phase: "stop", mode: "continuation_allow", decision: "allow" });
+    }
+    process.stdout.write(JSON.stringify({ decision: "allow" }));
+    return;
+  }
+
   const sessionId = h.resolveSessionKey(ev, cwd);
   const state = h.loadHarnessState(sessionId, cwd);
   const diffFindings = await collectOptionalGateFindings(cfg, state, cwd);
@@ -358,7 +385,7 @@ async function runStop(ev, isAntigravity, cwd) {
 
   if (isAntigravity) {
     if (gate.decision === "block") {
-      process.stdout.write(JSON.stringify({ decision: "deny", reason: gate.reason }));
+      process.stdout.write(JSON.stringify({ decision: "continue", reason: gate.reason }));
     } else if (gate.warn && gate.reason) {
       process.stdout.write(JSON.stringify({ decision: "allow", reason: gate.reason }));
     } else {

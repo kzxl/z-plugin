@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Read|Bash|read_file|run_command",
+        "matcher": "Read|Bash|Write|read_file|view_file|run_command|write_file|write_to_file",
         "hooks": [
           {
             "type": "process",
