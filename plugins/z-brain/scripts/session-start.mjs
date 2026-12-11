@@ -21,6 +21,16 @@ async function loadPendingHandover(workspace) {
   }
 }
 
+async function loadProposalReminder(workspace) {
+  try {
+    const mod = await loadRuntimeModule('harness-proposals.mjs', { from: import.meta.url });
+    if (!mod || typeof mod.openProposals !== 'function') return '';
+    return mod.describeProposalReminder(mod.openProposals(workspace));
+  } catch {
+    return '';
+  }
+}
+
 function readStdin() {
   return new Promise((resolve) => {
     let raw = '';
@@ -89,8 +99,9 @@ async function main() {
   } catch {}
 
   const handover = await loadPendingHandover(workspace);
+  const proposalReminder = await loadProposalReminder(workspace);
 
-  if (recentObs.length === 0 && recentAtoms.length === 0 && recentChanges.length === 0 && wikiStats.total === 0 && !handover) {
+  if (recentObs.length === 0 && recentAtoms.length === 0 && recentChanges.length === 0 && wikiStats.total === 0 && !handover && !proposalReminder) {
     finish(isAntigravity, null);
   }
 
@@ -98,6 +109,10 @@ async function main() {
 
   if (handover && handover.summary) {
     parts.push(`Handover: ${handover.summary}`);
+  }
+
+  if (proposalReminder) {
+    parts.push(proposalReminder);
   }
 
   if (recentObs.length > 0) {

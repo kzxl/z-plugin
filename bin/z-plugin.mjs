@@ -42,12 +42,13 @@ import {
 } from '../plugins/z-craft/scripts/lib/anti-slop-linter.mjs';
 import { orchestrateTask } from '../packages/z-runtime/src/orchestrator.mjs';
 import {
-  resolveSessionKey,
   loadHarnessState,
   resetHarnessState,
   readWorkspaceHandover,
   clearWorkspaceHandover,
   readHarnessTrace,
+  listHarnessSessions,
+  describeAcceptance,
 } from '../packages/z-runtime/src/index.mjs';
 import {
   collectDashboardMetrics,
@@ -91,7 +92,7 @@ Universal Infrastructure for AI Coding Agents (Cursor, Claude Code, Antigravity,
   \x1b[32mtaint <entry>\x1b[0m          Trace untrusted parameter data-flow to sensitive sinks
   \x1b[32mcanvas [output.html]\x1b[0m   Generate interactive SVG topology canvas from real indexed workspace symbols
   \x1b[32mwiki [subcommand]\x1b[0m      Repo Wiki & Architecture Diagram (\x1b[33minit|map|page|search|stale|sync|view\x1b[0m)
-  \x1b[32mharness [subcommand]\x1b[0m   Inspect/reset Execution Harness state (\x1b[33mstatus|handover|reset\x1b[0m)
+  \x1b[32mharness [subcommand]\x1b[0m   Inspect harness state (\x1b[33mstatus|sessions|handover|reset|accept "<cmd>"\x1b[0m)
   \x1b[32meval [opts]\x1b[0m            Run A/B Evaluation Harness (\x1b[33m--json --write-baseline\x1b[0m)
   \x1b[32mdashboard [out.html]\x1b[0m   Generate visual token telemetry & cost dashboard (\x1b[33m--cli --serve --open\x1b[0m)
   \x1b[32musage [opts]\x1b[0m           Print compact CLI usage & token savings summary (\x1b[33m--window=d1|d7|d30|all --json\x1b[0m)
@@ -595,20 +596,90 @@ async function runWiki(cliArgs = []) {
   else console.log(text);
 }
 
+function sessionsForCwd(cwd) {
+  const resolved = path.resolve(cwd);
+  return listHarnessSessions().filter((entry) => entry.cwd && path.resolve(entry.cwd) === resolved);
+}
+
+function latestSessionForCwd(cwd) {
+  return sessionsForCwd(cwd)[0]?.sessionId || null;
+}
+
+function describeSession(entry) {
+  const state = loadHarnessState(entry.sessionId, entry.cwd);
+  const dirty = Object.keys(state.dirtyFiles || {}).length;
+  const latest = state.contract?.evidence?.at(-1);
+  return {
+    sessionId: entry.sessionId,
+    updatedAt: entry.updatedAt ? new Date(entry.updatedAt).toISOString() : null,
+    dirtyFiles: dirty,
+    latestEvidence: latest ? `${latest.passed ? 'PASS' : 'FAIL'} ${latest.acceptanceId || 'unscoped'}` : 'none',
+    blocks: state.stopGate?.blocks || 0,
+  };
+}
+
+function writeAcceptance(cwd, cmd, id = 'tests') {
+  const file = path.join(cwd, '.zero-token.json');
+  let current = {};
+  try {
+    current = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {}
+  const harness = current.harness && typeof current.harness === 'object' ? current.harness : {};
+  const acceptance = Array.isArray(harness.acceptance) ? harness.acceptance.filter((item) => item?.cmd !== cmd) : [];
+  acceptance.push({ id, cmd });
+  current.harness = { ...harness, acceptance };
+  fs.writeFileSync(file, JSON.stringify(current, null, 2) + '\n', 'utf8');
+  return file;
+}
+
 async function runHarness(cliArgs = []) {
   const cwd = process.cwd();
   const asJson = cliArgs.includes('--json');
   let sub = 'status';
   let sessionArg = null;
+  let acceptCmd = null;
   for (let i = 0; i < cliArgs.length; i++) {
     const a = cliArgs[i];
     if (a === '--session' && cliArgs[i + 1]) sessionArg = cliArgs[++i];
     else if (a.startsWith('--session=')) sessionArg = a.slice('--session='.length);
-    else if (!a.startsWith('--') && ['status', 'handover', 'reset'].includes(a.toLowerCase())) {
+    else if (!a.startsWith('--') && ['status', 'handover', 'reset', 'accept', 'sessions'].includes(a.toLowerCase())) {
       sub = a.toLowerCase();
+      if (sub === 'accept') acceptCmd = cliArgs[++i] || null;
     }
   }
-  const sessionId = sessionArg || resolveSessionKey({}, cwd);
+  const sessionId = sessionArg || latestSessionForCwd(cwd);
+
+  if (sub === 'accept') {
+    const cmd = String(acceptCmd || '').trim();
+    if (!cmd) {
+      console.error('\x1b[31m[HARNESS]\x1b[0m Usage: z-plugin harness accept "<command>"');
+      process.exitCode = 1;
+      return;
+    }
+    const file = writeAcceptance(cwd, cmd);
+    if (asJson) console.log(JSON.stringify({ file, cmd }, null, 2));
+    else console.log(`\x1b[32m[HARNESS]\x1b[0m Acceptance "tests" = ${cmd}\n  Wrote ${file}`);
+    return;
+  }
+
+  if (sub === 'sessions') {
+    const rows = sessionsForCwd(cwd).map(describeSession);
+    if (asJson) console.log(JSON.stringify({ cwd, sessions: rows }, null, 2));
+    else if (rows.length === 0) console.log('\x1b[36m[HARNESS SESSIONS]\x1b[0m No sessions recorded for this workspace.');
+    else {
+      console.log(`\x1b[36m[HARNESS SESSIONS]\x1b[0m ${rows.length} in ${cwd}`);
+      for (const row of rows) {
+        console.log(`  ${row.sessionId}  dirty=${row.dirtyFiles}  evidence=${row.latestEvidence}  blocks=${row.blocks}  updated=${row.updatedAt || 'n/a'}`);
+      }
+    }
+    return;
+  }
+
+  if (!sessionId && sub !== 'handover') {
+    if (asJson) console.log(JSON.stringify({ sessionId: null, state: null }, null, 2));
+    else console.log('\x1b[36m[HARNESS STATUS]\x1b[0m No conversation session recorded for this workspace yet.');
+    return;
+  }
 
   if (sub === 'reset') {
     const fresh = resetHarnessState(sessionId, cwd);
@@ -640,15 +711,33 @@ async function runHarness(cliArgs = []) {
   const dirty = Object.keys(state.dirtyFiles || {});
   console.log(`\x1b[36m[HARNESS STATUS]\x1b[0m Session: ${sessionId}`);
   console.log(`  Dirty files (${dirty.length}): ${dirty.length ? dirty.join(', ') : 'none'}`);
+  const acceptance = state.contract?.acceptance || [];
+  const latest = state.contract?.evidence?.at(-1);
+  console.log(`  Acceptance: ${acceptance.length ? acceptance.map((item) => `${item.id}=${item.cmd}`).join('; ') : 'none'}`);
   console.log(`  Last test: ${state.lastTest ? `${state.lastTest.passed ? 'PASS' : 'FAIL'} (exit=${state.lastTest.exitCode})` : 'none'}`);
+  if (latest) console.log(`  Latest evidence: ${latest.passed ? 'PASS' : 'FAIL'} ${latest.acceptanceId || 'unscoped'} (${latest.command})`);
   console.log(`  Stop gate blocks: ${state.stopGate?.blocks || 0} (last=${state.stopGate?.lastDecision || 'allow'})`);
   console.log(`  Trace events: ${trace.length}`);
   if (handover) console.log(`  Pending handover: ${handover.summary}`);
+  const others = sessionsForCwd(cwd).filter((entry) => entry.sessionId !== sessionId);
+  if (others.length) console.log(`  Other sessions in this workspace: ${others.length} (run \`z-plugin harness sessions\`)`);
+  if (!acceptance.length) {
+    let cfg = {};
+    try {
+      cfg = JSON.parse(fs.readFileSync(path.join(cwd, '.zero-token.json'), 'utf8'));
+    } catch {}
+    const { configured, suggestions } = describeAcceptance(cwd, cfg);
+    if (!configured.length && suggestions.length) {
+      console.log(`  Suggested acceptance: ${suggestions[0].cmd}  ->  z-plugin harness accept "${suggestions[0].cmd}"`);
+    }
+  }
 }
 
 async function runEval(cliArgs = []) {
-  const evalPath = path.join(ROOT_DIR, 'bench', 'eval-harness.mjs');
-  const res = cp.spawnSync(process.execPath, [evalPath, ...cliArgs], {
+  // `z-plugin eval advisor` runs the z-probe advisor evaluation; anything else is the harness A/B eval.
+  const isAdvisor = cliArgs[0] === 'advisor';
+  const evalPath = path.join(ROOT_DIR, 'bench', isAdvisor ? 'eval-advisor.mjs' : 'eval-harness.mjs');
+  const res = cp.spawnSync(process.execPath, [evalPath, ...(isAdvisor ? cliArgs.slice(1) : cliArgs)], {
     stdio: 'inherit',
     cwd: process.cwd(),
   });

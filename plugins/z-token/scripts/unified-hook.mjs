@@ -20,12 +20,13 @@ let _harnessCache = null;
 
 async function loadHarnessModules() {
   if (_harnessCache) return _harnessCache;
-  const [stateMod, gateMod] = await Promise.all([
+  const [stateMod, gateMod, proposalMod] = await Promise.all([
     loadRuntimeModule("harness-state.mjs", { from: import.meta.url }),
     loadRuntimeModule("harness-gate.mjs", { from: import.meta.url }),
+    loadRuntimeModule("harness-proposals.mjs", { from: import.meta.url }).catch(() => null),
   ]);
   if (!stateMod || !gateMod) return null;
-  _harnessCache = { ...stateMod, ...gateMod };
+  _harnessCache = { ...stateMod, ...gateMod, ...(proposalMod || {}) };
   return _harnessCache;
 }
 
@@ -146,6 +147,7 @@ async function recordPreTrace(cfg, ev, cwd, eventName, meta = {}) {
     const h = await loadHarnessModules();
     if (!h) return;
     const sessionId = h.resolveSessionKey(ev, cwd);
+    if (!sessionId) return;
     h.appendHarnessTrace(sessionId, { phase: "pre", event: eventName, ...meta });
   } catch {}
 }
@@ -206,7 +208,16 @@ async function updateHarnessPost(cfg, ev, cwd, tool, input, contexts) {
   if (!h) return;
 
   const sessionId = h.resolveSessionKey(ev, cwd);
+  if (!sessionId) return;
   const traceOn = cfg?.harness?.trace?.enabled !== false;
+
+  if (typeof h.parseRecordCall === "function") {
+    const id = h.parseRecordCall(tool, ev.tool_input ?? input);
+    if (id) {
+      h.claimProposal(cwd, id, sessionId);
+      return;
+    }
+  }
 
   if (EDIT_TOOLS.has(tool)) {
     const targetFile = input.file_path || input.Path || input.path || input.TargetFile || input.target_file;
@@ -221,7 +232,13 @@ async function updateHarnessPost(cfg, ev, cwd, tool, input, contexts) {
 
   if (SHELL_TOOLS.has(tool)) {
     const command = String(input.command || input.CommandLine || input.cmd || "");
-    if (!h.isTestCommand(command)) return;
+    const state = h.loadHarnessState(sessionId, cwd);
+    h.mergeAcceptance(state, cfg?.harness?.acceptance);
+    const acceptanceId = h.matchAcceptance(command, state.contract?.acceptance || []);
+    const proposalVerify =
+      typeof h.openProposals === "function" &&
+      h.openProposals(cwd).some((p) => p.verify && h.matchAcceptance(command, [{ id: p.id, cmd: p.verify }]));
+    if (!h.isTestCommand(command) && !acceptanceId && !proposalVerify) return;
     let outcome;
     if (ev.tool_result !== undefined || ev.toolResult !== undefined) {
       outcome = h.parseTestOutcome(ev.tool_result ?? ev.toolResult);
@@ -231,9 +248,14 @@ async function updateHarnessPost(cfg, ev, cwd, tool, input, contexts) {
     } else {
       outcome = { passed: true, exitCode: 0 };
     }
-    const state = h.loadHarnessState(sessionId, cwd);
-    h.recordTestEvent(state, { command, passed: outcome.passed, exitCode: outcome.exitCode });
+    h.recordTestEvent(state, {
+      command,
+      passed: outcome.passed,
+      exitCode: outcome.exitCode,
+      source: "observed_shell",
+    });
     const thrash = h.detectThrashLoop(state, cfg);
+    if (thrash) state.pendingHint = thrash.message;
     h.saveHarnessState(state);
     if (traceOn) {
       h.appendHarnessTrace(sessionId, {
@@ -349,7 +371,7 @@ async function runStop(ev, isAntigravity, cwd) {
 
   if (isAntigravity && ev.continuationActive === true) {
     const sessionId = h.resolveSessionKey(ev, cwd);
-    if (cfg?.harness?.trace?.enabled !== false) {
+    if (sessionId && cfg?.harness?.trace?.enabled !== false) {
       h.appendHarnessTrace(sessionId, { phase: "stop", mode: "continuation_allow", decision: "allow" });
     }
     process.stdout.write(JSON.stringify({ decision: "allow" }));
@@ -357,9 +379,15 @@ async function runStop(ev, isAntigravity, cwd) {
   }
 
   const sessionId = h.resolveSessionKey(ev, cwd);
+  if (!sessionId) {
+    if (isAntigravity) process.stdout.write(JSON.stringify({ decision: "allow" }));
+    return;
+  }
   const state = h.loadHarnessState(sessionId, cwd);
   const diffFindings = await collectOptionalGateFindings(cfg, state, cwd);
-  const gate = h.evaluateStopGate(state, cfg, { diffFindings });
+  const proposals = typeof h.evaluateProposals === "function" ? h.evaluateProposals(state, h.openProposals(cwd), { sessionId }) : null;
+  const gate = h.evaluateStopGate(state, cfg, { diffFindings, proposals });
+  if (proposals?.delivered?.length) h.markDelivered(cwd, proposals.delivered.map((p) => p.id));
   h.saveHarnessState(state);
 
   if (cfg?.harness?.trace?.enabled !== false) {

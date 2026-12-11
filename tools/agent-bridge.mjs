@@ -211,6 +211,71 @@ function mergeNamedHookGroup(config, groupName, events) {
   return target;
 }
 
+export function resolveCursorHookScript(rootDir = ROOT_DIR) {
+  const local = path.join(rootDir, "plugins", "z-token", "scripts", "cursor-hook.mjs");
+  if (fs.existsSync(local)) return local;
+  const home = os.homedir();
+  for (const dir of [".gemini/config/plugins", ".zcode/plugins"]) {
+    const candidate = path.join(home, ...dir.split("/"), "z-token", "scripts", "cursor-hook.mjs");
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return local;
+}
+
+/**
+ * Cursor runs project hooks from the project root, so a script that lives inside the project is
+ * written as a relative `node <path>` (portable, committable). A script installed elsewhere keeps
+ * the absolute node + script path, the same way the MCP entries do.
+ */
+function cursorHookCommand(scriptPath, targetDir) {
+  if (targetDir) {
+    const rel = path.relative(targetDir, scriptPath);
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+      return `node ${quoteArg(rel.replace(/\\/g, "/"))}`;
+    }
+  }
+  return nodeCommand(scriptPath);
+}
+
+/**
+ * Hooks are fail-open on purpose (no `failClosed`): a crashed or missing hook must not block every
+ * shell command. Permission hooks still always print a valid `permission` (see cursor-hook.mjs).
+ */
+export function generateCursorHooks(rootDir = ROOT_DIR, targetDir = null) {
+  const command = cursorHookCommand(resolveCursorHookScript(rootDir), targetDir);
+  const hook = { command, timeout: 10 };
+  return {
+    version: 1,
+    hooks: {
+      beforeShellExecution: [{ ...hook }],
+      beforeReadFile: [{ ...hook }],
+      afterFileEdit: [{ ...hook }],
+      afterShellExecution: [{ ...hook }],
+      afterMCPExecution: [{ ...hook }],
+      stop: [{ ...hook, loop_limit: 2 }],
+      sessionStart: [{ ...hook }],
+    },
+  };
+}
+
+export function mergeCursorHooks(existing, generated) {
+  const base = existing && typeof existing === "object" ? existing : {};
+  const hooks = base.hooks && typeof base.hooks === "object" ? { ...base.hooks } : {};
+  const isOurs = (item) => String(item?.command || "").includes("cursor-hook.mjs");
+  for (const [event, entries] of Object.entries(generated.hooks)) {
+    const current = Array.isArray(hooks[event]) ? hooks[event] : [];
+    hooks[event] = [...current.filter((item) => !isOurs(item)), ...entries];
+  }
+  return { ...base, version: 1, hooks };
+}
+
+export function writeCursorHooks(targetDir, rootDir = ROOT_DIR) {
+  const hooksPath = path.join(targetDir, ".cursor", "hooks.json");
+  fs.mkdirSync(path.dirname(hooksPath), { recursive: true });
+  writeJson(hooksPath, mergeCursorHooks(readJson(hooksPath), generateCursorHooks(rootDir, targetDir)));
+  return hooksPath;
+}
+
 export function generateHostHooks(rootDir = ROOT_DIR, timeout = 10) {
   const script = resolveObserverScript(rootDir);
   const record = nodeCommand(script, "record");
@@ -319,6 +384,9 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     fs.writeFileSync(cursorMcpPath, JSON.stringify({ mcpServers }, null, 2), 'utf8');
 
     const files = [cursorRulesPath, cursorMcpPath];
+    if (selectedPlugins.includes("z-token")) {
+      files.push(writeCursorHooks(targetDir, ROOT_DIR));
+    }
     if (includeBrain) {
       files.push(writeSlashCommand(path.join(cursorMcpDir, 'commands', 'wiki.md'), wikiCommand));
     }

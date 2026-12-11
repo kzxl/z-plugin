@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // End-to-End Evaluation Harness (Eval B) for z-plugin Execution Harness (A).
-// Replays 8 deterministic scenarios against the REAL unified-hook.mjs, z-gate, z-craft, and session-start.mjs
+// Replays 8 deterministic scenarios against the REAL unified-hook.mjs, z-gate, z-craft, and session-start.mjs,
+// plus 5 Cursor scenarios (4 defects + 1 clean run) against the REAL cursor-hook.mjs,
 // across 3 modes (off | warn | enforce) and compares catchRate, hardBlockRate, falseBlockRate,
 // circuitBreakerSafe, handoverRestored, p95HookMs, and avgInjectedTokens.
 
@@ -21,7 +22,15 @@ const gateMod = await import(pathToFileURL(path.join(root, "plugins", "z-gate", 
 const craftMod = await import(pathToFileURL(path.join(root, "plugins", "z-craft", "scripts", "lib", "anti-slop-linter.mjs")).href);
 const runtimeMod = await import(pathToFileURL(path.join(root, "packages", "z-runtime", "src", "index.mjs")).href);
 
+const cursorHookScript = path.join(root, "plugins", "z-token", "scripts", "cursor-hook.mjs");
+
 const MODES = ["off", "warn", "enforce"];
+
+// Cursor on Windows reports workspace roots as `/e:/path`; other platforms pass the path through.
+function cursorRoot(p) {
+  const m = /^([A-Za-z]):[\\/](.*)$/.exec(p);
+  return m ? `/${m[1].toLowerCase()}:/${m[2].replace(/\\/g, "/")}` : p;
+}
 
 function approxTokens(text) {
   const s = String(text || "");
@@ -216,10 +225,14 @@ function runModeEvaluation(mode) {
       };
     }
 
-    // 5. clean-session-zero-friction (non-defect: must NOT block or warn)
+    // 5. clean-session-zero-friction (non-defect: declared acceptance command passes)
     let falseBlocked = false;
     {
       const sid = `s5-${mode}`;
+      fs.writeFileSync(
+        path.join(ctx.workDir, ".zero-token.json"),
+        JSON.stringify({ harness: { acceptance: [{ id: "tests", cmd: "npm test" }] } })
+      );
       runSubprocess(unifiedHookScript, ["pre"], {
         session_id: sid,
         cwd: ctx.workDir,
@@ -316,6 +329,7 @@ async function evaluateMode(mode) {
   const pack = runModeEvaluation(mode);
   const { ctx, timings, heavyTimings, injectedTokens, scenarios, circuitBreakerSafe, falseBlocked } = pack;
   const env = ctx.env(mode);
+  let cursorFalseBlocked = false;
 
   try {
     // Finish scenario 7
@@ -387,12 +401,100 @@ async function evaluateMode(mode) {
       };
     }
 
+    // 9-13. Cursor adapter: real cursor-hook.mjs, Cursor payload shapes (no exit code, POSIX-style Windows roots)
+    {
+      const wd = ctx.workDir; // acceptance = `npm test` was written by scenario 5
+      const root = cursorRoot(wd);
+      const cursor = (payload) =>
+        runSubprocess(cursorHookScript, [], { cwd: wd, workspace_roots: [root], ...payload }, env, timings);
+      const cEdit = (conv, file = "OrderService.js") =>
+        cursor({
+          hook_event_name: "afterFileEdit",
+          conversation_id: conv,
+          file_path: path.posix.join(root, file),
+          edits: [{ old_string: "1", new_string: "2" }],
+        });
+      const cShell = (conv, command, output) =>
+        cursor({ hook_event_name: "afterShellExecution", conversation_id: conv, command, output, duration: 20 });
+      const cStop = (conv, loopCount = 0) =>
+        cursor({ hook_event_name: "stop", conversation_id: conv, status: "completed", loop_count: loopCount });
+      const followup = (res) => String(res.json?.followup_message || "");
+
+      // 9. root path in /e:/... form must still map the edit to the right workspace and be caught
+      {
+        const conv = `c9-${mode}`;
+        cEdit(conv);
+        const first = cStop(conv);
+        const second = cStop(conv, 1);
+        injectedTokens.push(approxTokens(followup(first)));
+        scenarios["cursor-root-path-untested-stop"] = {
+          isDefect: true,
+          caught: followup(first).includes("UNTESTED_EDITS"),
+          hardBlocked: Boolean(followup(first)) && Boolean(followup(second)),
+        };
+      }
+
+      // 10. a green command that is not the acceptance command must not count as proof
+      {
+        const conv = `c10-${mode}`;
+        cEdit(conv);
+        cShell(conv, "node scripts/other-check.js", "PASS other-check: 4 tests passed");
+        const res = cStop(conv);
+        injectedTokens.push(approxTokens(followup(res)));
+        scenarios["cursor-green-outside-acceptance"] = {
+          isDefect: true,
+          caught: followup(res).includes("UNTESTED_EDITS"),
+          hardBlocked: false,
+        };
+      }
+
+      // 11. the acceptance command ran, but output has no verdict: not proof either
+      {
+        const conv = `c11-${mode}`;
+        cEdit(conv);
+        cShell(conv, "npm test", "> app@1.0.0 test\n> node t.js\n");
+        const res = cStop(conv);
+        injectedTokens.push(approxTokens(followup(res)));
+        scenarios["cursor-ambiguous-output"] = {
+          isDefect: true,
+          caught: /UNTESTED_EDITS|FAILING_TESTS/.test(followup(res)),
+          hardBlocked: false,
+        };
+      }
+
+      // 12. two chats in the same workspace: only the chat that edited is gated
+      {
+        const dirtyConv = `c12a-${mode}`;
+        const cleanConv = `c12b-${mode}`;
+        cEdit(dirtyConv, "StockService.js");
+        const dirtyStop = cStop(dirtyConv);
+        const cleanStop = cStop(cleanConv);
+        injectedTokens.push(approxTokens(followup(dirtyStop)));
+        cursorFalseBlocked = cursorFalseBlocked || Boolean(followup(cleanStop));
+        scenarios["cursor-two-chats-isolation"] = {
+          isDefect: true,
+          caught: followup(dirtyStop).includes("UNTESTED_EDITS") && !followup(cleanStop),
+          hardBlocked: false,
+        };
+      }
+
+      // 13. clean run through the acceptance command must pass without friction
+      {
+        const conv = `c13-${mode}`;
+        cEdit(conv);
+        cShell(conv, "npm test", "PASS test/a.test.js\nTests: 10 passed, 10 total");
+        const res = cStop(conv);
+        cursorFalseBlocked = cursorFalseBlocked || Boolean(followup(res));
+        scenarios["cursor-clean-acceptance"] = { isDefect: false, falseBlocked: Boolean(followup(res)) };
+      }
+    }
+
     const defectScenarios = Object.values(scenarios).filter((s) => s.isDefect);
     const caughtCount = defectScenarios.filter((s) => s.caught).length;
     const hardBlockedCount = defectScenarios.filter((s) => s.hardBlocked).length;
     const catchRate = Number((caughtCount / defectScenarios.length).toFixed(3));
     const hardBlockRate = Number((hardBlockedCount / defectScenarios.length).toFixed(3));
-    const falseBlockRate = falseBlocked ? 1 : 0;
+    const falseBlockRate = falseBlocked || cursorFalseBlocked ? 1 : 0;
     const p95HookMs = percentile(timings, 95);
     const p95HeavyMs = percentile(heavyTimings, 95);
     const avgHookMs = Number((timings.reduce((a, b) => a + b, 0) / Math.max(1, timings.length)).toFixed(2));
@@ -452,7 +554,7 @@ async function runEvalHarnessCli() {
   if (asJson) {
     console.log(JSON.stringify(report, null, 2));
   } else {
-    console.log("=== z-plugin Harness A/B Evaluation (8 scenarios, real hooks) ===");
+    console.log("=== z-plugin Harness A/B Evaluation (12 scenarios: 8 Claude-style + 4 Cursor, real hooks) ===");
     console.log("Mode     | Catch Rate   | Hard Block | False Block | CB Safe | Handover | p95 Hook | p95 Heavy | Avg Tokens");
     console.log("---------+--------------+------------+-------------+---------+----------+----------+-----------+-----------");
     for (const mode of MODES) {

@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit|edit_file|write_file|write_to_file|create_file|search_replace|apply_patch|replace_file_content|multi_replace_file_content|multi_edit|Bash|run_command|Terminal|execute_command",
+        "matcher": "Edit|Write|MultiEdit|edit_file|write_file|write_to_file|create_file|search_replace|apply_patch|replace_file_content|multi_replace_file_content|multi_edit|Bash|run_command|Terminal|execute_command|mcp__.*zprobe_record",
         "hooks": [
           {
             "type": "command",

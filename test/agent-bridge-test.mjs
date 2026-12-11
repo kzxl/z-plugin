@@ -10,12 +10,14 @@ import {
   resolvePluginSelection,
   generateMcpServerConfigs,
   generateUniversalRules,
+  generateCursorHooks,
   exportAgentConfig
 } from '../tools/agent-bridge.mjs';
 import { IntentClassifier, INTENT_CATEGORIES } from '../packages/z-runtime/src/cognitive-router.mjs';
 import { calculateSemanticSimilarity, searchKnowledge } from '../plugins/z-brain/scripts/lib/search.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR_FOR_TEST = path.resolve(__dirname, '..');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aeos-bridge-test-'));
 // Never let a test suite touch the real per-user z-brain database.
 process.env.ZBRAIN_DB_PATH = path.join(tempDir, 'zbrain.sqlite');
@@ -223,6 +225,51 @@ async function runTests() {
   testAssert(
     JSON.stringify(Object.keys(cliMcp.mcpServers)) === JSON.stringify(PLUGIN_PRESETS.core),
     'CLI `z-plugin init cursor --preset core` configures only core MCP servers'
+  );
+
+  // 8. Cursor hooks: installed with z-token, merged with user hooks, idempotent, portable inside the repo
+  const hooksDir = path.join(tempDir, 'cursor-hooks');
+  fs.mkdirSync(path.join(hooksDir, '.cursor'), { recursive: true });
+  fs.writeFileSync(
+    path.join(hooksDir, '.cursor', 'hooks.json'),
+    JSON.stringify({ version: 1, hooks: { stop: [{ command: 'echo user-stop' }], preCompact: [{ command: 'echo keep' }] } }),
+    'utf8'
+  );
+  exportAgentConfig('cursor', hooksDir, 'compact', { preset: 'core' });
+  exportAgentConfig('cursor', hooksDir, 'compact', { preset: 'core' });
+  const cursorHooks = JSON.parse(fs.readFileSync(path.join(hooksDir, '.cursor', 'hooks.json'), 'utf8'));
+  const ours = (entries) => (entries || []).filter((e) => String(e.command).includes('cursor-hook.mjs'));
+  for (const event of ['beforeShellExecution', 'beforeReadFile', 'afterFileEdit', 'afterShellExecution', 'stop', 'sessionStart']) {
+    testAssert(ours(cursorHooks.hooks[event]).length === 1, `cursor hooks: exactly one z-harness entry for ${event} after two installs`);
+  }
+  testAssert(
+    cursorHooks.hooks.stop.some((e) => e.command === 'echo user-stop'),
+    'cursor hooks: a user-defined stop hook is preserved'
+  );
+  testAssert(
+    cursorHooks.hooks.preCompact?.[0]?.command === 'echo keep',
+    'cursor hooks: an unrelated user event is preserved'
+  );
+  testAssert(
+    ours(cursorHooks.hooks.stop)[0].loop_limit === 2 && !('failClosed' in ours(cursorHooks.hooks.stop)[0]),
+    'cursor hooks: stop loop_limit is 2 and hooks stay fail-open'
+  );
+
+  const noTokenDir = path.join(tempDir, 'cursor-hooks-desktop');
+  fs.mkdirSync(noTokenDir, { recursive: true });
+  exportAgentConfig('cursor', noTokenDir, 'compact', { preset: 'desktop' });
+  testAssert(!fs.existsSync(path.join(noTokenDir, '.cursor', 'hooks.json')), 'cursor hooks: not written when z-token is not selected');
+
+  const insideRepo = generateCursorHooks(ROOT_DIR_FOR_TEST, ROOT_DIR_FOR_TEST);
+  testAssert(
+    insideRepo.hooks.stop[0].command === 'node plugins/z-token/scripts/cursor-hook.mjs',
+    'cursor hooks: a script inside the project is written as a relative `node` command'
+  );
+  const outsideRepo = generateCursorHooks(ROOT_DIR_FOR_TEST, hooksDir);
+  testAssert(
+    outsideRepo.hooks.stop[0].command.includes(path.join('plugins', 'z-token', 'scripts', 'cursor-hook.mjs')) &&
+      path.isAbsolute(outsideRepo.hooks.stop[0].command.replace(/^"?[^"]*node(?:\.exe)?"?\s+/, '').replace(/"/g, '')),
+    'cursor hooks: a script outside the project keeps an absolute path'
   );
 
   console.log(`\n✅ Universal Agent Bridge & Bottlenecks Test Suite PASSED (${passed} assertions verified).\n`);
