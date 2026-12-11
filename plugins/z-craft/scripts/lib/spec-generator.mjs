@@ -486,17 +486,24 @@ export function generateMicroSpec(prompt, options = {}) {
         `Visual density: Compact row height (${tokenBundle.rowHeight["--row-desktop"]} desktop / ${tokenBundle.rowHeight["--row-web"]} web), crisp 1px borders.`
       ];
 
+  const isWinForms = /winforms|devexpress|gridcontrol|xtra(?:form|grid|usercontrol)/i.test(cleanPrompt);
   const loadingRequirements = isExpressiveView
     ? [
         "Render section and media skeleton placeholders preserving exact aspect ratios and layout bounds (CLS < 0.1).",
         "FORBIDDEN: Blank white screen or layout-shifting spinner.",
         "Respect prefers-reduced-motion on all loading transitions."
       ]
-    : [
-        "Render skeleton rows with subtle pulse animation matching exact table columns.",
-        "FORBIDDEN: Blank white screen or single generic spinning circle.",
-        "Preserve filter bar layout during fetch."
-      ];
+    : isWinForms
+      ? [
+          "Show SplashScreenManager.ShowOverlayForm(<loading control>) after 300ms and close it in finally (AS-D2).",
+          "FORBIDDEN: Frozen UI thread or a modal wait dialog blocking other windows.",
+          "Preserve filter bar layout and grid scroll position during fetch."
+        ]
+      : [
+          "Render skeleton rows with subtle pulse animation matching exact table columns.",
+          "FORBIDDEN: Blank white screen or single generic spinning circle.",
+          "Preserve filter bar layout during fetch."
+        ];
 
   const spec = {
     title: `UX Micro-Contract: ${cleanPrompt.slice(0, 60)}${cleanPrompt.length > 60 ? "..." : ""}`,

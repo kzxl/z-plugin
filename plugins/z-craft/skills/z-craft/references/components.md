@@ -88,7 +88,7 @@ Enterprise data grids (`GridControl`, `DataGrid`, `Table`) are high-density, key
 
 ### 3.3 Empty & Loading States (AS-12)
 - **Empty:** one muted line icon (<= 32px, `--text-muted`) + one sentence + an optional primary action.
-- **Loading > 300ms:** skeleton rows at the real row height in `--bg-elevated`, static under reduced motion.
+- **Loading > 300ms:** Web/WPF: skeleton rows at the real row height in `--bg-elevated`, static under reduced motion. WinForms/DevExpress: `SplashScreenManager.ShowOverlayForm(gridControl)` closed in `finally` (`AS-D2`).
 
 ---
 
@@ -102,6 +102,18 @@ Pattern:  In-Window Toast      Top InfoBar Banner     Modal Dialog (ContentDialo
 Usage:    "Saved successfully" "Offline mode active"  "Deactivate 1,253 selected items?"
 ```
 
+### 4.0 Error Routing
+
+Route every failure by what the operator can do about it. One failure surfaces in exactly one pattern.
+
+| Failure | Pattern | Example |
+| :--- | :--- | :--- |
+| Field validation the view can bind to a control | Inline error on the control (`--danger-fg` border + helper text; WinForms `dxError`) | Missing customer on the order form |
+| Validation returned by the server with no control binding | Modal warning dialog listing `• Field: message` bullets | API 400 with `FieldErrors` |
+| Recoverable condition (timeout, offline, lock conflict) | Tier 2 InfoBar with a Retry action | Database timeout on refresh |
+| Blocking or unknown failure (data not saved, unhandled exception) | Tier 3 modal error dialog with heading, cause, support code, collapsed technical detail | Save failed with SQL error |
+| Success | Tier 1 toast | Order saved |
+
 ### 4.1 Tier 1: In-Window Toast (Non-Blocking Confirmation)
 - **Visuals:** Background `--bg-surface`, border `1px solid --border-default`, `--elevation-overlay`, left accent bar `4px solid --success-solid`.
 - **Behavior:** Anchored to bottom-right or top-right of window. Enters once (AS-03 ladder L2). Auto-dismisses after **3 to 5 seconds**.
@@ -114,7 +126,7 @@ Usage:    "Saved successfully" "Offline mode active"  "Deactivate 1,253 selected
 
 ### 4.3 Tier 3: Modal Dialog (ContentDialog)
 - **Backdrop:** Neutral black dimming scrim; the dialog itself is opaque `--bg-surface` with `--elevation-overlay` and `--radius-lg` (AS-08: no blur for legibility).
-- **Rule:** Reserved exclusively for destructive, irreversible operations or authentication gates.
+- **Rule:** Reserved for destructive or irreversible confirmations, authentication gates, and the blocking failures routed here by §4.0.
 - **Confirmation Copy Law:** Confirmation dialogs **MUST** state the specific blast radius:
   > *"Are you sure you want to deactivate **42** selected supplier accounts?"*
   > Button label: `[ Deactivate 42 Accounts ]`, never `[ OK ]`.

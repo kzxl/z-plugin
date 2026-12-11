@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Z-Craft Benchmark & Automated Test Suite
- * Tests Canonical Anti-Slop Linter (AS-01..AS-12, AS-C1..AS-C3, AS-I1, AS-D1..AS-D6, AS-S1),
+ * Tests Canonical Anti-Slop Linter (AS-01..AS-12, AS-C1..AS-C3, AS-I1, AS-D1..AS-D8, AS-S1),
  * WCAG 2.1 Token Auditor, Diff Scoping, Inline Suppressions, Spec Generator, Generative Canvas,
  * Scaffolder Dogfooding, and Time-Machine.
  */
@@ -250,12 +250,15 @@ partial class frmErrorDialog {
         this.lblHint.Appearance.ForeColor = DevExpress.LookAndFeel.DXSkinColors.ForeColors.DisabledText;
         this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
         this.MinimumSize = new System.Drawing.Size(460, 190);
+        this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.None;
     }
 }
 `;
 const sloppyDialogReport = lintUiContent(sloppyDialogDesigner, 'frmErrorDialog.Designer.cs');
 ok(sloppyDialogReport.violations.some((v) => v.ruleId === 'AS-D5'), 'catches MinimumSize height floor on FixedDialog (AS-D5)');
 ok(sloppyDialogReport.violations.some((v) => v.ruleId === 'AS-D6'), 'catches DisabledText skin color on readable label (AS-D6)');
+ok(sloppyDialogReport.violations.some((v) => v.ruleId === 'AS-D7'), 'catches FixedDialog without CancelButton/AcceptButton (AS-D7)');
+ok(sloppyDialogReport.violations.some((v) => v.ruleId === 'AS-D8'), 'catches AutoScaleMode.None (AS-D8)');
 
 const cleanDialogDesigner = `
 partial class frmErrorDialog {
@@ -263,6 +266,9 @@ partial class frmErrorDialog {
         this.btnClose.Appearance.BackColor = DevExpress.LookAndFeel.DXSkinColors.FillColors.Primary;
         this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
         this.ClientSize = new System.Drawing.Size(500, 232);
+        this.AcceptButton = this.btnClose;
+        this.CancelButton = this.btnClose;
+        this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Dpi;
     }
 }
 `;
@@ -272,8 +278,8 @@ public class frmResizable : XtraForm {
     public frmResizable() { MinimumSize = new Size(640, 480); }
 }
 `, 'frmResizable.cs');
-ok(![...cleanDialogReport.violations, ...resizableFormReport.violations].some((v) => v.ruleId === 'AS-D5' || v.ruleId === 'AS-D6'),
-  `zero AS-D5/AS-D6 false positives on content-sized dialog and resizable form (got: ${JSON.stringify([...cleanDialogReport.violations, ...resizableFormReport.violations])})`);
+ok(![...cleanDialogReport.violations, ...resizableFormReport.violations].some((v) => ['AS-D5', 'AS-D6', 'AS-D7', 'AS-D8'].includes(v.ruleId)),
+  `zero AS-D5..AS-D8 false positives on content-sized dialog and resizable form (got: ${JSON.stringify([...cleanDialogReport.violations, ...resizableFormReport.violations])})`);
 
 console.log('4. z-craft: UX micro-spec generator (inter-plugin mesh)');
 
@@ -385,6 +391,8 @@ const refsDir = path.resolve('plugins/z-craft/skills/z-craft/references');
 for (const refFile of ['anti-slop-standard.md', 'tokens.md', 'components.md', 'platform-mapping.md', 'winforms-desktop-craft.md']) {
   ok(fs.existsSync(path.join(refsDir, refFile)), `bundled reference exists: ${refFile}`);
 }
+const renderScript = path.resolve('plugins/z-craft/scripts/render-winform.ps1');
+ok(fs.existsSync(renderScript) && /-STA/.test(fs.readFileSync(renderScript, 'utf8')), 'bundled render-winform.ps1 exists and enforces STA');
 const isolatedTokens = loadWorkspaceTokens(os.tmpdir());
 ok(isolatedTokens.includes('--brand-primary-hover') && isolatedTokens.includes('--elevation-overlay'), 'loadWorkspaceTokens resolves bundled references/tokens.md without external skill');
 

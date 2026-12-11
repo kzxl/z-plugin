@@ -41,19 +41,19 @@ When a dialog's content varies, size it from content, never from a fixed frame:
 
 ## 4. Dialog Anatomy (Error, Warning, Confirm)
 
-Model: Windows 11 TaskDialog. Extends [components.md](components.md) §4.3.
+Model: Windows 11 TaskDialog. Extends [components.md](components.md) §4.3; use it only for failures that [components.md](components.md) §4.0 routes to a modal. Sizes follow the dialog preset in [tokens.md](tokens.md) §1.3 (3 sizes: 12pt, 9.75pt, 9pt).
 
 | Zone | Spec |
 | :--- | :--- |
 | Caption bar | Short severity noun ("Error", "Warning"); the specific title lives in the body |
-| Icon column | 52px; severity glyph drawn with GDI+ anti-aliasing at the scaled size (red circle + white ×, amber triangle + dark !). `SystemIcons` are 32px rasters and blur when scaled |
-| Heading | `Segoe UI Semibold 12pt`, the specific failure ("Cannot save order"); hide the body line when it equals the heading |
-| Body | `Segoe UI 9.75pt` cause; field errors as `• Field: message` bullets; hint in default text color at 9pt |
-| Support card | Error code and trace ID in monospace on the surface fill, no border, padding `10,7` |
-| Technical detail | Collapsed `MemoEdit` (read-only, mono, ~170px) behind a `HyperlinkLabelControl` disclosure link, shown only to roles that may see stack traces |
-| Footer band | 56px, surface fill (`SystemColors.Control` via skin), 1px top divider painted in `ControlDark`; primary button rightmost with `DXSkinColors.FillColors.Primary`, secondary to its left, disclosure link left-aligned |
+| Icon column | 52px; severity glyph drawn with GDI+ anti-aliasing at the scaled size using `--glyph-*` tokens ([tokens.md](tokens.md) §2.3.1): `--glyph-danger` circle + white ×, `--glyph-warning` triangle + dark !. `SystemIcons` are 32px rasters and blur when scaled |
+| Heading | `--type-h1` (`Segoe UI Semibold 12pt`), the specific failure ("Cannot save order"); hide the body line when it equals the heading |
+| Body | `--type-body` (`Segoe UI 9.75pt`) cause and `• Field: message` bullets; hint at `--type-caption` (9pt) in default text color |
+| Support card | Error code and trace ID at 9pt monospace (`Cascadia Code` when installed, else `Consolas`) on the surface fill, no border, padding `10,7` |
+| Technical detail | Collapsed `MemoEdit` (read-only, 9pt mono, ~170px) behind a 9pt `HyperlinkLabelControl` disclosure link, shown only to roles that may see stack traces |
+| Footer band | 56px, surface fill (`SystemColors.Control` via skin), 1px top divider painted in `ControlDark`; 9pt buttons, primary rightmost with `DXSkinColors.FillColors.Primary`, secondary to its left, disclosure link left-aligned |
 | Body surface | `SystemColors.Window` via skin, padding `24,22,24,20` |
-| Behavior | `AcceptButton` and `CancelButton` = primary; `Ctrl+C` copies support info; play `SystemSounds.Hand` (error) or `Exclamation` (warning) in `OnShown` |
+| Behavior | `AcceptButton` and `CancelButton` = primary (`AS-D7`); `Ctrl+C` copies support info; play `SystemSounds.Hand` (error) or `Exclamation` (warning) in `OnShown` |
 
 ## 5. Verified Gotchas
 
@@ -69,26 +69,20 @@ Model: Windows 11 TaskDialog. Extends [components.md](components.md) §4.3.
 
 ## 6. Render-to-PNG Verification
 
-Inspect real pixels before reporting done. Run under Windows PowerShell 5.1 (`powershell.exe -STA`), since PowerShell 7 cannot host .NET Framework WinForms assemblies:
+Inspect real pixels before reporting done with the bundled [render-winform.ps1](../../../scripts/render-winform.ps1). It must run under Windows PowerShell 5.1 with `-STA` (PowerShell 7 cannot host .NET Framework WinForms assemblies); it auto-detects the newest DevExpress install and applies the skin.
 
 ```powershell
-$bin = '<Project>\bin\Debug'
-$dx  = 'C:\Program Files\DevExpress <ver>\Components\Bin\Framework'
-Add-Type -AssemblyName System.Windows.Forms
-Get-ChildItem $bin -Filter *.dll | ForEach-Object { try { [Reflection.Assembly]::LoadFrom($_.FullName) | Out-Null } catch { } }
-foreach ($n in 'DevExpress.Data','DevExpress.Drawing','DevExpress.Utils','DevExpress.Data.Desktop','DevExpress.XtraEditors') {
-    [Reflection.Assembly]::LoadFrom("$dx\$n.v<ver>.dll") | Out-Null
-}
-[DevExpress.LookAndFeel.UserLookAndFeel]::Default.SetSkinStyle('WXI')
-$f = New-Object <Namespace.FormType>(<args>)
-$f.StartPosition = 'Manual'; $f.Location = New-Object Drawing.Point(-3000, -3000)
-$f.Show(); [Windows.Forms.Application]::DoEvents()
-$bmp = New-Object Drawing.Bitmap($f.Width, $f.Height)
-$f.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $f.Width, $f.Height)))
-$bmp.Save('<artifact-dir>\preview.png'); $f.Close()
+# Parameterless form
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File <z-craft>\scripts\render-winform.ps1 `
+  -BinDir <Project>\bin\Debug -TypeName <Namespace.FormType> -OutDir <artifact-dir>
+
+# Forms needing ctor arguments or interactive states: a factory script returning
+# @{ Name = 'state'; Form = (New-Object Ns.Form $arg); Before = { param($form) <set up state> } }
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File <z-craft>\scripts\render-winform.ps1 `
+  -BinDir <Project>\bin\Debug -FactoryScript <artifact-dir>\scratch\factory.ps1 -OutDir <artifact-dir>
 ```
 
-- Preload DLLs with `LoadFrom`; an `AssemblyResolve` scriptblock recurses into a `StackOverflowException`.
-- DevExpress assemblies sit in the GAC or install folder, not `bin` (`CopyLocal=false`); load them from `Components\Bin\Framework`.
-- Reach interactive states (expanded details) by invoking the private handler through reflection before `DrawToBitmap`.
+- Write the factory under the artifact `scratch/` folder, never in the project.
+- Reach interactive states (expanded details) in `Before` by invoking the private handler through reflection.
 - Read each PNG with the image reader, compare against §4 and §5, and show the user the final PNGs.
+- When writing an ad-hoc harness instead: preload DLLs with `LoadFrom` (an `AssemblyResolve` scriptblock recurses into a `StackOverflowException`), and load DevExpress from `Components\Bin\Framework` because it is not copied to `bin` (`CopyLocal=false`).

@@ -1,6 +1,6 @@
 ---
 name: ui-anti-ai-slop-standard
-description: Canonical Anti-AI-Slop Standard for UI and code craftsmanship. Defines AS-01..AS-12 (UI), AS-C1..AS-C5 (Code Hygiene), AS-I1 (Interaction Integrity), AS-D1..AS-D6 (Desktop ERP Runtime), AS-S1 (Structural Discipline), motion profiles, and completion criteria.
+description: Canonical Anti-AI-Slop Standard for UI and code craftsmanship. Defines AS-01..AS-12 (UI), AS-C1..AS-C5 (Code Hygiene), AS-I1 (Interaction Integrity), AS-D1..AS-D8 (Desktop ERP Runtime), AS-S1 (Structural Discipline), motion profiles, and completion criteria.
 desc: Canonical Anti-AI-Slop Standard — quiet, dense, flat UI and self-documenting code
 rules: [R_CORE, R_UI, R_ANTI_SLOP]
 ---
@@ -23,7 +23,7 @@ Target: **quiet**, **dense**, **flat** interfaces that move **once**, and **self
 | **flat** | Surfaces, progress bars | AS-06 |
 | **once** | Motion & compositor discipline | AS-03 |
 | **self-documenting** | Names over narrating comments | AS-C1, AS-C3 |
-| **responsive & honest** | Real interactions, desktop UI thread safety | AS-I1, AS-D1..AS-D6 |
+| **responsive & honest** | Real interactions, desktop UI thread safety | AS-I1, AS-D1..AS-D8 |
 | *Dead Code*, *Middle Man*, *Speculative Generality* | Code bloat (Fowler) | AS-C2, AS-C4, AS-C5 |
 
 ---
@@ -45,7 +45,7 @@ Target: **quiet**, **dense**, **flat** interfaces that move **once**, and **self
 | `AS-09` | Web keeps visible `:focus-visible` outline (`2px solid var(--brand-primary)`, `outline-offset: 2px`), `<img>` `alt` (`AS-09a`), icon-only `<button>` `aria-label` (`AS-09b`), and labeled form controls (`AS-09c`). Desktop keeps native focus cues. Removing an outline requires an explicit replacement in the same file. | MUST | Keyboard-driven and screen-reader operators require clear focus tracking and semantic labels. |
 | `AS-10` | Charts use `<= 6` muted categorical hues in one S/L band (`S 35-55%`), one highlighted series in `--brand-primary`, others neutral; flat 2D, area opacity `<= 20%`. | SHOULD | One clear analytical story per chart. |
 | `AS-11` | UI copy uses verb-first labels (`1-3` words, `<= 20` chars), cause + action errors, single active language (no bilingual parentheticals), realistic domain sample data (no dummy placeholders), and no exclamation marks in system messages. | SHOULD | Copy is an operational instrument, not marketing pitch. |
-| `AS-12` | Mandatory 4-State Matrix: Populated (dense, tabular numbers), Loading (`> 300ms`: skeleton rows at real row height, static under reduced motion), Empty (one muted line icon `<= 32px` + one sentence distinguishing no-data vs no-match + optional action), Error (cause + explicit Retry trigger). | SHOULD | Prevents blank screens, layout shift, and dead ends. |
+| `AS-12` | Mandatory 4-State Matrix for every list, grid, and data-bound view: Populated (dense, tabular numbers), Loading (`> 300ms`; Web/WPF: skeleton rows at real row height, static under reduced motion; WinForms/DevExpress: overlay on the loading control via `SplashScreenManager.ShowOverlayForm`, per `AS-D2`), Empty (one muted line icon `<= 32px` + one sentence distinguishing no-data vs no-match + optional action; DevExpress grid: `CustomDrawEmptyForeground`), Error (cause + explicit Retry trigger, routed per [components.md](components.md) §4.0). | SHOULD | Prevents blank screens, layout shift, and dead ends. |
 
 ### 2.2 Interaction & Structural Discipline (`AS-I1`, `AS-S1`)
 
@@ -54,7 +54,7 @@ Target: **quiet**, **dense**, **flat** interfaces that move **once**, and **self
 | `AS-I1` | No dead interactions: every interactive button or link wires to a real handler, loading state, or explicit disabled state with tooltip explanation. | MUST | Dead controls erode operator trust immediately. |
 | `AS-S1` | Structural restraint: keep card containment to one level (no nested `<Card><Card>`), avoid repetitive 4-KPI banner templates when data calls for a focused table/summary, and keep at most one primary CTA per visual quadrant. | SHOULD | Eliminates Gen-2 structural AI slop and visual clutter. |
 
-### 2.3 Desktop ERP Runtime Craft (`AS-D1`..`AS-D6`)
+### 2.3 Desktop ERP Runtime Craft (`AS-D1`..`AS-D8`)
 
 | ID | Law | Severity | Why |
 | :--- | :--- | :---: | :--- |
@@ -64,6 +64,8 @@ Target: **quiet**, **dense**, **flat** interfaces that move **once**, and **self
 | `AS-D4` | Avoid instantiating hardcoded `new Font(...)` outside centralized theme/designer definitions; inherit from `WindowsFormsSettings.DefaultFont` or theme resources. | SHOULD | Preserves DPI scaling and skin consistency. |
 | `AS-D5` | `FixedDialog` forms size from content: `ClientSize` = body preferred size + footer, with no `MinimumSize` height floor ([winforms-desktop-craft.md](winforms-desktop-craft.md) §3). | SHOULD | Removes the empty band under short messages. |
 | `AS-D6` | Readable text keeps the default skin text color; `DXSkinColors.ForeColors.DisabledText` marks disabled states only. | SHOULD | `DisabledText` fails WCAG 4.5:1 on light skins. |
+| `AS-D7` | Keyboard dialog contract: every `FixedDialog` sets `CancelButton` (Esc dismisses) and `AcceptButton` (Enter confirms), keeps a logical tab order, and focuses the primary action on show. | SHOULD | Desktop operators work keyboard-first; dialogs without Esc/Enter trap them. |
+| `AS-D8` | DPI-safe layout: forms use `AutoScaleMode.Dpi` (with `AutoScaleDimensions(96F, 96F)`) or `AutoScaleMode.Font`; sizes computed in code multiply by the DPI factor. | SHOULD | Fixed-pixel layouts clip text at 125-150% Windows scaling. |
 
 ### 2.4 Code Hygiene (`AS-C1`..`AS-C5`)
 
@@ -146,4 +148,5 @@ Append `anti-slop-ignore <ID>: <reason>` on the same line (comma-separated IDs a
 | Zero `MUST` errors on changed lines | `zcraft_lint_ui(diff: true)` or `node scripts/cli.mjs lint --diff` (exit `0`) |
 | Every text/surface token pair `>= 4.5:1` and non-text `>= 3:1` | `zcraft_lint_ui(tokensFile: ...)` or `node scripts/cli.mjs lint --tokens <file>` |
 | All 4 UI states implemented (Populated, Loading, Empty, Error) | `zcraft_spec` contract + reviewer |
+| Desktop forms and dialogs render cleanly in every state (no clipped text, no empty bands, readable secondary text) | PNGs from `scripts/render-winform.ps1` inspected per [winforms-desktop-craft.md](winforms-desktop-craft.md) §6 |
 | Every suppression carries an explicit reason | Linter suppression summary |

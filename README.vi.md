@@ -178,7 +178,7 @@ Mỗi plugin đều chạy độc lập qua MCP và tự giảm cấp an toàn k
 - **Audit Diff thống nhất (`zgate_review`):** Chặn "Wrapper Hell", bẫy deadlock sync-over-async (`.Result`, `.Wait()`), phình dòng code sản phẩm (loại trừ file test), tự nạp các gói DLC theo workspace qua `dlc-loader`, và ủy quyền kiểm tra UI trực tiếp sang linter canonical của `z-craft`.
 
 ### 5. ✨ `z-craft` — Linter chống AI Slop chuẩn hóa & Tay nghề UI
-- **Linter Anti-AI-Slop chuẩn hóa (`AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-S1`, `AS-D1..AS-D6`):** Kiểm tra kỷ luật design token, bề mặt phẳng, motion chạy 1 lần (`enterprise`/`expressive` GSAP allowlist), suppression có lý do (`anti-slop-ignore`), quét `--diff`, và **đo tương phản CSS chuẩn WCAG 2.1 AA** (`--tokens`).
+- **Linter Anti-AI-Slop chuẩn hóa (`AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-S1`, `AS-D1..AS-D8`):** Kiểm tra kỷ luật design token, bề mặt phẳng, motion chạy 1 lần (`enterprise`/`expressive` GSAP allowlist), suppression có lý do (`anti-slop-ignore`), quét `--diff`, và **đo tương phản CSS chuẩn WCAG 2.1 AA** (`--tokens`).
 - **Ma trận 4 trạng thái & Scaffolder (`zcraft_spec`, `zcraft_scaffold`):** Sinh đặc tả và mã nguồn mẫu đạt điểm 100/100 cho React/Tailwind, WPF XAML và WinForms DevExpress.
 - **Preview tương thích Host & Topology Canvas thật (`zcraft_preview`, `z-plugin canvas`):** Sinh preview chuẩn CSP Antigravity (`gstatic` Tailwind + CSS vars của host + `<agent-embed>`) và đồ thị SVG tương tác từ dữ liệu symbol thực tế của workspace.
 - **Cỗ máy thời gian (`zcraft_checkpoint`):** Chụp checkpoint 1 cú click để thử nghiệm thiết kế giao diện mà không làm bẩn lịch sử Git.

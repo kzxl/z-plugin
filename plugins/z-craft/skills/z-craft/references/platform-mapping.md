@@ -17,7 +17,26 @@ This reference provides production-ready code snippets and direct architectural 
 
 Form and dialog construction (Designer split, auto-fit, dialog anatomy, render-to-PNG verification) lives in [winforms-desktop-craft.md](winforms-desktop-craft.md).
 
-### 1.1 Central Enterprise Theme (C#, dark mode)
+### 1.0 Token → DevExpress Skin Mapping (default for skinned apps)
+
+When the app runs a DevExpress skin, tokens resolve through the skin so light, dark, and custom skins stay consistent. `DXSkinColors.*` are deferred appearance colors: assign them to `Appearance.*` properties only; resolve real RGB for GDI+ painting with `LookAndFeelHelper.GetSystemColor(LookAndFeel, SystemColors.X)` (verified against DevExpress 24.2).
+
+| Token | DevExpress encoding |
+| :--- | :--- |
+| `--brand-primary` (primary button fill) | `Appearance.BackColor = DXSkinColors.FillColors.Primary` |
+| `--success-solid` / `--warning-solid` / `--danger-solid` (fills) | `DXSkinColors.FillColors.Success` / `.Warning` / `.Danger` |
+| `--danger-fg` / `--warning-fg` / `--info-fg` (text) | `DXSkinColors.ForeColors.Critical` / `.Warning` / `.Information` |
+| `--text-primary` | Skin default (leave `ForeColor` unset) |
+| `--text-secondary`, `--text-muted` | Skin default text at a smaller size from the per-view preset (tokens.md §1.3); `DisabledText` is reserved for disabled controls (`AS-D6`) |
+| Link text | `DXSkinColors.ForeColors.Hyperlink` or `HyperlinkLabelControl` |
+| `--bg-surface` (content area) | `LookAndFeelHelper.GetSystemColor(LookAndFeel, SystemColors.Window)` |
+| `--bg-canvas`, `--bg-elevated` (footer bands, code cards) | `LookAndFeelHelper.GetSystemColor(LookAndFeel, SystemColors.Control)` |
+| `--border-default` (painted dividers) | `LookAndFeelHelper.GetSystemColor(LookAndFeel, SystemColors.ControlDark)` |
+| `--glyph-*` (severity icons) | Literal values from tokens.md §2.3.1, drawn with GDI+ (skins have no glyph colors) |
+
+### 1.1 Central Enterprise Theme (fallback for non-skinned apps, C#, dark mode)
+
+Use `EnterpriseTheme` only when the app runs without a DevExpress skin; in skinned apps it overrides the skin and drifts from light/dark switches.
 
 ```csharp
 using System.Drawing;
@@ -81,6 +100,16 @@ public static void ApplyZebraOptIn(DevExpress.XtraGrid.Views.Grid.GridView gv)
     gv.Appearance.EvenRow.BackColor = EnterpriseTheme.BgElevated;
 }
 ```
+
+### 1.3 Feedback Patterns (components.md §4)
+
+| Pattern | DevExpress control | Rule |
+| :--- | :--- | :--- |
+| Tier 1 toast | `DevExpress.XtraBars.Alerter.AlertControl` (`FormLocation = BottomRight`, `AutoFormDelay = 4000`) | Replaces success `MessageBox`; one alert per action |
+| Tier 2 InfoBar | Docked-top `PanelControl` strip under the toolbar, `--{state}-bg` fill via `DXSkinColors.FillColors.*`, text + Retry `HyperlinkLabelControl` + close button | Persists until the condition clears |
+| Tier 3 modal | `XtraForm` built per [winforms-desktop-craft.md](winforms-desktop-craft.md) §4 | Blocking failures and destructive confirmations only (§4.0 routing) |
+| Loading | `SplashScreenManager.ShowOverlayForm(control)` closed in `finally` | Overlay only the control being refreshed (`AS-D2`) |
+| Empty grid | `GridView.CustomDrawEmptyForeground` drawing one caption-size sentence | Distinguish no data vs no filter match (`AS-12`) |
 
 ---
 

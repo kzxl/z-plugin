@@ -1,6 +1,6 @@
 /**
  * Canonical Anti-Slop Linter & WCAG 2.1 Token Auditor (Z-Craft)
- * Enforces AS-01..AS-12, AS-C1..AS-C5, AS-I1, AS-D1..AS-D6, AS-S1
+ * Enforces AS-01..AS-12, AS-C1..AS-C5, AS-I1, AS-D1..AS-D8, AS-S1
  * with comment/string-aware scanning, diff scoping, motion profiles,
  * inline suppressions (anti-slop-ignore), and WCAG 2.1 contrast math.
  */
@@ -163,6 +163,8 @@ export const SLOP_RULES = [
   { id: "AS-D4", name: "CENTRALIZED_DESKTOP_FONT", severity: WARN, description: "Avoid hardcoded new Font(...) outside centralized theme/designer definitions." },
   { id: "AS-D5", name: "CONTENT_DRIVEN_DIALOG_SIZE", severity: WARN, description: "Fixed dialogs size from content; a MinimumSize height floor on a FixedDialog pads an empty band under short content." },
   { id: "AS-D6", name: "READABLE_SECONDARY_TEXT", severity: WARN, description: "DXSkinColors.ForeColors.DisabledText fails 4.5:1 for readable text; reserve it for disabled states." },
+  { id: "AS-D7", name: "KEYBOARD_DIALOG_CONTRACT", severity: WARN, description: "Fixed dialogs declare CancelButton (Esc closes) and AcceptButton (Enter confirms)." },
+  { id: "AS-D8", name: "DPI_SAFE_LAYOUT", severity: WARN, description: "Forms scale with DPI (AutoScaleMode.Dpi or Font); AutoScaleMode.None freezes pixel layouts at 96 DPI." },
   { id: "AS-C1", name: "SELF_DOCUMENTING_CODE", severity: WARN, description: "Forbid narrating comments that merely restate the code." },
   { id: "AS-C2", name: "NO_COMMENTED_DEAD_CODE", severity: ERROR, description: "Delete obsolete commented-out code; git preserves history." },
   { id: "AS-C3", name: "NO_AGENT_PROVENANCE_IN_SOURCE", severity: ERROR, description: "Keep AI/agent attribution and changelog dates in git history, not source comments." }
@@ -731,8 +733,17 @@ function analyzeCSharpDesktop(cleanSource, lineOffsets, report) {
     }
   }
 
-  // AS-D5: MinimumSize height floor on a FixedDialog form
-  if (/FormBorderStyle\s*=\s*(?:System\.Windows\.Forms\.)?FormBorderStyle\.FixedDialog\b/.test(cleanSource)) {
+  // AS-D7 + AS-D5: FixedDialog keyboard contract and MinimumSize height floor
+  const fixedDialogMatch = cleanSource.match(/FormBorderStyle\s*=\s*(?:System\.Windows\.Forms\.)?FormBorderStyle\.FixedDialog\b/);
+  if (fixedDialogMatch) {
+    const fixedDialogLine = lineNumberAt(lineOffsets, fixedDialogMatch.index);
+    const missing = ["CancelButton", "AcceptButton"].filter((prop) => !new RegExp(`\\b${prop}\\s*=`).test(cleanSource));
+    if (missing.length > 0) {
+      report("AS-D7", "KEYBOARD_DIALOG_CONTRACT", WARN, fixedDialogLine, 1, fixedDialogMatch[0],
+        `FixedDialog without ${missing.join(" and ")}: keyboard operators cannot close or confirm with Esc/Enter.`,
+        "Set CancelButton to the dismiss button and AcceptButton to the primary button in the Designer.");
+    }
+
     const minSizePattern = /\bMinimumSize\s*=\s*new\s+(?:System\.Drawing\.)?Size\s*\(\s*\d+\s*,\s*([1-9]\d*)\s*\)/g;
     let minMatch;
     while ((minMatch = minSizePattern.exec(cleanSource)) !== null) {
@@ -749,6 +760,15 @@ function analyzeCSharpDesktop(cleanSource, lineOffsets, report) {
     report("AS-D6", "READABLE_SECONDARY_TEXT", WARN, lineNumberAt(lineOffsets, disabledMatch.index), 1, disabledMatch[0],
       "DisabledText skin color applied to text that users must read (fails WCAG 4.5:1 on light skins).",
       "Keep the default text color and separate hierarchy by size or weight, or add anti-slop-ignore AS-D6: <disabled state>.");
+  }
+
+  // AS-D8: AutoScaleMode.None freezes layouts at 96 DPI
+  const noScalePattern = /\bAutoScaleMode\s*=\s*(?:System\.Windows\.Forms\.)?AutoScaleMode\.None\b/g;
+  let noScaleMatch;
+  while ((noScaleMatch = noScalePattern.exec(cleanSource)) !== null) {
+    report("AS-D8", "DPI_SAFE_LAYOUT", WARN, lineNumberAt(lineOffsets, noScaleMatch.index), 1, noScaleMatch[0],
+      "AutoScaleMode.None disables DPI scaling; Designer pixels clip text at 125-150% scaling.",
+      "Use AutoScaleMode.Dpi with AutoScaleDimensions(96F, 96F), or AutoScaleMode.Font, and multiply code-computed sizes by the DPI factor.");
   }
 
   // AS-D3: Blocking Dispatcher.Invoke(...) strictly inside an async method body

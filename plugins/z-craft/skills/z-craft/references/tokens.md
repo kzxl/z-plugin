@@ -25,16 +25,29 @@ Naming: CSS custom properties are canonical (`--bg-canvas`). Desktop and mobile 
 
 ### 1.2 Type Scale
 
-| Token Name | Desktop Font Size | Web Font Size | Weight | Line Height | Letter Spacing | Semantic Role |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`--type-display`** | `20 – 24px` | `28 – 36px` | Bold (`700`) | 1.1 | -0.02em | Hero view titles, primary KPI numbers |
-| **`--type-h1`** | `16 – 18px` | `20 – 24px` | SemiBold (`600`) | 1.2 | -0.01em | Window titles, major card headers |
-| **`--type-h2`** | `14 – 15px` | `16 – 18px` | SemiBold (`600`) | 1.25 | 0 | Grouping subtitles, modal headers |
-| **`--type-body`** | `12.5 – 13px` | `14px` | Regular (`400`) | 1.4 | 0 | Primary form fields, table cell data |
-| **`--type-caption`** | `11.5 – 12px` | `12 – 13px` | Regular (`400`) | 1.35 | +0.01em | Form helper text, secondary descriptions |
-| **`--type-micro`** | `10 – 11px` | `11px` | SemiBold (`600`) | 1.2 | +0.04em | Grid column headers, status badges, timestamps |
+| Token Name | Desktop Font Size | Desktop pt (WinForms/DevExpress) | Web Font Size | Weight | Line Height | Letter Spacing | Semantic Role |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`--type-display`** | `20 – 24px` | `15 – 18pt` | `28 – 36px` | Bold (`700`) | 1.1 | -0.02em | Hero view titles, primary KPI numbers |
+| **`--type-h1`** | `16 – 18px` | `12 – 13.5pt` | `20 – 24px` | SemiBold (`600`) | 1.2 | -0.01em | Window titles, major card headers, dialog headings |
+| **`--type-h2`** | `14 – 15px` | `10.5 – 11pt` | `16 – 18px` | SemiBold (`600`) | 1.25 | 0 | Grouping subtitles, modal headers |
+| **`--type-body`** | `12.5 – 13px` | `9.5 – 9.75pt` | `14px` | Regular (`400`) | 1.4 | 0 | Primary form fields, table cell data |
+| **`--type-caption`** | `11.5 – 12px` | `8.5 – 9pt` | `12 – 13px` | Regular (`400`) | 1.35 | +0.01em | Form helper text, secondary descriptions |
+| **`--type-micro`** | `10 – 11px` | `7.5 – 8pt` | `11px` | SemiBold (`600`) | 1.2 | +0.04em | Grid column headers, status badges, timestamps |
 
-### 1.3 Typographic Rules
+Desktop pt = px × 0.75 at 96 DPI. WinForms `Font` sizes are points; pick the pt value, never convert ad hoc.
+
+### 1.3 Per-View Size Presets
+
+A view uses at most 3 sizes from the scale. Monospace text reuses one of the 3 sizes.
+
+| Surface | Sizes |
+| :--- | :--- |
+| Dialog / popup | `--type-h1` heading, `--type-body` content, `--type-caption` hint, codes, links |
+| Data form | `--type-h2` group title, `--type-body` fields, `--type-caption` helpers |
+| Grid view | `--type-body` cells, `--type-micro` headers, `--type-caption` footer and status |
+| Dashboard | `--type-display` KPI, `--type-h2` card title, `--type-caption` labels |
+
+### 1.4 Typographic Rules
 1. **Tabular Figures Mandatory:** Any field displaying currency, inventory counts, percentages, timestamps, or ledger account codes **MUST** use tabular lining numbers (`font-variant-numeric: tabular-nums`).
 2. **Casing Discipline:** Section headers, form labels, and instructions **MUST** use Sentence case. ALL-CAPS is reserved strictly for micro-labels, column header tickers, and status badges.
 3. **Weight Economy:** Never mix more than 2 font weights on a single card or view. Use the text tokens (`--text-primary` vs. `--text-secondary`) to distinguish hierarchy before reaching for bold weights.
@@ -86,6 +99,17 @@ Contrast values below are measured with the WCAG 2.1 formula. Text needs >= 4.5:
 | info | `#267299` | `#e9f1f5` | `rgba(38, 114, 153, 0.25)` | 5.32:1 |
 
 Every `-fg` also reaches >= 4.5:1 on its own `-bg` tint.
+
+### 2.3.1 Status Glyph Tokens (Severity Icons)
+
+Severity icons in dialogs, InfoBars, and toasts use these pairs in both modes. The mark carries the meaning and meets >= 4.5:1 on its fill.
+
+| Token | Value | Mark | Mark contrast |
+| :--- | :--- | :--- | :--- |
+| `--glyph-danger` | `#c63131` (= light `--danger-solid`) | white `×` | 5.41:1 |
+| `--glyph-warning` | `#ffb900` | `#1f1f1f` `!` | 9.57:1 |
+| `--glyph-info` | `#267299` (= light `--info-solid`) | white `i` | 5.32:1 |
+| `--glyph-success` | `#1f7a40` (= light `--success-solid`) | white `✓` | 5.36:1 |
 
 ### 2.4 Dark Mode Neutrals
 

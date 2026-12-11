@@ -3,7 +3,9 @@
 ## Unreleased
 
 - **WinForms desktop craft reference (`z-craft/references/winforms-desktop-craft.md`)**: Designer/code-behind split, content-driven dialog auto-fit, TaskDialog-style error/warning anatomy, verified DevExpress gotchas, and a render-to-PNG verification harness; linked from `SKILL.md`, `components.md` §4.3, `platform-mapping.md` §1, and `rules/AGENTS.md`.
-- **New desktop lint rules (`anti-slop-linter.mjs`)**: `AS-D5` `CONTENT_DRIVEN_DIALOG_SIZE` flags a `MinimumSize` height floor on `FixedDialog` forms; `AS-D6` `READABLE_SECONDARY_TEXT` flags `DXSkinColors.ForeColors.DisabledText` on readable text. Taxonomy is now `AS-D1..AS-D6`.
+- **New desktop lint rules (`anti-slop-linter.mjs`)**: `AS-D5` `CONTENT_DRIVEN_DIALOG_SIZE` flags a `MinimumSize` height floor on `FixedDialog` forms; `AS-D6` `READABLE_SECONDARY_TEXT` flags `DXSkinColors.ForeColors.DisabledText` on readable text; `AS-D7` `KEYBOARD_DIALOG_CONTRACT` flags `FixedDialog` forms without `CancelButton`/`AcceptButton`; `AS-D8` `DPI_SAFE_LAYOUT` flags `AutoScaleMode.None`. Taxonomy is now `AS-D1..AS-D8`.
+- **Standards consistency pass (`z-craft` references)**: error routing table (`components.md` §4.0) so modals cover blocking failures only; platform-specific `AS-12` Loading/Empty (skeleton on Web/WPF, `SplashScreenManager` overlay and `CustomDrawEmptyForeground` on WinForms, also in `spec-generator.mjs`); desktop pt column and per-view 3-size presets (`tokens.md` §1.2–§1.3); `--glyph-*` severity icon tokens (`tokens.md` §2.3.1); token → DevExpress skin mapping and feedback-pattern mapping (`platform-mapping.md` §1.0, §1.3) with `EnterpriseTheme` demoted to non-skinned fallback; `AS-12` severity aligned between the standard and `rules/AGENTS.md`.
+- **`scripts/render-winform.ps1`**: reusable render-to-PNG harness (parameterless type or factory script with interactive states), referenced by `winforms-desktop-craft.md` §6 and the desktop completion criterion.
 
 ## 1.17.0 (2026-12-08)
 
