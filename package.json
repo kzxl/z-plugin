@@ -77,6 +77,7 @@
     "eval:retrieval": "node bench/retrieval-eval.mjs",
     "eval:retrieval:live": "node bench/retrieval-eval.mjs --live",
     "eval:harness": "node bench/eval-harness.mjs",
+    "eval:advisor": "node bench/eval-advisor.mjs",
     "test:list": "node tools/run-tests.mjs --list",
     "sync:shared": "node tools/sync-shared.mjs"
   }

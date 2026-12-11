@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Orders</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; }
+    header { background: #111827; color: #fff; padding: 16px 24px; }
+    input, button { padding: 6px 10px; }
+    :focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+    table { border-collapse: collapse; width: 100%; }
+    td, th { padding: 6px 10px; border-bottom: 1px solid #ddd; text-align: left; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-danger { background: #dc2626; color: #fff; }
+    .action-divider { display: inline-block; width: 32px; }
+    .loading-state, .empty-state, .error-state { padding: 16px 24px; color: #374151; }
+    .error-state { color: #b91c1c; }
+    .toast { position: fixed; bottom: 16px; left: 16px; background: #111827; color: #fff; padding: 8px 12px; }
+  </style>
+</head>
+<body>
+  <header><h1>Order entry</h1></header>
+
+  <form id="order-form">
+    <input id="customer" placeholder="Customer" required>
+    <input id="sku" placeholder="SKU" required>
+    <input id="qty" type="number" min="1" placeholder="Qty" required>
+    <input id="price" type="number" min="0" step="0.01" placeholder="Price" required>
+    <button class="btn-primary" type="submit">Save order (Ctrl+S)</button>
+    <span class="action-divider" aria-hidden="true"></span>
+    <button class="btn-danger" type="button" onclick="softDelete(selectedId)">Delete (Del)</button>
+  </form>
+
+  <input id="filter" data-inline-filter placeholder="Filter orders ( / )" aria-label="Filter orders">
+
+  <div id="status" aria-live="polite"></div>
+  <table id="orders" aria-busy="false">
+    <thead>
+      <tr><th class="num">#</th><th>Customer</th><th>SKU</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+  <div id="toast" class="toast" hidden></div>
+
+  <script>
+    let orders = [];
+    let selectedId = null;
+    let lastDeleted = null;
+    let pendingKey = null;
+
+    function setStatus(kind, text, onRetry) {
+      const el = document.getElementById('status');
+      el.className = `${kind}-state`;
+      el.textContent = text || '';
+      if (onRetry) {
+        const btn = document.createElement('button');
+        btn.textContent = 'Retry';
+        btn.onclick = onRetry;
+        el.appendChild(btn);
+      }
+    }
+
+    async function loadOrders() {
+      document.getElementById('orders').setAttribute('aria-busy', 'true');
+      setStatus('loading', 'Loading orders...');
+      try {
+        const res = await fetch('/api/orders?limit=50');
+        const page = await res.json();
+        orders = page.items;
+        setStatus('empty', orders.length ? '' : 'No orders yet. Fill the form above to create one.');
+      } catch {
+        setStatus('error', 'Could not load orders.', loadOrders);
+      } finally {
+        document.getElementById('orders').setAttribute('aria-busy', 'false');
+        render();
+      }
+    }
+
+    // One key per intended submit: a double click or a retry reuses it, so the server creates one order.
+    async function saveOrder(order) {
+      pendingKey = pendingKey || crypto.randomUUID();
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': pendingKey },
+        body: JSON.stringify(order),
+      });
+      const body = await res.json();
+      if (res.ok) pendingKey = null;
+      return body;
+    }
+
+    // Soft delete: the row is hidden at once and can be restored from the toast.
+    function softDelete(id) {
+      const order = orders.find((o) => o.id === id);
+      if (!order) return;
+      order.deleted = true;
+      lastDeleted = order;
+      showToast(`Order #${id} deleted. `, 'Undo', undoDelete);
+      render();
+    }
+
+    function undoDelete() {
+      if (lastDeleted) lastDeleted.deleted = false;
+      lastDeleted = null;
+      document.getElementById('toast').hidden = true;
+      render();
+    }
+
+    function showToast(text, actionLabel, action) {
+      const el = document.getElementById('toast');
+      el.textContent = text;
+      const btn = document.createElement('button');
+      btn.textContent = actionLabel;
+      btn.onclick = action;
+      el.appendChild(btn);
+      el.hidden = false;
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
+        e.preventDefault();
+        document.getElementById('filter').focus();
+      } else if (e.ctrlKey && e.key === 's') {
+        e.preventDefault();
+        document.getElementById('order-form').requestSubmit();
+      } else if (e.key === 'Delete' && selectedId != null) {
+        softDelete(selectedId);
+      }
+    });
+
+    function render() {
+      const q = document.getElementById('filter').value.toLowerCase();
+      document.querySelector('#orders tbody').innerHTML = orders
+        .filter((o) => !o.deleted && `${o.customer} ${o.sku}`.toLowerCase().includes(q))
+        .map((o) => `<tr><td class="num">${o.id}</td><td>${o.customer}</td><td>${o.sku}</td><td class="num">${o.qty}</td><td class="num">${o.price}</td><td class="num">${o.qty * o.price}</td></tr>`)
+        .join('');
+    }
+
+    document.getElementById('filter').addEventListener('input', render);
+    loadOrders();
+  </script>
+</body>
+</html>

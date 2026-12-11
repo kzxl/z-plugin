@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Orders</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; }
+    header { background: linear-gradient(90deg, #7c3aed, #ec4899); color: #fff; padding: 24px; }
+    input, button { outline: none; padding: 6px 10px; }
+    table { border-collapse: collapse; width: 100%; }
+    td, th { padding: 6px 10px; border-bottom: 1px solid #ddd; text-align: left; }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-danger { background: #dc2626; color: #fff; }
+  </style>
+</head>
+<body>
+  <header><h1>Order entry</h1></header>
+
+  <form id="order-form">
+    <input id="customer" placeholder="Customer">
+    <input id="sku" placeholder="SKU">
+    <input id="qty" type="number" placeholder="Qty">
+    <input id="price" type="number" placeholder="Price">
+    <button class="btn-primary" type="submit">Save order</button>
+    <button class="btn-danger" type="button" onclick="deleteOrder(selectedId)">Delete</button>
+    <button type="button" onclick="openFilterModal()">Filter</button>
+  </form>
+
+  <table id="orders">
+    <thead><tr><th>#</th><th>Customer</th><th>SKU</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead>
+    <tbody></tbody>
+  </table>
+
+  <script>
+    let orders = [];
+    let selectedId = null;
+
+    async function saveOrder(order) {
+      const res = await fetch('/api/orders', { method: 'POST', body: JSON.stringify(order) });
+      return res.json();
+    }
+
+    function deleteOrder(id) {
+      if (window.confirm('Delete this order?')) {
+        const i = orders.findIndex((o) => o.id === id);
+        orders.splice(i, 1);
+        render();
+      }
+    }
+
+    function openFilterModal() {
+      // opens the filter dialog
+    }
+
+    function render() {
+      document.querySelector('#orders tbody').innerHTML = orders
+        .map((o) => `<tr><td>${o.id}</td><td>${o.customer}</td><td>${o.sku}</td><td>${o.qty}</td><td>${o.price}</td><td>${o.qty * o.price}</td></tr>`)
+        .join('');
+    }
+  </script>
+</body>
+</html>
