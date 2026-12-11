@@ -2,7 +2,7 @@
   "$schema": "../../schemas/manifest-v2.schema.json",
   "id": "dlc-security",
   "name": "Application Security & Compliance Engineering DLC",
-  "version": "1.17.0",
+  "version": "1.18.0",
   "kind": "extension-dlc",
   "dlcType": "domain-suite",
   "description": "OWASP/CWE security invariants, unsafe deserialization, TLS bypass, weak crypto, and command injection linters.",

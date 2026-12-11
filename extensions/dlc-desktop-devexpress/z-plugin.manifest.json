@@ -2,7 +2,7 @@
   "$schema": "../../schemas/manifest-v2.schema.json",
   "id": "dlc-desktop-devexpress",
   "name": "Desktop WinForms/WPF & DevExpress Engineering DLC",
-  "version": "1.17.0",
+  "version": "1.18.0",
   "kind": "extension-dlc",
   "dlcType": "domain-suite",
   "description": "Desktop WinForms/WPF & DevExpress invariants, grid batching linters, and UI lifecycle checks.",

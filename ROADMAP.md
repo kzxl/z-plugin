@@ -1,6 +1,6 @@
 # z-plugin Roadmap
 
-Current release: **v1.17.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
+Current release: **v1.18.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
 
 ---
 

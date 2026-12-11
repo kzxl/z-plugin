@@ -34,7 +34,7 @@ export function activateDlc(zruntime) {
   if (zruntime.eventBus) {
     zruntime.eventBus.emit('dlc:activated', {
       id: 'dlc-erp',
-      version: '1.17.0',
+      version: '1.18.0',
       ruleCount: Object.keys(rules).length,
       synonymCount: Object.keys(synonyms).length
     });
@@ -45,7 +45,7 @@ export function activateDlc(zruntime) {
 
 export default {
   id: 'dlc-erp',
-  version: '1.17.0',
+  version: '1.18.0',
   rules,
   synonyms,
   concepts,

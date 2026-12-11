@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.18.0 (2026-12-11)
 
 - **Advisor -> harness link**: `zprobe_record` (advisor outcomes) now registers an accepted proposal in the harness (`z-runtime/harness-proposals.mjs`: anchor from `source_ref`, optional new `verify` argument). A chat that edits the anchor is held by the Stop gate (`PROPOSAL_UNVERIFIED`) until the verify command passes after its last edit, even when the general acceptance is green; other chats only get a reminder (Cursor/Claude session start, `zmind_route`). `DEFERRED` never blocks, `REJECTED_*` closes. State: `contract.touched` records every file a chat edited.
 - **Advisor beyond UI**: `extractBackendStructuralSignals` (`WRITE_ENDPOINT_WITHOUT_IDEMPOTENCY`, `LIST_ENDPOINT_WITHOUT_PAGINATION`, `ERROR_DETAIL_LEAK`, `JOB_WITHOUT_RETRY_OR_CANCEL`, `MIGRATION_WITHOUT_ROLLBACK`), archetypes `REST_API_ENDPOINT`/`BACKGROUND_JOB`/`DB_MIGRATION`, and `signalsToHypotheses` (per-pattern severity so a financial write risk outranks cosmetic polish). `zprobe_surface` returns `backend_signals`.

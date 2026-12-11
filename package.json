@@ -1,6 +1,6 @@
 {
   "name": "@kzxl/z-plugin",
-  "version": "1.17.0",
+  "version": "1.18.0",
   "type": "module",
   "description": "Save 95% tokens, stop regressions & end AI amnesia. Zero-dependency MCP toolkit with call-graphs, taint & anti-slop gates for Claude Code, Cursor, Antigravity & Windsurf.",
   "license": "MIT",
