@@ -12,13 +12,55 @@ export function isTestCommand(command) {
   return TEST_COMMAND_REGEX.test(String(command || ''));
 }
 
+// Cursor sends stdout only (no exit code), so the verdict is read from the runner's own summary.
+// Covered: dotnet, jest/vitest, pytest, mocha, node:test/tap, cargo, go, maven, JUnit/TRX XML,
+// and this repo's tools/run-tests.mjs. Anything else stays inconclusive, which keeps the gate shut.
+const FAIL_PATTERNS = [
+  /(?:^|\n)\s*FAIL\b/, // jest, vitest, go package line, run-tests.mjs
+  /(?:^|\n)\s*---\s*FAIL\b/, // go test
+  /\bFAILED\b/, // cargo, pytest short summary
+  /\b(?:build failed|build failure|test run failed|err_assertion|assertionerror)\b/i,
+  /\b(?:failed|failures?)\s*[:=]\s*[1-9]\d*/i, // dotnet "Failed: 2", maven "Failures: 1"
+  /\bTests run:[^\n]*\bErrors:\s*[1-9]\d*/i, // maven errors
+  /\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing)\b/i, // jest "1 failed", pytest "2 failed", mocha "1 failing"
+  /(?:^|\n)\s*(?:#|ℹ)\s*fail\s+[1-9]\d*/i, // node:test, tap
+  /\b(?:failures|errors)="[1-9]\d*"|\boutcome="Failed"/i, // JUnit / TRX
+];
+
+const PASS_PATTERNS = [
+  /\bPASS\b/, // jest, vitest
+  /\b(?<!not\s)passed!?\b/i, // dotnet "Passed!", pytest "3 passed", "files passed"
+  /\b[1-9]\d*\s+pass(?:ed|ing)\b/i, // mocha "5 passing"
+  /(?:^|\n)\s*(?:#|ℹ)\s*pass\s+[1-9]\d*/i, // node:test, tap
+  /\bBUILD SUCCESS\b/, // maven
+  /\btest result:\s*ok\b/i, // cargo
+  /(?:^|\n)ok\s+\S+\s+[\d.]+s\b/, // go test
+  /\bTest Run Successful\b/i, // dotnet vstest
+  /\bTests run:\s*[1-9]\d*,\s*Failures:\s*0,\s*Errors:\s*0/i, // maven
+  /\bfailures="0"[^>]*\berrors="0"|\berrors="0"[^>]*\bfailures="0"/i, // JUnit
+];
+
+// A green summary over zero tests is not proof.
+const EMPTY_RUN = /\bno tests?\s+(?:found|were found|ran|to run)\b|\bcollected 0 items\b|\bTests:\s+0 total\b|\b0 tests?\s+(?:found|run|ran)\b/i;
+
+function textFailed(output) {
+  return FAIL_PATTERNS.some((re) => re.test(output));
+}
+
+function textPassed(output) {
+  if (EMPTY_RUN.test(output)) return false;
+  return PASS_PATTERNS.some((re) => re.test(output));
+}
+
 export function parseTestOutcome(toolResult = {}) {
   if (typeof toolResult === 'string') {
-    const failed =
-      /\b(build failed|test run failed|err_assertion|assertionerror)\b/i.test(toolResult) ||
-      /\b(?:failed|failures?)\s*[:=]\s*[1-9]\d*/i.test(toolResult) ||
-      /\b[1-9]\d*\s+tests?\s+failed\b/i.test(toolResult);
-    return { passed: !failed, exitCode: failed ? 1 : 0 };
+    const failed = textFailed(toolResult);
+    const passed = !failed && textPassed(toolResult);
+    return {
+      passed,
+      exitCode: failed ? 1 : passed ? 0 : null,
+      conclusive: failed || passed,
+    };
   }
 
   const exitCode =
@@ -28,13 +70,10 @@ export function parseTestOutcome(toolResult = {}) {
         ? toolResult.exitCode
         : 0;
   const output = String(toolResult?.output || toolResult?.stdout || toolResult?.stderr || '');
-  const hasFailText =
-    /\b(build failed|test run failed|err_assertion|assertionerror)\b/i.test(output) ||
-    /\b(?:failed|failures?)\s*[:=]\s*[1-9]\d*/i.test(output) ||
-    /\b[1-9]\d*\s+tests?\s+failed\b/i.test(output);
+  const hasFailText = textFailed(output);
 
   const passed = exitCode === 0 && !hasFailText;
-  return { passed, exitCode: passed ? 0 : exitCode || 1 };
+  return { passed, exitCode: passed ? 0 : exitCode || 1, conclusive: true };
 }
 
 export function resolveStopGateMode(cfg = {}) {
@@ -87,12 +126,12 @@ export function evaluateStopGate(state, cfg = {}, context = {}) {
   const issues = [];
   const details = [];
 
-  const lastTestAt = state?.lastTest?.at || 0;
+  const evidence = state?.contract?.evidence || [];
   const untestedFiles = [];
   for (const [file, meta] of Object.entries(state?.dirtyFiles || {})) {
-    if ((meta?.lastEditAt || 0) > lastTestAt || state?.lastTest?.passed !== true) {
-      untestedFiles.push(file);
-    }
+    const editedAt = meta?.lastEditAt || 0;
+    const proved = evidence.some((entry) => entry?.passed && entry.acceptanceId && (entry.at || 0) >= editedAt);
+    if (!proved) untestedFiles.push(file);
   }
 
   if (untestedFiles.length > 0) {
@@ -100,11 +139,38 @@ export function evaluateStopGate(state, cfg = {}, context = {}) {
     const preview = untestedFiles.slice(0, 4).join(', ');
     const more = untestedFiles.length > 4 ? ` (+${untestedFiles.length - 4})` : '';
     details.push(`untested edits: ${preview}${more}`);
+    const latest = evidence[evidence.length - 1];
+    if (latest?.passed && !latest.acceptanceId) {
+      issues.push('UNSCOPED_EVIDENCE');
+      details.push(`passed command is not an acceptance: ${latest.command}`);
+    }
   }
 
   if (state?.lastTest && state.lastTest.passed === false) {
     issues.push('FAILING_TESTS');
     details.push(`last test failed (exit=${state.lastTest.exitCode})`);
+  }
+
+  // Accepted design proposals this chat worked on, with a verify command that has not passed yet.
+  const unverified = Array.isArray(context.proposals?.unverified) ? context.proposals.unverified : [];
+  if (unverified.length > 0) {
+    issues.push('PROPOSAL_UNVERIFIED');
+    const names = unverified
+      .slice(0, 2)
+      .map((p) => `"${p.title || p.patternKey}" (verify: ${p.verify})`)
+      .join(', ');
+    details.push(`accepted proposal not verified: ${names}${unverified.length > 2 ? ` (+${unverified.length - 2})` : ''}`);
+  }
+
+  // Accepted in this chat, never started. Held by default; set harness.proposals.claimGate = "off" to disable.
+  const pending = Array.isArray(context.proposals?.pending) ? context.proposals.pending : [];
+  if (pending.length > 0 && cfg?.harness?.proposals?.claimGate !== "off") {
+    issues.push("PROPOSAL_NOT_STARTED");
+    const names = pending
+      .slice(0, 2)
+      .map((p) => `"${p.title || p.patternKey}"${p.anchor ? ` (${p.anchor})` : ""}`)
+      .join(", ");
+    details.push(`accepted in this chat but not started: ${names}${pending.length > 2 ? ` (+${pending.length - 2})` : ""}`);
   }
 
   const p0Findings = Array.isArray(context.diffFindings)

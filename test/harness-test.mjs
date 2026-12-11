@@ -53,6 +53,8 @@ try {
     assert.equal(typeof runtimeMod.loadHarnessState, "function", "z-runtime must export loadHarnessState");
     assert.equal(typeof runtimeMod.evaluateStopGate, "function", "z-runtime must export evaluateStopGate");
     assert.equal(typeof runtimeMod.detectThrashLoop, "function", "z-runtime must export detectThrashLoop");
+    assert.equal(typeof runtimeMod.normalizeCursorEvent, "function", "z-runtime must export normalizeCursorEvent");
+    assert.equal(runtimeMod.resolveSessionKey({}), null, "missing conversation id must not share a workspace session");
 
     const dir = stateMod.resolveHarnessDir({ harnessDir });
     assert.equal(dir, harnessDir);
@@ -76,8 +78,15 @@ try {
     st = stateMod.recordEditEvent(st, path.join(workDir, "OrderService.js"), workDir, 3000);
     st = stateMod.recordTestEvent(st, { command: "npm test", passed: true, exitCode: 0, at: 4000 });
     assert.equal(st.lastTest.passed, true);
-    assert.deepEqual(st.dirtyFiles, {}, "passing test at t=4000 must clear dirty files edited before t=4000");
-    assert.deepEqual(st.editFailCycles, {}, "passing test must reset editFailCycles");
+    assert.ok(st.dirtyFiles["OrderService.js"], "unscoped passing test must not clear dirty files");
+    assert.equal(st.contract.evidence.at(-1).acceptanceId, "");
+    assert.equal(st.editFailCycles["OrderService.js"], 1, "unscoped pass must keep the fail cycle");
+
+    stateMod.mergeAcceptance(st, [{ id: "tests", cmd: "npm test" }]);
+    st = stateMod.recordTestEvent(st, { command: "npm test", passed: true, exitCode: 0, at: 4500 });
+    assert.deepEqual(st.dirtyFiles, {}, "matching acceptance pass must clear dirty files edited before it");
+    assert.deepEqual(st.editFailCycles, {}, "matching acceptance pass must reset editFailCycles");
+    assert.equal(st.contract.evidence.at(-1).acceptanceId, "tests");
 
     stateMod.saveHarnessState(st, { harnessDir });
     const reloaded = stateMod.loadHarnessState(sessionId, workDir, { harnessDir });
@@ -222,7 +231,28 @@ try {
     assert.equal(s1Json.decision, "block");
     assert.ok(s1Json.reason.includes("FAILING_TESTS"));
 
-    // Passing test clears dirty state -> clean stop allows
+    // Unscoped green test stays open. A declared acceptance command clears it.
+    runHook(unifiedHookScript, ["post"], {
+      session_id: cid,
+      cwd: workDir,
+      tool_name: "Bash",
+      tool_input: { command: "npm test" },
+      tool_result: { exit_code: 0, output: "all tests passed" },
+    });
+    const stopAfterUnscoped = runHook(
+      unifiedHookScript,
+      ["stop"],
+      { session_id: cid, cwd: workDir, hook_event_name: "Stop" },
+      { Z_HARNESS_STOP_MODE: "enforce" }
+    );
+    const unscopedJson = JSON.parse(stopAfterUnscoped.out);
+    assert.equal(unscopedJson.decision, "block");
+    assert.ok(unscopedJson.reason.includes("UNSCOPED_EVIDENCE"));
+
+    fs.writeFileSync(
+      path.join(workDir, ".zero-token.json"),
+      JSON.stringify({ harness: { acceptance: [{ id: "tests", cmd: "npm test" }] } })
+    );
     runHook(unifiedHookScript, ["post"], {
       session_id: cid,
       cwd: workDir,
@@ -290,6 +320,77 @@ try {
     const agyLoaded = stateMod.loadHarnessState(agyId, workDir, { harnessDir });
     assert.equal(agyLoaded.lastTest?.passed, false, "Antigravity ev.error must record lastTest.passed=false");
     assert.equal(agyLoaded.lastTest?.exitCode, 1, "Antigravity ev.error must record exitCode=1");
+  }
+
+  console.log("5. Cursor adapter: unscoped pass continues, acceptance pass allows");
+  {
+    const cursorHook = path.join(root, "plugins", "z-token", "scripts", "cursor-hook.mjs");
+    const cid = "cursor-e2e-1";
+    const cursorDir = path.join(tmp, "cursor-repo");
+    fs.mkdirSync(cursorDir, { recursive: true });
+    fs.writeFileSync(path.join(cursorDir, "package.json"), JSON.stringify({ name: "cursor-sample" }));
+    fs.writeFileSync(path.join(cursorDir, "OrderService.js"), "export const n = 1;\n");
+
+    const edited = runHook(cursorHook, [], {
+      hook_event_name: "afterFileEdit",
+      conversation_id: cid,
+      workspace_roots: [cursorDir],
+      cwd: cursorDir,
+      file_path: path.join(cursorDir, "OrderService.js"),
+      edits: [{ old_string: "1", new_string: "2" }],
+    });
+    assert.equal(edited.out, "{}");
+
+    const anon = runHook(cursorHook, [], {
+      hook_event_name: "afterFileEdit",
+      workspace_roots: [cursorDir],
+      cwd: cursorDir,
+      file_path: path.join(cursorDir, "OrderService.js"),
+      edits: [{ old_string: "2", new_string: "3" }],
+    });
+    assert.equal(anon.out, "{}");
+    const orphan = stateMod.loadHarnessState(stateMod.workspaceKey(cursorDir), cursorDir, { harnessDir });
+    assert.deepEqual(orphan.dirtyFiles, {}, "events without conversation_id must not write the workspace-keyed state");
+
+    runHook(cursorHook, [], {
+      hook_event_name: "afterShellExecution",
+      conversation_id: cid,
+      cwd: cursorDir,
+      workspace_roots: [cursorDir],
+      command: "npm test",
+      output: "PASS 4 tests",
+    });
+    const blocked = runHook(
+      cursorHook,
+      [],
+      { hook_event_name: "stop", conversation_id: cid, cwd: cursorDir, status: "completed", loop_count: 0 },
+      { Z_HARNESS_STOP_MODE: "enforce" }
+    );
+    const blockedJson = JSON.parse(blocked.out);
+    assert.ok(blockedJson.followup_message?.includes("UNSCOPED_EVIDENCE"), blocked.out);
+
+    fs.writeFileSync(
+      path.join(cursorDir, ".zero-token.json"),
+      JSON.stringify({ harness: { acceptance: [{ id: "tests", cmd: "npm test" }] } })
+    );
+    runHook(cursorHook, [], {
+      hook_event_name: "afterShellExecution",
+      conversation_id: cid,
+      cwd: cursorDir,
+      workspace_roots: [cursorDir],
+      command: "npm test",
+      output: "PASS 4 tests",
+    });
+    const allowed = runHook(
+      cursorHook,
+      [],
+      { hook_event_name: "stop", conversation_id: cid, cwd: cursorDir, status: "completed", loop_count: 1 },
+      { Z_HARNESS_STOP_MODE: "enforce" }
+    );
+    assert.equal(allowed.out, "{}");
+
+    const other = stateMod.loadHarnessState("cursor-other", cursorDir, { harnessDir });
+    assert.deepEqual(other.dirtyFiles, {}, "a second conversation must not see the first conversation's edits");
   }
 
   console.log("PASS: all harness-test assertions succeeded.");

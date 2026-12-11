@@ -44,14 +44,78 @@ export function workspaceKey(cwd) {
   return crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 12);
 }
 
-export function resolveSessionKey(ev = {}, cwd = process.cwd()) {
-  const raw =
-    ev?.conversationId ||
-    ev?.session_id ||
-    ev?.sessionId ||
-    ev?.conversation_id ||
-    workspaceKey(cwd);
+export function resolveSessionKey(ev = {}) {
+  const raw = ev?.conversationId || ev?.session_id || ev?.sessionId || ev?.conversation_id;
+  if (!raw) return null;
   return String(raw).replace(/[^\w.-]/g, '_');
+}
+
+export function emptyContract() {
+  return { scope: [], acceptance: [], evidence: [], touched: {} };
+}
+
+const MAX_TOUCHED = 60;
+
+function normalizeContract(raw) {
+  const base = emptyContract();
+  if (!raw || typeof raw !== 'object') return base;
+  base.scope = Array.isArray(raw.scope) ? raw.scope.map((f) => String(f)).slice(0, MAX_DIRTY_FILES) : [];
+  base.acceptance = Array.isArray(raw.acceptance)
+    ? raw.acceptance
+        .map((item) => ({
+          id: String(item?.id || 'tests').slice(0, 40),
+          cmd: String(item?.cmd || item?.command || '').trim().slice(0, 180),
+        }))
+        .filter((item) => item.cmd)
+        .slice(0, 8)
+    : [];
+  base.evidence = Array.isArray(raw.evidence)
+    ? raw.evidence
+        .map((item) => ({
+          acceptanceId: String(item?.acceptanceId || ''),
+          command: String(item?.command || '').slice(0, 180),
+          passed: Boolean(item?.passed),
+          at: Number(item?.at) || 0,
+          source: item?.source === 'verifier' ? 'verifier' : 'observed_shell',
+        }))
+        .slice(-20)
+    : [];
+  if (raw.touched && typeof raw.touched === 'object') {
+    for (const [file, at] of Object.entries(raw.touched).slice(-MAX_TOUCHED)) {
+      if (Number.isFinite(Number(at))) base.touched[String(file)] = Number(at);
+    }
+  }
+  return base;
+}
+
+export function matchAcceptance(command, acceptance = []) {
+  const actual = String(command || '').trim();
+  if (!actual) return '';
+  for (const item of acceptance) {
+    const expected = String(item?.cmd || item?.command || '').trim();
+    if (!expected) continue;
+    const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:^|[\\s;&|])${escaped}(?:$|[\\s;&|])`, 'i');
+    if (re.test(actual)) return String(item.id || 'tests');
+  }
+  return '';
+}
+
+export function mergeAcceptance(state, configured = []) {
+  const next = state || createEmptyState('default');
+  if (!next.contract) next.contract = emptyContract();
+  const list = Array.isArray(configured) ? configured : [];
+  // The config file is the source of truth: when it declares acceptance, the session mirrors it
+  // (so removing or changing a command in .zero-token.json takes effect immediately).
+  const fresh = [];
+  for (const item of list) {
+    const cmd = String(item?.cmd || item?.command || '').trim().slice(0, 180);
+    if (!cmd) continue;
+    const id = String(item?.id || 'tests').slice(0, 40);
+    if (!fresh.some((entry) => entry.id === id && entry.cmd === cmd) && fresh.length < 8) fresh.push({ id, cmd });
+  }
+  if (fresh.length) next.contract.acceptance = fresh;
+  return next;
 }
 
 export function createEmptyState(sessionId, cwd = process.cwd()) {
@@ -65,9 +129,12 @@ export function createEmptyState(sessionId, cwd = process.cwd()) {
     thrashWarned: {},
     stopGate: {
       blocks: 0,
+      warns: 0,
       lastDecision: 'allow',
       lastReason: '',
     },
+    contract: emptyContract(),
+    pendingHint: '',
     updatedAt: Date.now(),
   };
 }
@@ -102,11 +169,37 @@ export function loadHarnessState(sessionId, cwd = process.cwd(), opts = {}) {
     thrashWarned: parsed.thrashWarned && typeof parsed.thrashWarned === 'object' ? parsed.thrashWarned : {},
     stopGate: {
       blocks: 0,
+      warns: 0,
       lastDecision: 'allow',
       lastReason: '',
       ...(parsed.stopGate || {}),
     },
+    contract: normalizeContract(parsed.contract),
+    pendingHint: typeof parsed.pendingHint === 'string' ? parsed.pendingHint.slice(0, 240) : '',
   };
+}
+
+export function listHarnessSessions(opts = {}) {
+  const dir = resolveHarnessDir(opts);
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const sessions = [];
+  for (const name of names) {
+    if (!name.startsWith('state-') || !name.endsWith('.json')) continue;
+    const data = readJsonSafe(path.join(dir, name));
+    if (!data || !data.sessionId) continue;
+    sessions.push({
+      sessionId: String(data.sessionId),
+      cwd: String(data.cwd || ''),
+      updatedAt: Number(data.updatedAt) || 0,
+    });
+  }
+  sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+  return sessions;
 }
 
 export function saveHarnessState(state, opts = {}) {
@@ -126,7 +219,7 @@ export function resetHarnessState(sessionId, cwd = process.cwd(), opts = {}) {
 
 export function normalizeTargetPath(filePath, cwd = process.cwd()) {
   if (!filePath) return '';
-  const msys = String(filePath).match(/^\/([a-zA-Z])\/(.*)$/);
+  const msys = String(filePath).match(/^\/([a-zA-Z]):?\/(.*)$/);
   const candidate = msys ? `${msys[1].toUpperCase()}:/${msys[2]}` : String(filePath);
   const absCwd = path.resolve(cwd || process.cwd());
   const absFile = path.isAbsolute(candidate) ? path.resolve(candidate) : path.resolve(absCwd, candidate);
@@ -159,6 +252,18 @@ export function recordEditEvent(state, filePath, cwd = process.cwd(), now = Date
 
   // Reset stopGate block counter when new edits arrive so agent gets a fresh verification budget
   next.stopGate.blocks = 0;
+  next.stopGate.warns = 0;
+  if (!next.contract) next.contract = emptyContract();
+  next.contract.scope = Object.keys(next.dirtyFiles);
+  // `touched` outlives proof: it remembers every file this chat edited, so accepted design proposals
+  // anchored to that file can be tied to this chat even after the dirty flag is cleared.
+  if (!next.contract.touched) next.contract.touched = {};
+  next.contract.touched[rel] = now;
+  const touchedKeys = Object.keys(next.contract.touched);
+  if (touchedKeys.length > MAX_TOUCHED) {
+    touchedKeys.sort((a, b) => next.contract.touched[a] - next.contract.touched[b]);
+    for (const k of touchedKeys.slice(0, touchedKeys.length - MAX_TOUCHED)) delete next.contract.touched[k];
+  }
   next.updatedAt = now;
   return next;
 }
@@ -169,23 +274,44 @@ export function recordTestEvent(state, testOutcome = {}) {
   const passed = Boolean(testOutcome.passed);
   const exitCode = typeof testOutcome.exitCode === 'number' ? testOutcome.exitCode : (passed ? 0 : 1);
 
+  const command = String(testOutcome.command || '').slice(0, 180);
   next.lastTest = {
-    command: String(testOutcome.command || '').slice(0, 180),
+    command,
     passed,
     exitCode,
     at: now,
   };
 
-  if (passed) {
-    for (const [file, meta] of Object.entries(next.dirtyFiles)) {
-      if ((meta?.lastEditAt || 0) <= now) {
+  if (!next.contract) next.contract = emptyContract();
+  const acceptanceId = String(testOutcome.acceptanceId || matchAcceptance(command, next.contract.acceptance) || '');
+  const source = testOutcome.source === 'verifier' ? 'verifier' : 'observed_shell';
+  const conclusive = testOutcome.conclusive !== false;
+  next.contract.evidence.push({ acceptanceId, command, passed: passed && conclusive, at: now, source });
+  if (next.contract.evidence.length > 20) {
+    next.contract.evidence.splice(0, next.contract.evidence.length - 20);
+  }
+
+  if (!conclusive) {
+    next.lastTest.passed = false;
+    next.lastTest.exitCode = exitCode == null ? null : exitCode;
+    next.updatedAt = now;
+    return next;
+  }
+
+  if (passed && acceptanceId) {
+    const scope = next.contract.scope.length ? next.contract.scope : Object.keys(next.dirtyFiles);
+    for (const file of scope) {
+      const meta = next.dirtyFiles[file];
+      if (meta && (meta.lastEditAt || 0) <= now) {
         delete next.dirtyFiles[file];
         delete next.editFailCycles[file];
         delete next.thrashWarned[file];
       }
     }
+    next.contract.scope = Object.keys(next.dirtyFiles);
     next.stopGate.blocks = 0;
-  } else {
+    next.stopGate.warns = 0;
+  } else if (!passed) {
     for (const file of Object.keys(next.dirtyFiles)) {
       next.editFailCycles[file] = (next.editFailCycles[file] || 0) + 1;
     }

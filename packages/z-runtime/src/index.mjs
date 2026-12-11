@@ -24,7 +24,22 @@ export {
   writeWorkspaceHandover,
   readWorkspaceHandover,
   clearWorkspaceHandover,
+  matchAcceptance,
+  mergeAcceptance,
+  listHarnessSessions,
+  emptyContract,
 } from './harness-state.mjs';
+export {
+  anchorFile,
+  readProposals,
+  registerProposal,
+  evaluateProposals,
+  markDelivered,
+  openProposals,
+  describeProposalReminder,
+} from './harness-proposals.mjs';
+export { suggestAcceptance, describeAcceptance } from './harness-acceptance.mjs';
+export { normalizeCursorEvent, renderHostDecision, resolveEventCwd, normalizeHostPath } from './harness-lifecycle.mjs';
 export {
   TEST_COMMAND_REGEX,
   isTestCommand,

@@ -12,6 +12,8 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { EventBus } from './event-bus.mjs';
 import { CognitiveRouter, TokenBudgeter, INTENT_CATEGORIES } from './cognitive-router.mjs';
 import { defaultServiceRegistry, autoBootstrapCoreServices } from './service-registry.mjs';
+import { describeAcceptance } from './harness-acceptance.mjs';
+import { openProposals } from './harness-proposals.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_PLUGINS_DIR = path.resolve(__dirname, '..', '..', '..', 'plugins');
@@ -72,7 +74,9 @@ export async function orchestrateTask(prompt, options = {}) {
     blastRadius: null,
     uiSpec: null,
     helpers: [],
-    probeHints: null
+    probeHints: null,
+    acceptance: null,
+    advisor: null
   };
 
   // 1. z-mind: resolve relevant engineering invariants for intent + domain tags
@@ -206,6 +210,52 @@ export async function orchestrateTask(prompt, options = {}) {
     } catch {}
   }
 
+  // 6. z-harness: which command proves the task is done (only for intents that change code)
+  if (
+    [INTENT_CATEGORIES.BUGFIX, INTENT_CATEGORIES.REFACTOR, INTENT_CATEGORIES.FEATURE, INTENT_CATEGORIES.UI].includes(
+      intent.category
+    )
+  ) {
+    try {
+      let cfg = {};
+      try {
+        cfg = JSON.parse(fs.readFileSync(path.join(cwd, '.zero-token.json'), 'utf8'));
+      } catch {}
+      execution.acceptance = describeAcceptance(cwd, cfg);
+    } catch {}
+  }
+
+  // 7. z-probe advisor: point at advisor mode only when it has something to say (learned DNA or open proposals)
+  if ([INTENT_CATEGORIES.UI, INTENT_CATEGORIES.FEATURE].includes(intent.category)) {
+    try {
+      const advisor = { dna: null, openProposals: [] };
+      try {
+        advisor.openProposals = openProposals(cwd).slice(0, 5);
+      } catch {}
+      const dnaPath = options.dnaPath || process.env.ZPROBE_DNA_PATH || path.join(os.homedir(), '.z-plugin', 'z-probe-design-dna.sqlite');
+      if (fs.existsSync(dnaPath)) {
+        const dnaMod = await loadPluginModule('z-probe', path.join('scripts', 'lib', 'design-dna.mjs'));
+        if (dnaMod?.openDesignDnaStore) {
+          const store = dnaMod.openDesignDnaStore(dnaPath);
+          try {
+            const s = store.getStats();
+            if (s.active_prefer_count + s.active_avoid_count > 0) {
+              advisor.dna = {
+                prefer: s.active_prefer_count,
+                avoid: s.active_avoid_count,
+                topPrefer: (s.top_prefer || []).slice(0, 2).map((a) => a.pattern_key),
+                topAvoid: (s.top_avoid || []).slice(0, 2).map((a) => a.pattern_key)
+              };
+            }
+          } finally {
+            store.close();
+          }
+        }
+      }
+      if (advisor.dna || advisor.openProposals.length > 0) execution.advisor = advisor;
+    } catch {}
+  }
+
   const briefLines = [
     `# AEOS Cognitive Route Brief`,
     `- **Intent**: \`${intent.category}\` (confidence: ${Math.round(intent.confidence * 100)}%, destructive: ${intent.destructive})`,
@@ -250,6 +300,31 @@ export async function orchestrateTask(prompt, options = {}) {
     briefLines.push('', `## UI Micro-Contract (z-craft: ${execution.uiSpec.domain})`);
     briefLines.push(`- Required states: ${execution.uiSpec.states.join(', ')}`);
     for (const item of execution.uiSpec.checklist) briefLines.push(`- ${item}`);
+  }
+
+  if (execution.acceptance) {
+    const a = execution.acceptance;
+    if (a.configured.length > 0) {
+      briefLines.push('', '## Acceptance (z-harness)');
+      briefLines.push(`- Done only when this passes: ${a.configured.map((c) => `\`${c.cmd}\``).join(', ')}`);
+    } else if (a.suggestions.length > 0) {
+      briefLines.push('', '## Acceptance (z-harness)');
+      briefLines.push(`- Not configured. Suggested: \`${a.suggestions[0].cmd}\` (${a.suggestions[0].source}).`);
+      briefLines.push(`- Pin it with \`z-plugin harness accept "${a.suggestions[0].cmd}"\` so the stop gate can prove completion.`);
+    }
+  }
+
+  if (execution.advisor) {
+    const a = execution.advisor;
+    briefLines.push('', '## Design Advisor (z-probe)');
+    if (a.dna) {
+      const keys = [...a.dna.topPrefer.map((k) => `+${k}`), ...a.dna.topAvoid.map((k) => `-${k}`)].join(', ');
+      briefLines.push(`- Design DNA: ${a.dna.prefer} preferred / ${a.dna.avoid} avoided patterns learned${keys ? ` (${keys})` : ''}.`);
+      briefLines.push('- Run `zprobe_surface` with `mode: "advisor"` to get proposals tailored to them (opt-in; not run automatically).');
+    }
+    for (const p of a.openProposals) {
+      briefLines.push(`- Accepted, not delivered: ${p.title}${p.anchor ? ` (\`${p.anchor}\`)` : ''}${p.verify ? ` - verify: \`${p.verify}\`` : ''}`);
+    }
   }
 
   if (execution.helpers.length > 0) {
