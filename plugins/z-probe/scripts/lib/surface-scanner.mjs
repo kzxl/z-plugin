@@ -80,6 +80,13 @@ export const RISK_AXES = [
       /\b(Promise\.all|Promise\.race|Worker|SharedArrayBuffer)\b/,
       /\b(UPDLOCK|HOLDLOCK|ROWLOCK|SERIALIZABLE|BEGIN\s+TRAN|BEGIN\s+IMMEDIATE)\b/i
     ],
+    riskPatterns: [
+      /\)\s*\.Result\b|\.Wait\s*\(\s*\)|\.GetAwaiter\s*\(\s*\)\s*\.GetResult\s*\(/,
+      /\basync\s+void\b/,
+      /\bThread\.Sleep\s*\(/,
+      /\b_\s*=\s*Task\.Run\b/,
+      /\bPromise\.race\b/
+    ],
     prompt: 'Concurrent interleaving, lock contention, or sync-over-async deadlock without atomic guards'
   },
   {
@@ -91,6 +98,15 @@ export const RISK_AXES = [
       /\[\s*0\s*\]|\.(First|Single|Last)\s*\(/,
       /\b(DateTime\.Now|DateTime\.UtcNow|Date\.now|new Date|TimeZone|windows-1258|Encoding\.)\b/i,
       /\.(Split|Substring|slice|splice)\s*\(/
+    ],
+    riskPatterns: [
+      /\bDateTime\.Now\b/,
+      /\.(First|Single|Last)\s*\(/,
+      /\[\s*0\s*\]/,
+      /\b(?:int|long|decimal|double)\.Parse\s*\(|\bConvert\.To(?:Int32|Int64|Decimal|Double)\s*\(/,
+      /\.Substring\s*\(/,
+      /\b(?:float|double)\s+\w*(?:amount|price|total|qty|quantity|cost|money)\w*\b/i,
+      /[a-zA-Z0-9_)\]]\s*\/\s*[a-zA-Z_][a-zA-Z0-9_.]*/
     ],
     checkLine(cleanedLine) {
       if (this.patterns.some((re) => re.test(cleanedLine))) return true;
@@ -113,6 +129,10 @@ export const RISK_AXES = [
       /\bprisma\.\w+\.(create|update|delete|upsert)\b/i,
       /\.transaction\s*\(/i
     ],
+    riskPatterns: [
+      /\b(SaveChanges|SaveChangesAsync|ExecuteNonQuery|ExecuteNonQueryAsync|ExecuteAsync|ExecuteSqlCommand|ExecuteSqlCommandAsync|SqlBulkCopy)\b/,
+      /\bprisma\.\w+\.(create|update|delete|upsert)\b/i
+    ],
     prompt: 'Partial commit / missing rollback or shared key race across sibling workflows'
   },
   {
@@ -122,6 +142,9 @@ export const RISK_AXES = [
     patterns: [
       /\b(fetch|axios|HttpClient|WebRequest|fs\.writeFile|writeFileSync|appendFileSync|spawn|execFile)\b/,
       /\b(maxRetries|backoff|timeout|CancellationToken|AbortController)\b/i
+    ],
+    riskPatterns: [
+      /\b(fetch|axios|HttpClient|WebRequest|fs\.writeFile|writeFileSync|appendFileSync|spawn|execFile|File\.(?:WriteAll\w*|Delete|Move|Copy))\b/
     ],
     prompt: 'Non-idempotent retry creating duplicate side effects or uncancelled timeout hang'
   },
@@ -139,6 +162,10 @@ export const RISK_AXES = [
       /\b(Authorize|CheckPermission|HasRole|IsAdmin|VerifyToken)\b/i,
       /\bpath\.(join|resolve)\s*\([^)]*(req\.|params\.|query\.|body\.|userInput)/i
     ],
+    riskPatterns: [
+      /\b(eval|new Function|innerHTML|dangerouslySetInnerHTML|SqlRaw|FromSqlRaw|execSync)\b/,
+      /\bpath\.(join|resolve)\s*\([^)]*(req\.|params\.|query\.|body\.|userInput)/i
+    ],
     prompt: 'Unsanitized input reaching SQL/shell/HTML/path sinks or missing authorization guard'
   },
   {
@@ -147,8 +174,18 @@ export const RISK_AXES = [
     defaultSeverity: 0.74,
     patterns: [
       /\b(IDisposable|Dispose|using\s*\(|BeginUpdate|EndUpdate)\b/,
-      /catch\s*(\([^)]*\))?\s*\{\s*\}/
+      /catch\s*(\([^)]*\))?\s*\{\s*\}/,
+      /\bnew\s+(?:System\.Drawing\.)?(?:Font|Bitmap|Pen|SolidBrush|Icon|Region|FileStream|StreamReader|StreamWriter|SqlConnection|SqlCommand|HttpClient|Timer)\s*\(/
     ],
+    riskPatterns: [
+      /catch\s*(\([^)]*\))?\s*\{\s*\}/,
+      /\bBeginUpdate\s*\(/
+    ],
+    riskCheck(cleanedLine, filePath) {
+      if (this.riskPatterns.some((re) => re.test(cleanedLine))) return true;
+      if (/\.Designer\.cs$/i.test(filePath) || /^\s*(?:await\s+)?using\b/.test(cleanedLine)) return false;
+      return /\bnew\s+(?:System\.Drawing\.)?(?:Font|Bitmap|Pen|SolidBrush|Icon|Region|FileStream|StreamReader|StreamWriter|SqlConnection|SqlCommand|HttpClient|Timer)\s*\(/.test(cleanedLine);
+    },
     prompt: 'Silent exception swallowing or leaked busy/lock/UI update guard without finally cleanup'
   },
   {
@@ -157,11 +194,31 @@ export const RISK_AXES = [
     defaultSeverity: 0.65,
     patterns: [
       /\b(useEffect|useState|Dispatcher|InvokeAsync|BeginInvoke|onClick|onSubmit)\b/,
-      /\.(Click|CellValueChanged|SelectedIndexChanged)\s*\+=/
+      /\.(Click|CellValueChanged|SelectedIndexChanged)\s*\+=/,
+      /\b(Form\.ActiveForm|InvokeRequired|Application\.DoEvents|CheckForIllegalCrossThreadCalls)\b|\.Invoke\s*\(/
+    ],
+    riskPatterns: [
+      /\bForm\.ActiveForm\b/,
+      /\bApplication\.DoEvents\s*\(/,
+      /\bCheckForIllegalCrossThreadCalls\b/,
+      /(?<!Begin)\.Invoke\s*\(\s*new\s+(?:Action|MethodInvoker)\b/,
+      /\basync\s+void\s+\w+_\w+\s*\(/
     ],
     prompt: 'Rapid double-submit, stale async response overwrite, or missing Loading/Empty/Error state'
   }
 ];
+
+/**
+ * Classifies a matched line as a risk form (ranked) or context only (counted, not ranked).
+ * @param {object} axis
+ * @param {string} cleanedLine
+ * @param {string} filePath
+ * @returns {boolean}
+ */
+export function isRiskLine(axis, cleanedLine, filePath = '') {
+  if (typeof axis.riskCheck === 'function') return axis.riskCheck(cleanedLine, filePath);
+  return Array.isArray(axis.riskPatterns) && axis.riskPatterns.some((re) => re.test(cleanedLine));
+}
 
 const TEST_FILE_RE = new RegExp(
   '(^|[\\\\/])(__tests__|tests?|specs?|bench)([\\\\/]|$)' +
@@ -456,7 +513,18 @@ export function detectMultilineEmptyCatch(filePath, lines) {
       continue;
     }
 
-    const catchMatch = cleaned.match(/\bcatch\b(?:\s*\([^)]*\))?\s*\{(.*)$/);
+    let catchMatch = cleaned.match(/\bcatch\b(?:\s*\([^)]*\))?\s*\{(.*)$/);
+    let openIdx = i;
+    if (!catchMatch && /\bcatch\b(?:\s*\([^)]*\))?\s*$/.test(cleaned)) {
+      let j = i + 1;
+      while (j < lines.length && !stripStringsAndComments(lines[j].text).trim()) j += 1;
+      const nextCleaned = j < lines.length ? stripStringsAndComments(lines[j].text) : '';
+      const braceMatch = nextCleaned.match(/^\s*\{(.*)$/);
+      if (braceMatch) {
+        catchMatch = braceMatch;
+        openIdx = j;
+      }
+    }
     if (!catchMatch) continue;
     // Skip intentional one-line best-effort cleanup guards like `try { db.close(); } catch {}`
     if (/\btry\s*\{[^}]+\}\s*catch\b(?:\s*\([^)]*\))?\s*\{\s*\}/.test(cleaned)) continue;
@@ -472,7 +540,7 @@ export function detectMultilineEmptyCatch(filePath, lines) {
       else if (ch === '}') {
         depth -= 1;
         if (depth === 0) {
-          closedAt = lines[i].line;
+          closedAt = lines[openIdx].line;
           break;
         }
       }
@@ -480,10 +548,11 @@ export function detectMultilineEmptyCatch(filePath, lines) {
     }
 
     if (closedAt === -1) {
-      const maxLook = Math.min(lines.length, i + 25);
-      for (let j = i + 1; j < maxLook; j += 1) {
+      const maxLook = Math.min(lines.length, openIdx + 25);
+      for (let j = openIdx + 1; j < maxLook; j += 1) {
         const lineCleaned = stripStringsAndComments(lines[j].text);
         if (isNoiseLine(lines[j].text)) continue;
+        body += '\n';
         for (const ch of lineCleaned) {
           if (ch === '{') depth += 1;
           else if (ch === '}') {
@@ -510,11 +579,27 @@ export function detectMultilineEmptyCatch(filePath, lines) {
           source_ref: `${filePath}:${lines[i].line}`,
           detail: 'Empty catch block silently swallows exceptions without logging, rollback, or rethrow.'
         });
+      } else if (isLogOnlyBody(body)) {
+        findings.push({
+          epistemic_class: 'FACT',
+          axis_category: 'STATE_LIFECYCLE_RESOURCE',
+          pattern_id: 'LOG_ONLY_CATCH',
+          severity_hint: 0.72,
+          source_ref: `${filePath}:${lines[i].line}`,
+          detail: 'Catch block only writes to Debug/Trace/Console (stripped or invisible in production); the failure is effectively swallowed.'
+        });
       }
     }
   }
 
   return findings;
+}
+
+const LOG_ONLY_STATEMENT_RE = /^(?:System\.)?(?:Diagnostics\.)?(?:Debug|Trace|Console)\.(?:Write|WriteLine|Print|Fail|Assert|TraceError|TraceWarning|TraceInformation)\b|^console\.(?:log|warn|error|debug|info)\b/;
+
+function isLogOnlyBody(body) {
+  const statements = body.split(/[;\n]/).map((s) => s.trim()).filter(Boolean);
+  return statements.length > 0 && statements.every((s) => LOG_ONLY_STATEMENT_RE.test(s));
 }
 
 const DELETED_GUARD_RULES = [
@@ -879,7 +964,7 @@ function readCappedFileLines(absPath, relPath, truncatedFiles) {
 
 function selectRankedAnchors(structuralFindings, lineAnchors, activeAxes, coverage, realCoverage = {}, gitChurn = {}) {
   const axisWeight = new Map(RISK_AXES.map((a) => [a.id, a.defaultSeverity]));
-  const pool = lineAnchors.length >= 4 ? lineAnchors : [...structuralFindings, ...lineAnchors];
+  const pool = [...structuralFindings, ...lineAnchors];
   const combined = pool.map((item) => {
     const file = getFileFromRef(item.source_ref);
     const lineNo = Number((item.source_ref.split(':')[1] || '').split('-')[0]);
@@ -889,7 +974,8 @@ function selectRankedAnchors(structuralFindings, lineAnchors, activeAxes, covera
     const churnBonus = (gitChurn[file]?.bugfix_commits || 0) >= 2 ? 0.10 : 0;
     const baseSev = item.severity_hint ?? axisWeight.get(item.axis_category) ?? 0.5;
     const structBonus = item.pattern_id ? 0.5 : 0;
-    return { item, rank: baseSev + structBonus + covBonus + realCovBonus + churnBonus };
+    const signalBonus = item.signal === 'risk' ? 0.25 : item.signal === 'context' ? -0.25 : 0;
+    return { item, rank: baseSev + structBonus + signalBonus + covBonus + realCovBonus + churnBonus };
   });
 
   combined.sort((a, b) => b.rank - a.rank);
@@ -898,7 +984,7 @@ function selectRankedAnchors(structuralFindings, lineAnchors, activeAxes, covera
   const seenRefs = new Set();
 
   // Round 1: pick top anchor from each active axis (sorted by axis severity descending)
-  const axesDesc = [...activeAxes].sort((a, b) => b.severity_hint - a.severity_hint);
+  const axesDesc = [...activeAxes].filter((a) => a.risk_count === undefined || a.risk_count > 0).sort((a, b) => b.severity_hint - a.severity_hint);
   for (const axisInfo of axesDesc) {
     if (selected.length >= MAX_COMPACT_ANCHORS) break;
     const best = combined.find((c) => {
@@ -1042,9 +1128,11 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
           ? axis.checkLine(cleanedLine)
           : axis.patterns.some((re) => re.test(cleanedLine));
         if (matchedRaw || matchedClean) {
+          const isRisk = matchedRaw || isRiskLine(axis, cleanedLine, filePath);
           const anchor = {
             epistemic_class: 'FACT',
             axis_category: axis.id,
+            signal: isRisk ? 'risk' : 'context',
             source_ref: `${filePath}:${entry.line}`,
             ...(sym ? { symbol: sym } : {}),
             snippet: entry.text.trim().slice(0, 72)
@@ -1128,13 +1216,29 @@ export async function scanSurface({ cwd = process.cwd(), files = [], diff = '', 
 
   const activeAxes = RISK_AXES
     .filter((a) => anchorsByAxis[a.id].length > 0)
-    .map((a) => ({
-      axis: a.id,
-      anchor_count: anchorsByAxis[a.id].length,
-      severity_hint: a.defaultSeverity,
-      sample_refs: anchorsByAxis[a.id].slice(0, 2).map((x) => x.source_ref),
-      exploration_prompt: a.prompt
-    }));
+    .map((a) => {
+      const anchors = anchorsByAxis[a.id];
+      const riskAnchors = anchors.filter((x) => x.pattern_id || x.signal === 'risk');
+      const riskCount = riskAnchors.length;
+      if (riskCount === 0) {
+        return {
+          axis: a.id,
+          anchor_count: anchors.length,
+          risk_count: 0,
+          signal: 'context-only',
+          severity_hint: Math.round(a.defaultSeverity * 0.6 * 100) / 100
+        };
+      }
+      return {
+        axis: a.id,
+        anchor_count: anchors.length,
+        risk_count: riskCount,
+        severity_hint: a.defaultSeverity,
+        sample_refs: riskAnchors.slice(0, 2).map((x) => x.source_ref),
+        exploration_prompt: a.prompt
+      };
+    })
+    .sort((x, y) => (y.risk_count > 0) - (x.risk_count > 0) || y.severity_hint - x.severity_hint);
 
   const compactAnchors = selectRankedAnchors(structuralFindings, lineAnchors, activeAxes, coverage, realCoverage, gitChurn);
   const compoundPairs = synthesizeCompoundPairs(anchorsByAxis, graph.enabled ? graph.findCallEdge : null);

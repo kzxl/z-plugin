@@ -20,6 +20,7 @@ import {
   SEVERITY_FLOOR
 } from './epistemic.mjs';
 import { compileTestPlan, formatTestPlanMarkdown } from './test-compiler.mjs';
+import { buildQuickReport, detectVerificationRoute } from './quick-probe.mjs';
 import { PERSPECTIVES, buildPerspectiveBriefs, buildSkepticDispatchPrompt } from './perspectives.mjs';
 import {
   openDesignDnaStore,
@@ -123,8 +124,14 @@ export function createProbeEngine(options = {}) {
   const sessionSecondaryCache = new Map();
   let dnaStore = null;
 
-  const defaultStore = openStore(cwd);
-  stores.set(defaultStore.dbPath, defaultStore);
+  let defaultStore = null;
+
+  function getDefaultStore() {
+    if (!defaultStore) {
+      defaultStore = getStoreForCwd(cwd);
+    }
+    return defaultStore;
+  }
 
   function getDnaStore() {
     if (!dnaStore) {
@@ -183,20 +190,19 @@ export function createProbeEngine(options = {}) {
   }
 
   function findStoreForSession(sessionId) {
-    const defSess = defaultStore.getSession(sessionId);
-    if (defSess) return { store: defaultStore, session: defSess };
     for (const st of stores.values()) {
-      if (st === defaultStore) continue;
       const sess = st.getSession(sessionId);
       if (sess) return { store: st, session: sess };
     }
+    const defStore = getDefaultStore();
+    const defSess = defStore.getSession(sessionId);
+    if (defSess) return { store: defStore, session: defSess };
     return { store: null, session: null };
   }
 
   async function surface(args = {}) {
     const targetCwd = args.cwd || cwd;
     const mode = args.mode === 'advisor' ? 'advisor' : 'risk';
-    const activeStore = getStoreForCwd(targetCwd);
     const scan = await scanSurface({
       cwd: targetCwd,
       files: args.files || [],
@@ -205,6 +211,13 @@ export function createProbeEngine(options = {}) {
       prompt: args.prompt || '',
       deep: Boolean(args.deep)
     });
+
+    if (args.quick && mode !== 'advisor') {
+      const route = detectVerificationRoute(targetCwd, scan.target_files, args.framework || scan.framework);
+      return buildQuickReport(scan, route);
+    }
+
+    const activeStore = getStoreForCwd(targetCwd);
 
     if (mode === 'advisor') {
       const contentByFile = readAdvisorFileContents(targetCwd, scan.target_files);
@@ -296,11 +309,13 @@ export function createProbeEngine(options = {}) {
 
     sessionSecondaryCache.set(session.id, scan.secondary_frameworks || []);
 
+    const route = detectVerificationRoute(targetCwd, scan.target_files, session.framework);
     const response = {
       session_id: session.id,
       db_path: activeStore.dbPath,
       snapshot_hash: session.snapshot_hash,
-      ...scan
+      ...scan,
+      ...(route.route === 'desktop-ui' ? { verification: route } : {})
     };
     if (args.perspectives) {
       response.perspective_briefs = buildPerspectiveBriefs({ scan, sessionId: session.id });
@@ -881,10 +896,11 @@ export function createProbeEngine(options = {}) {
   }
 
   function status(args = {}) {
+    const activeStore = getDefaultStore();
     const out = {
-      db_path: defaultStore.dbPath,
-      sessions: defaultStore.listSessions(10),
-      calibration: defaultStore.getCalibrationStats()
+      db_path: activeStore.dbPath,
+      sessions: activeStore.listSessions(10),
+      calibration: activeStore.getCalibrationStats()
     };
     if (args.include_dna || dnaStore) {
       out.design_dna = getDnaStore().getStats();
@@ -897,6 +913,7 @@ export function createProbeEngine(options = {}) {
       st.close();
     }
     stores.clear();
+    defaultStore = null;
     if (dnaStore) {
       dnaStore.close();
       dnaStore = null;

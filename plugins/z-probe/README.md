@@ -27,8 +27,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Plugin z-probe
 ## 3-Layer Hybrid Architecture
 
 1. **Layer 1 — Structural Heuristics & Cross-File Call Graph (`surface-scanner.mjs` + `graph-analyzer.mjs`)**:
-   - Line-level 7-axis risk matching + 4 structural detectors (`MISSING_FINALLY_GUARD`, `TOCTOU_CHECK_THEN_ACT`, `EMPTY_CATCH_SWALLOW`, `DELETED_GUARD_REGRESSION`) + diff-aware enclosing-function recovery.
-   - Reuses `z-token`'s `symbol-cache.mjs` (in memory when uncached, zero disk pollution) for inter-procedural taint tracing (`TAINT_DATAFLOW_SINK`), caller-side atomic guard suppression (`suppressed_by_caller_guard`), compact blast radius (`graph_context`), and `call-path:` compound pairs.
+   - Line-level 7-axis risk-vs-context matching (ranking risky forms ahead of safe context like `using` or `DateTime.UtcNow`, plus WinForms cross-thread/GDI checks) + 5 structural detectors (`MISSING_FINALLY_GUARD`, `TOCTOU_CHECK_THEN_ACT`, `EMPTY_CATCH_SWALLOW` with Allman-brace support, `LOG_ONLY_CATCH`, `DELETED_GUARD_REGRESSION`) + diff-aware enclosing-function recovery.
+   - Reuses `z-token`'s `symbol-cache.mjs` (in memory when uncached, zero disk pollution) for inter-procedural taint tracing (`TAINT_DATAFLOW_SINK`), caller-side atomic guard suppression (`suppressed_by_caller_guard`), disambiguated blast radius (`graph_context` with `resolution`, `impacted_files_total`, and `impacted_modules`), and `call-path:` compound pairs.
 2. **Layer 2 — Real Coverage & Churn Evidence (`evidence-collector.mjs`)**:
    - Reads existing **LCOV** (`lcov.info`), **Cobertura XML** (`*.cobertura.xml`), and **Istanbul/V8 JSON** (`coverage-final.json` / `coverage-summary.json`) reports without executing builds/tests, plus recent `git log` bugfix churn (`hotspots`).
 3. **Layer 3 — Opt-In Compiler, SARIF & Native AST (`deep: true`, `deep-analyzer.mjs`)**:
@@ -52,7 +52,7 @@ Opt-in `mode: "advisor"` runs across the same 5 MCP tools while keeping default 
 
 ## MCP Tools
 
-1. `zprobe_surface` — Runs Layer 1 + Layer 2 (plus Layer 3 when `deep: true`, and role-based exploration briefs when `perspectives: true`), detects frameworks and coverage gaps, pairs co-located or call-path anchors, and opens a SQLite session.
+1. `zprobe_surface` — Runs Layer 1 + Layer 2 (plus Layer 3 when `deep: true`, and role-based exploration briefs when `perspectives: true`), detects frameworks and coverage gaps, pairs co-located or call-path anchors, routes desktop UI files to `z-vision`/`render-winform.ps1`, and opens a SQLite session (automatically adding `.z-probe/` to `.git/info/exclude`). Pass `quick: true` for a single-call top-5 risk report with zero SQLite files created.
 2. `zprobe_branch` — Saves risk hypotheses (`perspective`, `T0 -> T1 -> T2` `failure_chain`) to SQLite with trigram dedup, cross-lens convergence priority boost (`+0.15`), `source_ref` path/line checks, and severity floor protection (`severity >= 0.75`).
 3. `zprobe_challenge` — Emits metadata-stripped review envelopes (hiding `_perspective` and priority scores while exposing `failure_chain` and code excerpts) plus `skeptic_dispatch_prompt` (`prepare`), and records Skeptic verdicts (`SUPPORTED`, `CONTESTED`, `FALSIFIED`) with `broken_link` notes (`verdict`).
 4. `zprobe_testplan` — Compiles surviving risks (weaving `T0 -> T1 -> T2` triggers, fault states, and red signals) into prioritized test stub templates (`xunit`, `nunit`, `mstest`, `dotnet-custom`, `vitest`, `jest`, `node-test`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`, `node-assert`, `z-vision`).
@@ -61,6 +61,8 @@ Opt-in `mode: "advisor"` runs across the same 5 MCP tools while keeping default 
 ## Standalone CLI
 
 ```bash
+node plugins/z-probe/scripts/cli.mjs --help
+node plugins/z-probe/scripts/cli.mjs surface src/OrderService.cs --quick
 node plugins/z-probe/scripts/cli.mjs surface src/OrderService.cs --deep --perspectives
 node plugins/z-probe/scripts/cli.mjs surface src/OrdersTable.tsx --mode advisor --prompt "Optimize grid UX/UI"
 node plugins/z-probe/scripts/cli.mjs status

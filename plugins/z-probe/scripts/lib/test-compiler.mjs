@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { SEVERITY_FLOOR } from './epistemic.mjs';
+import { detectDesktopUi } from './framework-detector.mjs';
 
 const AXIS_TO_TEST_KIND = {
   CONCURRENCY_LOCK: 'CONCURRENCY_RACE',
@@ -277,6 +278,9 @@ function buildSkeleton({ framework, testName, node, trigger, redSignal, targetSi
         description: `Falsification UI check: ${escapedTitle}`,
         ...(targetSignature ? { target_signature: targetSignature } : {}),
         ...(chain ? { failure_chain: chain } : {}),
+        failure_trigger: trigger,
+        expected_red_signal: redSignal,
+        render_alternative: 'For isolated WinForms layout/state checks, run z-craft scripts/render-winform.ps1 and inspect PNGs.',
         plan_batch: [
           { action: 'click', name: '<target-control>', expect_change: true },
           { assert_ocr: '<expected-error-or-state>', timeout_ms: 2000 }
@@ -364,15 +368,18 @@ export function compileTestPlan({
     const testKind = AXIS_TO_TEST_KIND[effectiveAxis] || 'BOUNDARY_PROPERTY';
     const srcFile = normalizeSourceFile(node.source_ref);
 
-    const isDesktopUiTarget =
-      secondary.includes('z-vision') ||
+    const isDesktopUiFile = Boolean(srcFile) && (
       /\.(xaml|xaml\.cs|Designer\.cs)$/i.test(srcFile) ||
-      /(winforms|wpf|xaml|form\.cs|xtraform)/i.test(srcFile);
+      /(?:^|[\\/])(?:frm|uc|dlg)\w*\.cs$/i.test(srcFile) ||
+      /(winforms|wpf|xaml|form\.cs|xtraform)/i.test(srcFile) ||
+      detectDesktopUi(session?.workspace || process.cwd(), [srcFile])
+    );
 
-    const specFramework =
-      effectiveAxis === 'UI_INTERACTION_EDGE' && isDesktopUiTarget && !frameworkOverride
-        ? 'z-vision'
-        : framework;
+    const specFramework = !frameworkOverride && (
+      isDesktopUiFile || (effectiveAxis === 'UI_INTERACTION_EDGE' && secondary.includes('z-vision'))
+    )
+      ? 'z-vision'
+      : framework;
 
     const covInfo = coverageMap[srcFile] || { status: 'UNCOVERED', related_test_files: [] };
     const targetSignature = extractTargetSignature(session?.workspace || null, node.source_ref);

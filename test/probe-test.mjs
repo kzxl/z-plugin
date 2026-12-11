@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { createProbeEngine } from '../plugins/z-probe/scripts/lib/probe-engine.mjs';
@@ -1592,6 +1592,188 @@ try {
     t27Store.close();
     t27Store.close(); // Verify idempotent double-close without empty catch
     fs.rmSync(t27Dir, { recursive: true, force: true });
+  }
+
+  // T28: C# Allman catch, risk-vs-context split, WinForms patterns, graph qualification, quick mode, git-exclude, UI routing, CLI --help
+  const t28Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'z-probe-t28-'));
+  const savedDbEnvT28 = process.env.ZPROBE_DB_PATH;
+  delete process.env.ZPROBE_DB_PATH;
+  try {
+    fs.mkdirSync(path.join(t28Dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(t28Dir, 'Views'), { recursive: true });
+    fs.mkdirSync(path.join(t28Dir, '.git', 'info'), { recursive: true });
+    fs.writeFileSync(path.join(t28Dir, 'App.Tests.csproj'), '<Project><ItemGroup><PackageReference Include="NUnit" Version="4.0.0" /></ItemGroup></Project>\n', 'utf8');
+
+    const catchCs = path.join(t28Dir, 'src', 'CatchSamples.cs');
+    fs.writeFileSync(catchCs, [
+      'using System;',
+      'using System.Diagnostics;',
+      'public class CatchSamples {',
+      '  public void Run() {',
+      '    try { DoA(); }',
+      '    catch',
+      '    {',
+      '    }',
+      '    try { DoB(); }',
+      '    catch (Exception ex)',
+      '    {',
+      '      // ignored',
+      '    }',
+      '    try { DoC(); }',
+      '    catch (Exception e)',
+      '    {',
+      '      Debug.WriteLine(e);',
+      '    }',
+      '    try { DoD(); }',
+      '    catch (Exception e2)',
+      '    {',
+      '      _logger.Error(e2);',
+      '    }',
+      '  }',
+      '}'
+    ].join('\n'), 'utf8');
+
+    const catchScan = await scanSurface({ cwd: t28Dir, files: ['src/CatchSamples.cs'] });
+    const emptyRefs = catchScan.structural_findings.filter((f) => f.pattern_id === 'EMPTY_CATCH_SWALLOW').map((f) => f.source_ref);
+    const logRefs = catchScan.structural_findings.filter((f) => f.pattern_id === 'LOG_ONLY_CATCH').map((f) => f.source_ref);
+    ok(emptyRefs.includes('src/CatchSamples.cs:6') && emptyRefs.includes('src/CatchSamples.cs:10') && emptyRefs.length === 2,
+      `T28a Allman empty catch detected on lines 6 and 10 only (got ${JSON.stringify(emptyRefs)})`);
+    ok(logRefs.includes('src/CatchSamples.cs:15') && logRefs.length === 1,
+      `T28a-2 LOG_ONLY_CATCH detected on line 15 only, ignoring real logger (got ${JSON.stringify(logRefs)})`);
+
+    // T28b: Signal vs risk split
+    const splitCs = path.join(t28Dir, 'src', 'SplitSamples.cs');
+    fs.writeFileSync(splitCs, [
+      'using System;',
+      'using System.Drawing;',
+      'using System.Threading.Tasks;',
+      'public class SplitSamples {',
+      '  public async Task SafeAsync() {',
+      '    using (var g = Graphics.FromHwnd(IntPtr.Zero)) {',
+      '      var t = DateTime.UtcNow;',
+      '      await Task.Delay(1);',
+      '    }',
+      '  }',
+      '  public void RiskySync() {',
+      '    var f = new Font("Segoe UI", 9f);',
+      '    var now = DateTime.Now;',
+      '    var x = Task.Run(() => 1).Result;',
+      '    var active = Form.ActiveForm;',
+      '  }',
+      '}'
+    ].join('\n'), 'utf8');
+
+    const splitScan = await scanSurface({ cwd: t28Dir, files: ['src/SplitSamples.cs'] });
+    const ctxAxis = splitScan.active_axes.find((a) => a.axis === 'DB_TRANSACTION_CONSISTENCY');
+    ok(!ctxAxis, 'T28b unrelated DB axis absent');
+    const concAxis = splitScan.active_axes.find((a) => a.axis === 'CONCURRENCY_LOCK');
+    const dataAxis = splitScan.active_axes.find((a) => a.axis === 'DATA_BOUNDARY_PRECISION');
+    const stateAxis = splitScan.active_axes.find((a) => a.axis === 'STATE_LIFECYCLE_RESOURCE');
+    ok(concAxis?.risk_count === 1 && dataAxis?.risk_count === 1 && stateAxis?.risk_count === 1,
+      `T28b-2 context-only safe calls excluded from risk_count (conc=${concAxis?.risk_count}, data=${dataAxis?.risk_count}, state=${stateAxis?.risk_count})`);
+    ok(splitScan.anchors.slice(0, 4).every((a) => a.signal === 'risk' || Boolean(a.pattern_id)),
+      'T28b-3 top ranked anchors are all risk signals ahead of context anchors');
+
+    // T28c: Call graph resolution & blast radius summary
+    const callerA = path.join(t28Dir, 'src', 'CallerA.cs');
+    const callerB = path.join(t28Dir, 'Views', 'CallerB.cs');
+    const dialogCs = path.join(t28Dir, 'Views', 'frmErrorDialog.cs');
+    fs.writeFileSync(dialogCs, [
+      'using System.Windows.Forms;',
+      'public class frmErrorDialog : Form {',
+      '  public static void ShowDialog() { var active = Form.ActiveForm; }',
+      '  public static void UniqueAlertHelper() { var f = new System.Drawing.Font("Segoe UI", 9f); }',
+      '}'
+    ].join('\n'), 'utf8');
+    const callersText = Array.from({ length: 7 }, (_, i) => `  public void C${i}() { frmErrorDialog.ShowDialog(); frmErrorDialog.UniqueAlertHelper(); }`).join('\n');
+    fs.writeFileSync(callerA, `public class CallerA {\n${callersText}\n}\n`, 'utf8');
+    fs.writeFileSync(callerB, `public class CallerB {\n  public void B1() { frmErrorDialog.ShowDialog(); }\n}\n`, 'utf8');
+
+    const graphScan = await scanSurface({ cwd: t28Dir, files: ['Views/frmErrorDialog.cs'] });
+    const showCtx = graphScan.graph_context?.find((g) => g.symbol === 'ShowDialog');
+    const uniqCtx = graphScan.graph_context?.find((g) => g.symbol === 'UniqueAlertHelper');
+    ok(showCtx && showCtx.resolution === 'name-only' && showCtx.is_god_node === false,
+      `T28c ShowDialog marked name-only with is_god_node=false (got ${JSON.stringify(showCtx)})`);
+    ok(uniqCtx && uniqCtx.resolution === 'unique-name' && uniqCtx.is_god_node === true && uniqCtx.impacted_files_total >= 1 && Array.isArray(uniqCtx.impacted_modules),
+      `T28c-2 UniqueAlertHelper marked unique-name god node with impacted_files_total & impacted_modules`);
+
+    // T28d: quick mode does not create .z-probe/probe.sqlite and returns <= 5 risks + verification route
+    const t28Engine = createProbeEngine({ cwd: t28Dir });
+    try {
+      const quickRes = await t28Engine.surface({ cwd: t28Dir, files: ['Views/frmErrorDialog.cs'], quick: true });
+      ok(quickRes.mode === 'quick' && quickRes.risks.length <= 5 && quickRes.risks.every((r) => r.failure_trigger && r.expected_red_signal),
+        'T28d quick mode returns <= 5 risks with failure_trigger & expected_red_signal');
+      ok(quickRes.verification?.route === 'desktop-ui', `T28d-2 quick mode identifies desktop-ui verification route (got ${quickRes.verification?.route})`);
+      ok(!fs.existsSync(path.join(t28Dir, '.z-probe')), 'T28d-3 quick mode does not create .z-probe directory');
+    } finally {
+      t28Engine.close();
+    }
+
+    // T28e: openStore appends .z-probe/ to .git/info/exclude once without touching .gitignore
+    const excludeStore = openStore(t28Dir);
+    excludeStore.close();
+    const excludeStore2 = openStore(t28Dir);
+    excludeStore2.close();
+    const excludeText = fs.readFileSync(path.join(t28Dir, '.git', 'info', 'exclude'), 'utf8');
+    const matchCount = (excludeText.match(/^\.z-probe\/$/gm) || []).length;
+    ok(matchCount === 1 && !fs.existsSync(path.join(t28Dir, '.gitignore')),
+      `T28e openStore appends .z-probe/ to .git/info/exclude idempotently without .gitignore (matches=${matchCount})`);
+
+    // T28f: Desktop UI non-UI_INTERACTION_EDGE risk routes to z-vision, while service file keeps nunit
+    const svcCs = path.join(t28Dir, 'src', 'OrderService.cs');
+    fs.writeFileSync(svcCs, 'public class OrderService { public void Save() { var x = DateTime.Now; } }\n', 'utf8');
+    const routeEngine = createProbeEngine({ cwd: t28Dir });
+    try {
+      const uiSurf = await routeEngine.surface({ cwd: t28Dir, files: ['Views/frmErrorDialog.cs'] });
+      routeEngine.branch({
+        session_id: uiSurf.session_id,
+        hypotheses: [{
+          id: 't28-ui-leak',
+          title: 'GDI Font handle leaked in dialog',
+          mechanism: 'new Font created outside using',
+          axis_category: 'STATE_LIFECYCLE_RESOURCE',
+          source_ref: 'Views/frmErrorDialog.cs:4',
+          severity: 0.72
+        }]
+      });
+      const uiPlan = routeEngine.testplan({ session_id: uiSurf.session_id });
+      ok(uiPlan.test_cases[0]?.framework === 'z-vision' && /render-winform\.ps1/.test(uiPlan.test_cases[0]?.skeleton || ''),
+        `T28f UI file STATE_LIFECYCLE_RESOURCE routes to z-vision with render_alternative (fw=${uiPlan.test_cases[0]?.framework})`);
+
+      const svcSurf = await routeEngine.surface({ cwd: t28Dir, files: ['src/OrderService.cs'] });
+      routeEngine.branch({
+        session_id: svcSurf.session_id,
+        hypotheses: [{
+          id: 't28-svc-date',
+          title: 'Local time persisted without UTC',
+          mechanism: 'DateTime.Now stored directly',
+          axis_category: 'DATA_BOUNDARY_PRECISION',
+          source_ref: 'src/OrderService.cs:1',
+          severity: 0.72
+        }]
+      });
+      const svcPlan = routeEngine.testplan({ session_id: svcSurf.session_id });
+      ok(svcPlan.test_cases[0]?.framework === 'nunit',
+        `T28f-2 service file keeps nunit framework (got ${svcPlan.test_cases[0]?.framework})`);
+    } finally {
+      routeEngine.close();
+    }
+
+    // T28g: cli.mjs --help prints Usage and does not create .z-probe/
+    const t28HelpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'z-probe-help-'));
+    try {
+      const helpOut = execFileSync(process.execPath, [path.join(pluginDir, 'scripts', 'cli.mjs'), '--help', '--cwd', t28HelpDir], {
+        cwd: root,
+        encoding: 'utf8'
+      });
+      ok(/^Usage:\s*cli\.mjs/m.test(helpOut) && !fs.existsSync(path.join(t28HelpDir, '.z-probe')),
+        'T28g cli.mjs --help prints Usage without creating .z-probe');
+    } finally {
+      fs.rmSync(t28HelpDir, { recursive: true, force: true });
+    }
+  } finally {
+    if (savedDbEnvT28 !== undefined) process.env.ZPROBE_DB_PATH = savedDbEnvT28;
+    fs.rmSync(t28Dir, { recursive: true, force: true });
   }
 
   console.log('\nall z-probe tests passed!');

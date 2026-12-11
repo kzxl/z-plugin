@@ -26,7 +26,7 @@ try {
 const TOOLS = [
   {
     name: 'zprobe_surface',
-    description: 'Scan target files or git diff across 7 Zwicky risk axes to extract line-anchored FACTs, detect test framework & coverage gaps, synthesize compound failure pairs, and start a probe session.',
+    description: 'Scan target files or git diff across 7 Zwicky risk axes to extract line-anchored FACTs, detect test framework & coverage gaps, synthesize compound failure pairs, and start a probe session (or pass quick: true for a single-call top-5 risk report with no session).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -37,6 +37,7 @@ const TOOLS = [
         title: { type: 'string', description: 'Optional session title' },
         framework: { type: 'string', enum: [...SUPPORTED_FRAMEWORKS], description: 'Override detected test framework' },
         deep: { type: 'boolean', description: 'Run opt-in native compiler/analyzer and native AST checks (Roslyn/SARIF, tsc, ruff, Python AST, go vet)' },
+        quick: { type: 'boolean', description: 'Single-call mode: return top 5 ranked risks with FailureTrigger, ExpectedRedSignal, and verification route without opening a SQLite session' },
         perspectives: { type: 'boolean', description: 'Return structured multi-perspective investigator briefs (ATTACKER, CHAOS_CONCURRENCY, DOMAIN_AUDITOR) and SKEPTIC protocol' },
         mode: { type: 'string', enum: ['risk', 'advisor'], description: 'Exploration mode: risk (default failure-surface probe) or advisor (opt-in user-simulation & cross-app Design DNA)' },
         context: {

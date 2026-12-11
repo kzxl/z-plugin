@@ -4,6 +4,7 @@
  * Uses built-in node:sqlite (Node >= 22) with zero external dependencies.
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { openSqlite, addMissingColumns } from './sqlite-store.mjs';
@@ -150,12 +151,63 @@ function deserializeNode(row) {
   };
 }
 
+function ensureLocalGitExclude(cwd) {
+  try {
+    let dir = path.resolve(cwd);
+    let repoRoot = null;
+    let dotGit = null;
+    while (true) {
+      const candidate = path.join(dir, '.git');
+      if (fs.existsSync(candidate)) {
+        repoRoot = dir;
+        dotGit = candidate;
+        break;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    if (!dotGit || !repoRoot) return;
+
+    let gitDir = dotGit;
+    if (fs.statSync(dotGit).isFile()) {
+      const content = fs.readFileSync(dotGit, 'utf8');
+      const m = content.match(/^gitdir:\s*(.+)$/im);
+      if (!m) return;
+      gitDir = path.resolve(repoRoot, m[1].trim());
+      const commonDirFile = path.join(gitDir, 'commondir');
+      if (fs.existsSync(commonDirFile)) {
+        const relCommon = fs.readFileSync(commonDirFile, 'utf8').trim();
+        if (relCommon) gitDir = path.resolve(gitDir, relCommon);
+      }
+    }
+
+    const entryRe = /^\s*\/?\.z-probe\/?\s*$/m;
+    const gitignorePath = path.join(repoRoot, '.gitignore');
+    if (fs.existsSync(gitignorePath) && entryRe.test(fs.readFileSync(gitignorePath, 'utf8'))) {
+      return;
+    }
+
+    const infoDir = path.join(gitDir, 'info');
+    const excludePath = path.join(infoDir, 'exclude');
+    const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+    if (entryRe.test(existing)) return;
+
+    fs.mkdirSync(infoDir, { recursive: true });
+    const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
+    fs.writeFileSync(excludePath, `${existing}${prefix}.z-probe/\n`, 'utf8');
+  } catch {}
+}
+
 /**
  * Opens or initializes the workspace SQLite WAL database for z-probe.
  * @param {string} cwd
  */
 export function openStore(cwd = process.cwd()) {
   const dbPath = resolveDbPath(cwd);
+  if (!process.env.ZPROBE_DB_PATH && !process.env.ZPROBE_DATA_DIR) {
+    ensureLocalGitExclude(cwd);
+  }
   const db = openSqlite(dbPath, { busyTimeoutMs: 3000, foreignKeys: true });
   db.exec(SCHEMA_SQL);
 

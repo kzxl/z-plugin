@@ -32,6 +32,11 @@ const AMBIGUOUS_METHOD_NAMES = new Set([
   'trim', 'slice', 'test', 'match', 'replace', 'close', 'open', 'send',
   'emit', 'on', 'off', 'end', 'run', 'start', 'stop'
 ]);
+const FRAMEWORK_MEMBER_NAMES = new Set([
+  'showdialog', 'show', 'hide', 'dispose', 'tostring', 'equals', 'gethashcode', 'invoke', 'begininvoke',
+  'refresh', 'update', 'focus', 'select', 'clear', 'load', 'save', 'execute', 'initializecomponent',
+  'onload', 'onshown', 'onpaint', 'oninitialized', 'render', 'validate', 'configure', 'dispatch'
+]);
 
 let cachedSymbolMod;
 
@@ -395,17 +400,30 @@ export async function analyzeCallGraph({ cwd = process.cwd(), targetFiles = [], 
       if (s.kind !== 'func' && s.kind !== 'method') continue;
       const callers = resolveCallersForSymbol(s.name, relFile);
       if (callers.length === 0) continue;
-      const impactedFiles = [...new Set(callers.map((c) => c.file))].slice(0, 2);
+      const distinctFiles = [...new Set(callers.map((c) => c.file))];
+      const shortLower = s.name.toLowerCase();
+      const definingFiles = new Set((symbolsByName.get(shortLower) || []).map((d) => d.file));
+      const ambiguous = shortLower.length <= 2 || FRAMEWORK_MEMBER_NAMES.has(shortLower) || AMBIGUOUS_METHOD_NAMES.has(shortLower) || definingFiles.size > 1;
+      const moduleCounts = new Map();
+      for (const f of distinctFiles) {
+        const mod = f.split('/').slice(0, 2).join('/');
+        moduleCounts.set(mod, (moduleCounts.get(mod) || 0) + 1);
+      }
       rawContext.push({
         symbol: s.name,
         callers_count: callers.length,
-        impacted_files: impactedFiles,
-        is_god_node: callers.length >= 6
+        resolution: ambiguous ? 'name-only' : 'unique-name',
+        impacted_files_total: distinctFiles.length,
+        impacted_modules: [...moduleCounts.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 3)
+          .map(([module, files]) => ({ module, files })),
+        is_god_node: !ambiguous && callers.length >= 6
       });
     }
   }
   const graphContext = rawContext
-    .sort((a, b) => b.callers_count - a.callers_count)
+    .sort((a, b) => (a.resolution === 'name-only') - (b.resolution === 'name-only') || b.callers_count - a.callers_count)
     .slice(0, 2);
 
   return {

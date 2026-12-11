@@ -7,12 +7,16 @@ description: Adversarial risk exploration and falsification-first test matrix wo
 
 Use `zprobe_*` MCP tools to convert code or unified diffs into a structured, grounded risk graph and falsification-first test specifications instead of generating generic happy-path tests.
 
+## Quick Mode vs 5-Step Workflow
+
+- **Quick check (routine diffs)**: Call `zprobe_surface` with `quick: true` to receive up to 5 ranked risks with `failure_trigger`, `expected_red_signal`, and verification routing (`unit-test` vs `desktop-ui`) in a single call with zero SQLite session files created. Escalate to the 5-step loop below if a catastrophic pattern is flagged or the change touches concurrency, DB transactions, security, or financials.
+
 ## 5-Step Workflow
 
 1. **Extract Grounded Failure Surface (`zprobe_surface`)**:
    - Pass `files`, `diff`, or `use_git_diff: true` (add `deep: true` on complex/risky changes to also ingest Roslyn/SARIF, `tsc`, `ruff`, `go vet`, or native Python/TS AST findings; add `perspectives: true` on high-stakes multi-module changes to generate role-based exploration briefs for `ATTACKER`, `CHAOS_CONCURRENCY`, and `DOMAIN_AUDITOR` plus the `SKEPTIC` protocol).
-   - Combines 3 layers: (1) 7-axis regex/structural heuristics + cross-file `z-token` call-graph taint (`TAINT_DATAFLOW_SINK`) & caller-guard suppression, (2) real LCOV/Cobertura/Istanbul coverage reports + git bugfix churn, and (3) opt-in compiler/AST diagnostics.
-   - Inspect returned `FACT` anchors, `structural_findings`, `graph_context`, `coverage_gaps`, `hotspots`, co-located/`call-path:` `compound_pairs`, `framework`, and optional `z-brain` historical gotchas.
+   - Combines 3 layers: (1) 7-axis risk-vs-context heuristics (ranking actual risk forms ahead of safe context anchors, including WinForms cross-thread/GDI checks), Allman/K&R empty-catch & `LOG_ONLY_CATCH` detectors, and cross-file `z-token` call-graph taint (`TAINT_DATAFLOW_SINK`), caller-guard suppression, and disambiguated `graph_context` (`resolution: "unique-name" | "name-only"`, `impacted_modules`), (2) real LCOV/Cobertura/Istanbul coverage reports + git bugfix churn, and (3) opt-in compiler/AST diagnostics.
+   - Inspect returned `FACT` anchors, `structural_findings`, `graph_context`, `coverage_gaps`, `hotspots`, co-located/`call-path:` `compound_pairs`, `verification` (routes WinForms/WPF forms to `z-vision` / `render-winform.ps1`), `framework`, and optional `z-brain` historical gotchas.
 2. **Branch & Deduplicate Risks (`zprobe_branch`)**:
    - Propose concrete risk branches across uncovered axes, assumption inversions, and 2-factor compound failures (`parent_ids` with >= 2 parents create `CONJUNCTION_OF` edges).
    - Tag hypotheses with `perspective` (`ATTACKER`, `CHAOS_CONCURRENCY`, `DOMAIN_AUDITOR`) and attach a 3-link causal `failure_chain` (`t0_trigger` -> `t1_fault_state` -> `t2_cascading_impact`). Catastrophic (`severity >= 0.75`) or compound risks without a complete `failure_chain` emit `MISSING_FAILURE_CHAIN_T0_T1_T2`.
@@ -24,7 +28,7 @@ Use `zprobe_*` MCP tools to convert code or unified diffs into a structured, gro
    - Delegate `skeptic_dispatch_prompt` to an isolated `SKEPTIC` subagent (`reviewer`, `investigator`, or `research`) rather than self-grading inside the proposer context.
    - Surface the strongest hidden assumption, `broken_link` (`t0_trigger` | `t1_fault_state` | `t2_cascading_impact` | `unstated_assumption`), a concrete counterexample (with `evidence_ref`), or a contradiction (`contradicts_node_id`), then commit `action: "verdict"` (`SUPPORTED`, `CONTESTED`, or `FALSIFIED`).
 4. **Compile Falsification-First Test Plan (`zprobe_testplan`)**:
-   - Compiles non-falsified, non-duplicate surviving risks into prioritized, signature-anchored test specs (`xunit`, `nunit`, `mstest`, `vitest`, `jest`, `node-test`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`, `node-assert`, or `z-vision` UI E2E assertion batches).
+   - Compiles non-falsified, non-duplicate surviving risks into prioritized, signature-anchored test specs (`xunit`, `nunit`, `mstest`, `dotnet-custom`, `vitest`, `jest`, `node-test`, `mocha`, `playwright`, `pytest`, `unittest`, `go-test`, `cargo-test`, `junit`, `node-assert`, or `z-vision` UI assertion batches for WinForms/WPF files, including `render-winform.ps1` alternative).
    - Every test spec pairs a `FailureTrigger` with an `ExpectedRedSignal` (`R_TDD`: prove the test fails before fixing or fails under fault injection).
 5. **Calibrate Outcomes (`zprobe_record`)**:
    - After running tests, record `CAUGHT_BUG`, `PASSED`, or `FALSE_POSITIVE` to track per-axis bug yield over time in `.z-probe/probe.sqlite`.
