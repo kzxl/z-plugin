@@ -32,6 +32,7 @@ import {
   detectFeatureArchetypes,
   inferContextProfile,
   extractUiStructuralSignals,
+  extractBackendStructuralSignals,
   fetchOptionalCraftLint,
   buildAdvisorBriefs,
   buildAdvisorSkepticPrompt,
@@ -245,6 +246,10 @@ export function createProbeEngine(options = {}) {
         targetFiles: scan.target_files,
         contentByFile
       });
+      const backendSignals = extractBackendStructuralSignals({
+        targetFiles: scan.target_files,
+        contentByFile
+      });
       const uiSnapshot = typeof args.ui_snapshot === 'string'
         ? { summary: args.ui_snapshot }
         : (args.ui_snapshot || null);
@@ -282,6 +287,7 @@ export function createProbeEngine(options = {}) {
         detected_archetypes: detectedArchetypes,
         grounded_anchors: scan.anchors,
         ui_signals: uiSignals,
+        ...(backendSignals.length ? { backend_signals: backendSignals } : {}),
         ...(uiSnapshot ? { ui_snapshot: uiSnapshot } : {}),
         ...(craftLint ? { craft_lint: craftLint } : {}),
         design_dna_priors: dnaPriors,
@@ -292,9 +298,11 @@ export function createProbeEngine(options = {}) {
           dnaPriors,
           brainDecisions,
           uiSignals,
+          backendSignals,
           uiSnapshot,
           craftLint,
-          sessionId: session.id
+          sessionId: session.id,
+          compact: args.brief_detail !== 'full'
         })
       };
     }
@@ -816,7 +824,19 @@ export function createProbeEngine(options = {}) {
       return {
         recorded: entry,
         dna_update: dnaUpdate,
-        dna_stats: activeDna.getStats()
+        dna_stats: activeDna.getStats(),
+        // Everything a harness needs to track this decision as a deliverable (see harness-proposals.mjs).
+        proposal: {
+          session_id: sessionId,
+          node_id: node.id,
+          title: node.title,
+          source_ref: node.source_ref || '',
+          archetype: args.archetype || vars.archetype || 'GENERAL',
+          pattern_key: args.pattern_key || vars.pattern_key || '',
+          outcome,
+          verify: typeof args.verify === 'string' ? args.verify : '',
+          workspace: session.workspace || cwd
+        }
       };
     }
 

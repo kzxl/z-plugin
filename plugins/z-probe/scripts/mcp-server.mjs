@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createProbeEngine } from './lib/probe-engine.mjs';
 import { startMcpServer } from './lib/mcp-stdio.mjs';
+import { loadRuntimeModule } from './lib/capability-loader.mjs';
 import { SUPPORTED_FRAMEWORKS } from './lib/framework-detector.mjs';
 import { ADVISORY_AXES, ADVISOR_PERSPECTIVES, ADVISORY_OUTCOMES } from './lib/advisor-engine.mjs';
 
@@ -49,6 +50,7 @@ const TOOLS = [
             risk_profile: { type: 'string' }
           }
         },
+        brief_detail: { type: 'string', enum: ['compact', 'full'], description: 'Advisor mode: compact (default) omits data already present at the top level of the response; full repeats it inside advisor_briefs.' },
         ui_snapshot: {
           type: 'object',
           description: 'Optional runtime UI observation summary from z-vision or zcraft_lint_ui for advisor mode'
@@ -175,6 +177,7 @@ const TOOLS = [
         user_delta: { type: 'string' },
         modified_pattern_key: { type: 'string' },
         explicit_rule: { type: 'boolean' },
+        verify: { type: 'string', description: 'Advisor ACCEPTED/ACCEPTED_MODIFIED only: command that proves the proposal was delivered (e.g. "node test/form-test.mjs"). The harness Stop gate then requires it to pass after the anchor file is edited.' },
         notes: { type: 'string' }
       },
       required: ['session_id', 'node_id', 'outcome']
@@ -184,6 +187,32 @@ const TOOLS = [
 
 const workspaceRoot = process.env.Z_PLUGIN_WORKSPACE || process.cwd();
 const engine = createProbeEngine({ cwd: workspaceRoot });
+
+/**
+ * Hands an advisor decision to the z-runtime harness so an accepted proposal becomes a tracked deliverable
+ * (anchor file + optional verify command). Optional: a missing runtime never breaks recording.
+ */
+async function trackProposal(p) {
+  try {
+    const mod = await loadRuntimeModule('harness-proposals.mjs', { from: import.meta.url });
+    if (!mod?.registerProposal) return { registered: false, reason: 'harness_runtime_unavailable' };
+    const res = mod.registerProposal(p.workspace || workspaceRoot, {
+      nodeId: p.node_id,
+      sessionId: p.session_id,
+      title: p.title,
+      sourceRef: p.source_ref,
+      archetype: p.archetype,
+      patternKey: p.pattern_key,
+      outcome: p.outcome,
+      verify: p.verify
+    });
+    return res.registered
+      ? { registered: true, status: res.status, anchor: res.proposal.anchor, verify: res.proposal.verify || null }
+      : res;
+  } catch (err) {
+    return { registered: false, reason: String(err?.message || err).slice(0, 120) };
+  }
+}
 
 async function handleToolCall(name, args) {
   switch (name) {
@@ -195,8 +224,11 @@ async function handleToolCall(name, args) {
       return engine.challenge(args || {});
     case 'zprobe_testplan':
       return engine.testplan(args || {});
-    case 'zprobe_record':
-      return engine.record(args || {});
+    case 'zprobe_record': {
+      const result = engine.record(args || {});
+      if (result.proposal) result.harness = await trackProposal(result.proposal);
+      return result;
+    }
     default:
       throw new Error(`Unknown tool: ${name}`);
   }

@@ -118,6 +118,26 @@ const ARCHETYPE_RULES = [
     patterns: [
       /\b(settingsPanel|preferences|configForm|toggleSwitch)\b/i
     ]
+  },
+  {
+    archetype: 'REST_API_ENDPOINT',
+    patterns: [
+      /\b(?:app|router|server)\.(?:get|post|put|patch|delete)\s*\(/,
+      /\[Http(?:Get|Post|Put|Patch|Delete)\b|@(?:Get|Post|Put|Patch|Delete)Mapping\b|@RestController\b|\bMapPost\b|\bMapGet\b|@(?:app|router)\.(?:get|post|put|patch|delete)\b/
+    ]
+  },
+  {
+    archetype: 'BACKGROUND_JOB',
+    patterns: [
+      /\b(Hangfire|BackgroundService|IHostedService|node-cron|cron\.schedule|setInterval|queue\.process|Bull\b|Sidekiq|Celery|@scheduled|startJob|runJob)\b/i
+    ]
+  },
+  {
+    archetype: 'DB_MIGRATION',
+    patterns: [
+      /\b(migrationBuilder|knex\.schema|queryInterface|ALTER\s+TABLE|CREATE\s+TABLE|ADD\s+COLUMN|DROP\s+COLUMN)\b/i,
+      /(?:^|[\\/])(?:migrations?|alembic[\\/]versions|db[\\/]migrate)[\\/]/i
+    ]
   }
 ];
 
@@ -478,6 +498,283 @@ export function extractUiStructuralSignals({ targetFiles = [], contentByFile = {
   return signals;
 }
 
+const BACKEND_FILE_RE = /\.(mjs|cjs|js|ts|py|cs|java|go|rb|php|sql)$/i;
+const TEST_FILE_RE = /(?:^|[\\/])(?:tests?|__tests__|specs?)[\\/]|\.(?:test|spec)\.[a-z]+$/i;
+
+/**
+ * Extracts deterministic backend/API structural FACT signals (non-UI files only):
+ * write endpoints without idempotency, unbounded list endpoints, error-detail leaks,
+ * background jobs without retry/cancel, and migrations without rollback.
+ * Mirrors extractUiStructuralSignals: every signal is anchored to `file:line`, and batch-level
+ * capabilities (e.g. an idempotency helper in a sibling file) suppress the signal.
+ * @param {{ targetFiles?: string[], contentByFile?: Record<string, string> }} params
+ */
+export function extractBackendStructuralSignals({ targetFiles = [], contentByFile = {} } = {}) {
+  const files = (Array.isArray(targetFiles) ? targetFiles : []).filter(
+    (f) => BACKEND_FILE_RE.test(f) && !UI_FILE_EXT_RE.test(f) && !TEST_FILE_RE.test(f) && contentByFile[f]
+  );
+  if (files.length === 0) return [];
+
+  const cleaned = {};
+  for (const f of files) {
+    const raw = String(contentByFile[f] || '');
+    if (isUiFile(f, raw)) continue;
+    cleaned[f] = stripUiComments(raw);
+  }
+  const backendFiles = Object.keys(cleaned);
+  const all = Object.values(cleaned);
+
+  const sharedIdem = all.some((c) => /\b(idempot\w*|Idempotency-Key|ON\s+CONFLICT|upsert|dedupe|clientRequestId|requestId)\b/i.test(c));
+  const sharedRetry = all.some((c) => /\b(retry|retries|backoff|maxAttempts|attempts)\b/i.test(c));
+  const sharedCancel = all.some((c) => /\b(AbortSignal|AbortController|CancellationToken|clearInterval|signal\.aborted|stopJob|shutdown)\b/i.test(c));
+
+  // Route registration only: `map.get(` / `stmt.get(` are not endpoints, so the receiver must look like an app/router.
+  const postRe = /(?:\b(?:app|router|server|api|routes?|fastify)\.post\s*\(|\[HttpPost|@PostMapping|\bMapPost\b|@\w+\.post\b)/;
+  const getRe = /(?:\b(?:app|router|server|api|routes?|fastify)\.get\s*\(|\[HttpGet|@GetMapping|\bMapGet\b|@\w+\.get\b)/;
+  const httpContextRe = /\b(?:res|response|reply|ctx)\.(?:status|send|json|end|writeHead|write)\b|\bIActionResult\b|\bActionResult\b|\bControllerBase\b|\bHttpResponse\b|\bFastAPI\b|\bjsonify\b|\bHTTPException\b/;
+  const responseLeakCall = '(?:send|json|write|end|StatusCode|BadRequest|Problem|Content|Ok|jsonify|HTTPException|abort)';
+  // A job is a timer/worker that does external work; a bare poll timer calling a local function is not.
+  const timerWorkRe = /\b(?:await|fetch|post|push|send|publish|upload|sync)\b/i;
+  const moneyRe = /\b(orders?|payments?|invoices?|checkout|charges?|transfers?|refunds?|bookings?|reservations?)\b/i;
+  const unboundedRe = /(?:\.findAll\s*\(\s*\)|\.find\s*\(\s*\)|\.all\s*\(\s*\)|\bgetAll\w*\s*\(|\.ToList\s*\(\s*\)|SELECT\s+\*\s+FROM|\.listAll\s*\()/i;
+  const pagingRe = /\b(limit|offset|pageSize|page_size|nextCursor|cursor|take|skip|Take|Skip|LIMIT|OFFSET)\b/;
+  const jobRe = /\b(setInterval|cron\.schedule|BackgroundService|Hangfire|queue\.process|startJob|runJob|BackgroundScheduler|scheduled_job|add_job|shared_task|schedule\.every|celery)\b/;
+  const migrationContentRe = /\b(ALTER\s+TABLE|CREATE\s+TABLE|migrationBuilder|knex\.schema|queryInterface)\b/i;
+  const rollbackRe = /(?:^|\n)\s*--\s*(?:down|rollback)\b|\b(Down\s*\(|exports\.down|async\s+down|def\s+downgrade|ROLLBACK)\b/i;
+
+  const signals = [];
+  for (const file of backendFiles) {
+    const content = cleaned[file];
+
+    if (postRe.test(content) && moneyRe.test(content) && !sharedIdem) {
+      signals.push({
+        epistemic_class: 'FACT',
+        signal_id: 'WRITE_ENDPOINT_WITHOUT_IDEMPOTENCY',
+        axis_category: 'UX_ERROR_RECOVERY',
+        archetype: 'REST_API_ENDPOINT',
+        source_ref: `${file}:${findFirstLine(content, postRe)}`,
+        detail: 'Write endpoint for orders/payments has no idempotency key or unique constraint: a double submit or client retry creates duplicates.'
+      });
+    }
+
+    if (getRe.test(content) && unboundedRe.test(content) && !pagingRe.test(content)) {
+      signals.push({
+        epistemic_class: 'FACT',
+        signal_id: 'LIST_ENDPOINT_WITHOUT_PAGINATION',
+        axis_category: 'ERGONOMICS_CLI_API',
+        archetype: 'REST_API_ENDPOINT',
+        source_ref: `${file}:${findFirstLine(content, unboundedRe)}`,
+        detail: 'List endpoint returns the full collection with no limit/offset/cursor: payload and latency grow with data.'
+      });
+    }
+
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length && httpContextRe.test(content); i += 1) {
+      const m = /\bcatch\s*\(\s*(?:[\w.]+\s+)?(\w+)\s*\)|\bexcept\b[^\n]*\bas\s+(\w+)/.exec(lines[i]);
+      if (!m) continue;
+      const name = m[1] || m[2];
+      const windowText = lines.slice(i, i + 7).join('\n');
+      const leakRe = new RegExp(`\\b${responseLeakCall}\\s*\\([^\\n]*\\b${name}\\s*\\.\\s*(?:message|Message|stack|StackTrace|detail)\\b|\\b${responseLeakCall}\\s*\\([^\\n]*\\bstr\\(\\s*${name}\\s*\\)`);
+      if (leakRe.test(windowText)) {
+        signals.push({
+          epistemic_class: 'FACT',
+          signal_id: 'ERROR_DETAIL_LEAK',
+          axis_category: 'UX_FEEDBACK_VISIBILITY',
+          archetype: 'REST_API_ENDPOINT',
+          source_ref: `${file}:${i + 1}`,
+          detail: 'Error handler returns the raw exception message/stack to the caller instead of a stable error code and safe message.'
+        });
+        break;
+      }
+    }
+
+    const timerIdx = lines.findIndex((l) => /\bsetInterval\b/.test(l));
+    // Window ends at the line closing the timer call (`}, ms)`), so later unrelated code is not scanned.
+    let timerEnd = timerIdx + 1;
+    if (timerIdx >= 0) {
+      const closeIdx = lines.findIndex((l, i) => i > timerIdx && /^\s*\}\s*,\s*[\w.*\s]+\)\s*;?\s*$/.test(l));
+      timerEnd = closeIdx >= 0 && closeIdx - timerIdx <= 12 ? closeIdx + 1 : timerIdx + 5;
+    }
+    const isWorkTimer = timerIdx >= 0 && timerWorkRe.test(lines.slice(timerIdx, timerEnd).join('\n'));
+    const hasNamedJob = /\b(cron\.schedule|BackgroundService|IHostedService|Hangfire|queue\.process|startJob|runJob|BackgroundScheduler|scheduled_job|add_job|shared_task|schedule\.every)\b/.test(content);
+    if ((hasNamedJob || isWorkTimer) && (!sharedRetry || !sharedCancel)) {
+      const missing = [!sharedRetry ? 'retry/backoff' : null, !sharedCancel ? 'cancel/shutdown' : null].filter(Boolean);
+      signals.push({
+        epistemic_class: 'FACT',
+        signal_id: 'JOB_WITHOUT_RETRY_OR_CANCEL',
+        axis_category: 'WORKFLOW_COMPLETENESS',
+        archetype: 'BACKGROUND_JOB',
+        source_ref: `${file}:${findFirstLine(content, jobRe)}`,
+        detail: `Background job has no ${missing.join(' and ')}: a transient failure drops work silently and the job cannot be stopped cleanly.`
+      });
+    }
+
+    const isMigration = /(?:^|[\\/])(?:migrations?|alembic[\\/]versions|db[\\/]migrate)[\\/]/i.test(file) || migrationContentRe.test(content);
+    if (isMigration && /(?:^|[\\/])(?:migrations?|alembic[\\/]versions|db[\\/]migrate)[\\/]|\.sql$/i.test(file) && !rollbackRe.test(content)) {
+      signals.push({
+        epistemic_class: 'FACT',
+        signal_id: 'MIGRATION_WITHOUT_ROLLBACK',
+        axis_category: 'UX_ERROR_RECOVERY',
+        archetype: 'DB_MIGRATION',
+        source_ref: `${file}:${findFirstLine(content, migrationContentRe)}`,
+        detail: 'Migration has no down/rollback step: a bad release cannot be reverted without hand-written SQL.'
+      });
+    }
+  }
+
+  return signals;
+}
+
+const SIGNAL_PROPOSALS = Object.freeze({
+  MISSING_TABULAR_NUMS_ON_TABLE: {
+    title: 'Align numeric columns with tabular-nums',
+    pattern_key: 'tabular_nums_numeric_columns',
+    severity: 0.35,
+    perspective: 'UI_VISUAL_CRAFT',
+    trade_off: 'One CSS rule; no layout cost. Right-align money columns too.',
+    goal: 'Scan a column of totals to spot a wrong amount',
+    impact: 'Digits jitter, totals are misread, reviewers slow down'
+  },
+  MODAL_FILTER_BOTTLENECK: {
+    title: 'Inline filter bar with keyboard focus shortcut',
+    pattern_key: 'inline_filter_keyboard_shortcut',
+    severity: 0.55,
+    perspective: 'OPERATOR_EFFICIENCY',
+    trade_off: 'Uses one toolbar row; saves 3 clicks per lookup.',
+    goal: 'Find one order among hundreds repeatedly during the day',
+    impact: 'Every lookup costs a modal round trip; operators fall back to scrolling'
+  },
+  DESTRUCTIVE_WITHOUT_SAFE_RECOVERY: {
+    title: 'Soft delete with undo instead of confirm-and-gone',
+    pattern_key: 'soft_delete_with_undo',
+    severity: 0.8,
+    perspective: 'RECOVERY_SAFETY',
+    trade_off: 'Needs a deleted flag and an undo toast; removes the blocking confirm.',
+    goal: 'Remove a wrong row without risking real data',
+    impact: 'A mis-click deletes data permanently; users distrust the screen'
+  },
+  ADJACENT_PRIMARY_DESTRUCTIVE_BUTTONS: {
+    title: 'Separate the destructive action from the primary action',
+    pattern_key: 'separate_destructive_action',
+    severity: 0.6,
+    perspective: 'UI_VISUAL_CRAFT',
+    trade_off: 'Slightly wider action bar; far fewer wrong clicks.',
+    goal: 'Save the form without touching Delete',
+    impact: 'Adjacent Save/Delete buttons invite mis-clicks on a financial record'
+  },
+  MISSING_4STATE_COVERAGE: {
+    title: 'Loading, empty and error-with-retry states for the data view',
+    pattern_key: 'four_state_data_view',
+    severity: 0.55,
+    perspective: 'FIRST_TIME_USER',
+    trade_off: 'Three small states; prevents blank-screen ambiguity.',
+    goal: 'Know whether the list is loading, empty, or broken',
+    impact: 'A blank table is read as "no data" when the request failed'
+  },
+  EXCESSIVE_CHROME_OR_DECORATION: {
+    title: 'Flat, dense surface instead of decorative gradients',
+    pattern_key: 'flat_dense_surface',
+    severity: 0.3,
+    perspective: 'UI_VISUAL_CRAFT',
+    trade_off: 'Less visual flair; more rows per screen.',
+    goal: 'Read many records quickly',
+    impact: 'Decoration competes with data and lowers density'
+  },
+  MISSING_KEYBOARD_ACCESS: {
+    title: 'Keyboard-first navigation (shortcuts, visible focus)',
+    pattern_key: 'keyboard_first_navigation',
+    severity: 0.5,
+    perspective: 'OPERATOR_EFFICIENCY',
+    trade_off: 'A small shortcut map to document; large speedup for repeat users.',
+    goal: 'Enter 50+ orders a day without leaving the keyboard',
+    impact: 'Mouse round trips on every record; focus is invisible'
+  },
+  WRITE_ENDPOINT_WITHOUT_IDEMPOTENCY: {
+    title: 'Idempotency key on the order create endpoint',
+    pattern_key: 'idempotency_key_on_write',
+    severity: 0.85,
+    perspective: 'RECOVERY_SAFETY',
+    trade_off: 'Client sends a key; server keeps keys for a short window.',
+    goal: 'Submit an order once even if the network hiccups',
+    impact: 'Double submit or retry creates duplicate orders and double stock reservation'
+  },
+  LIST_ENDPOINT_WITHOUT_PAGINATION: {
+    title: 'Paginated list contract (limit + cursor)',
+    pattern_key: 'paginated_list_contract',
+    severity: 0.6,
+    perspective: 'OPERATOR_EFFICIENCY',
+    trade_off: 'Clients must handle pages; payload size becomes bounded.',
+    goal: 'Open the order list quickly at any data size',
+    impact: 'Latency and memory grow with the table until the screen stalls'
+  },
+  ERROR_DETAIL_LEAK: {
+    title: 'Stable error contract (code + safe message)',
+    pattern_key: 'structured_error_contract',
+    severity: 0.65,
+    perspective: 'FIRST_TIME_USER',
+    trade_off: 'Needs an error-code list; internal detail goes to logs only.',
+    goal: 'Understand what failed and what to do next',
+    impact: 'Callers see raw exceptions: confusing for users and a leak of internals'
+  },
+  JOB_WITHOUT_RETRY_OR_CANCEL: {
+    title: 'Retry with backoff and clean cancellation for the background job',
+    pattern_key: 'job_retry_and_cancel',
+    severity: 0.7,
+    perspective: 'RECOVERY_SAFETY',
+    trade_off: 'A little scheduler code; no more silently dropped work.',
+    goal: 'Sync pending orders reliably',
+    impact: 'One transient failure loses a batch; the timer cannot be stopped on shutdown'
+  },
+  MIGRATION_WITHOUT_ROLLBACK: {
+    title: 'Add a rollback (down) step to the migration',
+    pattern_key: 'migration_with_rollback',
+    severity: 0.7,
+    perspective: 'RECOVERY_SAFETY',
+    trade_off: 'Write and test the down script once.',
+    goal: 'Revert a bad release quickly',
+    impact: 'Rollback needs hand-written SQL under pressure'
+  }
+});
+
+/**
+ * Seeds branch-ready proposals from deterministic signals so advisor mode is useful even before
+ * the model adds its own hypotheses (and so evaluations can run without an LLM).
+ * @param {Array<object>} signals ui_signals + backend_signals
+ * @returns {Array<object>} hypotheses for zprobe_branch
+ */
+export function signalsToHypotheses(signals = []) {
+  const seen = new Set();
+  const out = [];
+  for (const s of signals) {
+    const spec = SIGNAL_PROPOSALS[s.signal_id];
+    if (!spec) continue;
+    const key = `${s.signal_id}:${s.source_ref}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: `sig_${String(s.signal_id).toLowerCase()}_${out.length + 1}`,
+      title: spec.title,
+      mechanism: s.detail,
+      axis_category: s.axis_category,
+      perspective: spec.perspective,
+      archetype: s.archetype,
+      pattern_key: spec.pattern_key,
+      trade_off: spec.trade_off,
+      source_ref: s.source_ref,
+      producer_type: 'STATIC_SCANNER',
+      epistemic_class: 'FACT',
+      severity: spec.severity ?? 0.5,
+      failure_chain: {
+        t0_trigger: spec.goal,
+        t1_fault_state: s.detail,
+        t2_cascading_impact: spec.impact
+      },
+      falsification_criterion: `Do you want "${spec.title}" in the current scope?`
+    });
+  }
+  return out;
+}
+
 /**
  * Builds persona-driven advisory simulation briefs grounded in real code anchors and Design DNA priors.
  */
@@ -488,15 +785,18 @@ export function buildAdvisorBriefs({
   dnaPriors = { prefer: [], avoid: [], blocked_by_scope: 0 },
   brainDecisions = [],
   uiSignals = [],
+  backendSignals = [],
   uiSnapshot = null,
   craftLint = null,
-  sessionId = ''
+  sessionId = '',
+  compact = true
 } = {}) {
   const anchors = Array.isArray(scan.anchors) ? scan.anchors : [];
   const targetFiles = Array.isArray(scan.target_files) ? scan.target_files : [];
   const sampleRefs = [
     ...new Set([
       ...uiSignals.map((s) => s.source_ref).filter(Boolean),
+      ...backendSignals.map((s) => s.source_ref).filter(Boolean),
       ...anchors.map((a) => a.source_ref).filter(Boolean),
       ...targetFiles
     ])
@@ -552,21 +852,29 @@ export function buildAdvisorBriefs({
     ])
   ];
 
+  // The surface response already carries detected_archetypes, ui_signals, backend_signals, craft_lint and
+  // design_dna_priors at top level. Compact briefs (default) do not repeat them: ~half of the payload was duplicates.
+  const duplicated = compact
+    ? {}
+    : {
+        detected_archetypes: detectedArchetypes,
+        ui_signals: uiSignals,
+        ...(backendSignals.length ? { backend_signals: backendSignals } : {}),
+        ...(craftLint ? { craft_lint: craftLint } : {})
+      };
+
   return {
     session_id: sessionId || null,
     context_profile: contextProfile,
-    detected_archetypes: detectedArchetypes,
     sample_refs: sampleRefs,
-    ui_signals: uiSignals,
+    ...duplicated,
     ...(uiSnapshot ? { ui_snapshot: uiSnapshot } : {}),
-    ...(craftLint ? { craft_lint: craftLint } : {}),
     dna_priors_summary: {
       prefer_count: dnaPriors.prefer?.length || 0,
       avoid_count: dnaPriors.avoid?.length || 0,
       blocked_by_scope: dnaPriors.blocked_by_scope || 0,
       known_pattern_keys: knownPatternKeys,
-      prefer: dnaPriors.prefer || [],
-      avoid: dnaPriors.avoid || [],
+      ...(compact ? {} : { prefer: dnaPriors.prefer || [], avoid: dnaPriors.avoid || [] }),
       cold_start_brain_decisions: brainDecisions
     },
     rules: [
