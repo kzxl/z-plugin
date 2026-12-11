@@ -98,6 +98,8 @@ npx @kzxl/z-plugin lint --tokens src/styles/globals.css
 npx @kzxl/z-plugin preflight src/OrderService.cs
 npx @kzxl/z-plugin wiki map
 npx @kzxl/z-plugin harness status
+npx @kzxl/z-plugin harness sessions
+npx @kzxl/z-plugin harness accept "npm test"
 npx @kzxl/z-plugin eval
 npx @kzxl/z-plugin doctor
 npx @kzxl/z-plugin demo
@@ -117,7 +119,7 @@ npx @kzxl/z-plugin dashboard --open
 | **AI Slop & Gradients:** Agent generates random neon gradients, floaty shadows, and dead click handlers. | **Anti-Slop AST Linter (`z-craft`):** Enforces design tokens, clean enterprise surfaces, and a mandatory 4-state UX matrix. | **Craftsmanship $\ge$ 90/100** |
 | **Blind Desktop GUI Automation:** Agent clicks wrong DPI coordinates, hijacks the user cursor, or fails on unlabelled custom canvases. | **Sovereign Desktop Arm (`z-vision`):** On-the-fly C# 5 host with `dhash`, UIA/OCR/SoM targeting, `mode: "auto"` (`virtual`/`pen`/`physical`), and region input-lock HUD. | **200-Step 1-RPC Arm** |
 | **Happy-Path-Only Tests & Blind Spots:** Agent writes trivial tests that always pass while missing TOCTOU races or compound failures. | **Adversarial Risk & Test Matrix (`z-probe`):** 7-axis Zwicky scanner, blind cross-review, Catastrophic Severity Floor, and falsification-first test specs. | **Falsification-First** |
-| **Premature Stops & Edit-Fail Thrash Loops:** Agent edits files, stops without testing, or loops blindly on the same failing test. | **Zero-Daemon Execution & Eval Harness (`z-runtime` + `z-token`):** Atomic session contract, 3-cycle thrash detector, circuit-broken `Stop` gate (`off \| warn \| enforce`), cross-session handover, and 8-scenario A/B eval (`eval:harness`). | **100% Catch / 0% False Block** |
+| **Premature Stops & Edit-Fail Thrash Loops:** Agent edits files, stops without testing, or loops blindly on the same failing test. | **Zero-Daemon Execution & Eval Harness (`z-runtime` + `z-token`):** Atomic session contract, 3-cycle thrash detector, circuit-broken `Stop` gate (`off \| warn \| enforce`), cross-session handover, and 12-scenario A/B eval (`eval:harness`, incl. Cursor). | **100% Catch / 0% False Block** |
 
 ---
 
@@ -319,6 +321,30 @@ Key dashboard capabilities:
 
 ---
 
+## 🧭 Execution Harness: Task Contract & Cursor Adapter
+
+The Stop gate judges **evidence**, not activity. Each chat keeps a small contract in its session state:
+
+- `contract.scope` — files edited since the last proof.
+- `contract.acceptance[]` — commands that count as proof. Declare them in `.zero-token.json` (or run `z-plugin harness accept "<cmd>"`); `z-plugin route` / `zmind_route` suggest one from project markers (`package.json`, `.sln`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `pom.xml`, Gradle).
+- `contract.evidence[]` — passing/failing runs, recorded only from observed shell output or a verifier.
+
+Only a passing run that matches an acceptance command clears dirty files. A green command outside the acceptance list is recorded as `UNSCOPED_EVIDENCE` and does not unblock Stop.
+
+```json
+{ "harness": { "stopGate": { "mode": "enforce", "maxBlocks": 2 }, "acceptance": [{ "id": "tests", "cmd": "npm test" }] } }
+```
+
+**Cursor.** `z-plugin init cursor` writes `.cursor/hooks.json` (when `z-token` is selected) with six hooks backed by `plugins/z-token/scripts/cursor-hook.mjs`: `beforeShellExecution`, `beforeReadFile` (secret and `git add -A` guards, token guard), `afterFileEdit`, `afterShellExecution`, `stop`, `sessionStart`. Notes:
+
+- Cursor sends no exit code, so the verdict is parsed from output (dotnet, jest/vitest, pytest, mocha, node:test, cargo, go, Maven, JUnit/TRX). Output with no clear verdict is *inconclusive* and keeps the gate shut.
+- `stop` uses `followup_message` with `loop_limit: 2`. In `warn` mode Cursor gets one nudge per edit burst; `enforce` blocks up to `maxBlocks`, then the circuit breaker lets the agent go.
+- Hooks are fail-open (no `failClosed`): a crashing hook never wedges the editor. The pre-hooks always return valid `permission` JSON.
+- State is keyed by `conversation_id`, so parallel chats in one workspace do not gate each other. `z-plugin harness sessions` lists them.
+- `beforeReadFile` cannot see ranges, so it can deny secrets but cannot judge large reads or deliver warnings.
+
+---
+
 ## 🧪 Testing & Empirical Verification (`R_PROOF`)
 
 All modules are backed by rigorous automated test suites adhering to Level 3+ empirical verification:
@@ -327,10 +353,10 @@ All modules are backed by rigorous automated test suites adhering to Level 3+ em
 # Check syntax across all packages & plugins
 npm run check
 
-# Run all 41 test suites (900+ passing assertions)
+# Run all 44 test suites (900+ passing assertions)
 npm test
 
-# Run 8-scenario Execution Harness A/B evaluation (off vs warn vs enforce)
+# Run 12-scenario Execution Harness A/B evaluation (8 Claude-style + 4 Cursor; off vs warn vs enforce)
 npm run eval:harness
 
 # Build and verify the Qoder plugin ZIP

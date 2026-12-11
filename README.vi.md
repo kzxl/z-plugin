@@ -97,6 +97,8 @@ npx @kzxl/z-plugin lint --tokens src/styles/globals.css
 npx @kzxl/z-plugin preflight src/OrderService.cs
 npx @kzxl/z-plugin wiki map
 npx @kzxl/z-plugin harness status
+npx @kzxl/z-plugin harness sessions
+npx @kzxl/z-plugin harness accept "npm test"
 npx @kzxl/z-plugin eval
 npx @kzxl/z-plugin doctor
 npx @kzxl/z-plugin demo
@@ -116,7 +118,7 @@ npx @kzxl/z-plugin dashboard --open
 | **Code rác & AI Slop:** Agent tự ý chèn màu gradient tím neon, shadow quá khổ, tạo nút bấm chết (`onClick={() => {}}`). | **Anti-Slop AST Linter (`z-craft`):** Bắt buộc tuân thủ token màu của dự án và ma trận 4 trạng thái giao diện (4-State UX). | **Điểm chuẩn $\ge$ 90/100** |
 | **Tự động hóa Desktop bị mù giao diện:** Agent click lệch DPI, chiếm dụng chuột người dùng hoặc bó tay trước control không có nhãn UIA. | **Cánh tay Desktop Độc lập (`z-vision`):** Host C# 5 tự biên dịch kèm `dhash`, định vị UIA/OCR/SoM, `mode: "auto"` (`virtual`/`pen`/`physical`) và HUD khóa vùng nhập. | **Batch 200 bước 1-RPC** |
 | **Test chỉ phủ Happy-Path & Điểm mù:** Agent sinh test dễ dãi luôn pass, bỏ sót race condition TOCTOU hoặc lỗi tương tác kép. | **Khám phá Rủi ro & Ma trận Test (`z-probe`):** Quét Zwicky 7 trục, phản biện mù, bảo vệ rủi ro thảm họa và đặc tả test bác bỏ lỗi. | **Falsification-First** |
-| **Dừng sớm khi chưa test & Vòng lặp sửa-fail:** Agent sửa code rồi dừng ngang hoặc vá mù quáng một lỗi test lặp đi lặp lại. | **Execution & Eval Harness (`z-runtime` + `z-token`):** Lưu trạng thái phiên không daemon, phát hiện thrash 3 chu kỳ, cổng `Stop` (`off \| warn \| enforce`) có circuit breaker, handover liên phiên và bộ đo A/B 8 kịch bản (`eval:harness`). | **Bắt lỗi 100% / 0% Chặn nhầm** |
+| **Dừng sớm khi chưa test & Vòng lặp sửa-fail:** Agent sửa code rồi dừng ngang hoặc vá mù quáng một lỗi test lặp đi lặp lại. | **Execution & Eval Harness (`z-runtime` + `z-token`):** Lưu trạng thái phiên không daemon, phát hiện thrash 3 chu kỳ, cổng `Stop` (`off \| warn \| enforce`) có circuit breaker, handover liên phiên và bộ đo A/B 12 kịch bản (`eval:harness`, gồm Cursor). | **Bắt lỗi 100% / 0% Chặn nhầm** |
 
 ---
 
@@ -324,6 +326,30 @@ z-plugin dashboard --serve --open
 
 ---
 
+## 🧭 Execution Harness: Hợp đồng tác vụ & Adapter Cursor
+
+Cổng Stop đánh giá **bằng chứng**, không phải hoạt động. Mỗi chat giữ một hợp đồng nhỏ trong state phiên:
+
+- `contract.scope` — các file đã sửa kể từ lần chứng minh gần nhất.
+- `contract.acceptance[]` — lệnh được tính là bằng chứng. Khai báo trong `.zero-token.json` (hoặc `z-plugin harness accept "<cmd>"`); `z-plugin route` / `zmind_route` gợi ý một lệnh từ dấu hiệu dự án (`package.json`, `.sln`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `pom.xml`, Gradle).
+- `contract.evidence[]` — các lần chạy pass/fail, chỉ ghi từ output shell đã quan sát hoặc verifier.
+
+Chỉ một lần chạy pass khớp lệnh acceptance mới xóa được dirty files. Lệnh xanh nhưng ngoài danh sách acceptance bị ghi là `UNSCOPED_EVIDENCE` và không mở được Stop.
+
+```json
+{ "harness": { "stopGate": { "mode": "enforce", "maxBlocks": 2 }, "acceptance": [{ "id": "tests", "cmd": "npm test" }] } }
+```
+
+**Cursor.** `z-plugin init cursor` ghi `.cursor/hooks.json` (khi chọn `z-token`) với sáu hook chạy `plugins/z-token/scripts/cursor-hook.mjs`: `beforeShellExecution`, `beforeReadFile` (chặn file bí mật, `git add -A`, token guard), `afterFileEdit`, `afterShellExecution`, `stop`, `sessionStart`. Lưu ý:
+
+- Cursor không gửi exit code, nên kết quả được đọc từ output (dotnet, jest/vitest, pytest, mocha, node:test, cargo, go, Maven, JUnit/TRX). Output không rõ kết quả là *không kết luận* và cổng vẫn đóng.
+- `stop` dùng `followup_message` với `loop_limit: 2`. Chế độ `warn` nhắc đúng một lần cho mỗi đợt sửa; `enforce` chặn tối đa `maxBlocks` lần rồi circuit breaker cho qua.
+- Hook là fail-open (không dùng `failClosed`): hook lỗi không làm treo editor. Các pre-hook luôn trả JSON `permission` hợp lệ.
+- State theo `conversation_id`, nên nhiều chat song song trong một workspace không chặn lẫn nhau. `z-plugin harness sessions` liệt kê chúng.
+- `beforeReadFile` không thấy range nên chỉ chặn được file bí mật, không đánh giá được việc đọc file lớn và không gửi được cảnh báo.
+
+---
+
 ## 🧪 Kiểm thử & Bằng chứng thực nghiệm (`R_PROOF`)
 
 Toàn bộ các gói và module đều được kiểm chứng độc lập bởi 41 bộ kiểm thử tự động đạt tiêu chuẩn Level 3+:
@@ -332,10 +358,10 @@ Toàn bộ các gói và module đều được kiểm chứng độc lập bở
 # Kiểm tra cú pháp toàn bộ monorepo
 npm run check
 
-# Chạy toàn bộ 41 bộ test (hơn 900 assertions thành công)
+# Chạy toàn bộ 44 bộ test (hơn 900 assertions thành công)
 npm test
 
-# Chạy đánh giá A/B Execution Harness qua 8 kịch bản (off vs warn vs enforce)
+# Chạy đánh giá A/B Execution Harness qua 12 kịch bản (8 kiểu Claude + 4 Cursor; off vs warn vs enforce)
 npm run eval:harness
 
 # Đóng gói và kiểm tra ZIP plugin cho Qoder
