@@ -1,6 +1,6 @@
 ---
 name: ui-anti-ai-slop-standard
-description: Canonical Anti-AI-Slop Standard for UI and code craftsmanship. Defines AS-01..AS-12 (UI), AS-C1..AS-C5 (Code Hygiene), AS-I1 (Interaction Integrity), AS-D1..AS-D4 (Desktop ERP Runtime), AS-S1 (Structural Discipline), motion profiles, and completion criteria.
+description: Canonical Anti-AI-Slop Standard for UI and code craftsmanship. Defines AS-01..AS-12 (UI), AS-C1..AS-C5 (Code Hygiene), AS-I1 (Interaction Integrity), AS-D1..AS-D6 (Desktop ERP Runtime), AS-S1 (Structural Discipline), motion profiles, and completion criteria.
 desc: Canonical Anti-AI-Slop Standard — quiet, dense, flat UI and self-documenting code
 rules: [R_CORE, R_UI, R_ANTI_SLOP]
 ---
@@ -23,7 +23,7 @@ Target: **quiet**, **dense**, **flat** interfaces that move **once**, and **self
 | **flat** | Surfaces, progress bars | AS-06 |
 | **once** | Motion & compositor discipline | AS-03 |
 | **self-documenting** | Names over narrating comments | AS-C1, AS-C3 |
-| **responsive & honest** | Real interactions, desktop UI thread safety | AS-I1, AS-D1..AS-D4 |
+| **responsive & honest** | Real interactions, desktop UI thread safety | AS-I1, AS-D1..AS-D6 |
 | *Dead Code*, *Middle Man*, *Speculative Generality* | Code bloat (Fowler) | AS-C2, AS-C4, AS-C5 |
 
 ---
@@ -54,7 +54,7 @@ Target: **quiet**, **dense**, **flat** interfaces that move **once**, and **self
 | `AS-I1` | No dead interactions: every interactive button or link wires to a real handler, loading state, or explicit disabled state with tooltip explanation. | MUST | Dead controls erode operator trust immediately. |
 | `AS-S1` | Structural restraint: keep card containment to one level (no nested `<Card><Card>`), avoid repetitive 4-KPI banner templates when data calls for a focused table/summary, and keep at most one primary CTA per visual quadrant. | SHOULD | Eliminates Gen-2 structural AI slop and visual clutter. |
 
-### 2.3 Desktop ERP Runtime Craft (`AS-D1`..`AS-D4`)
+### 2.3 Desktop ERP Runtime Craft (`AS-D1`..`AS-D6`)
 
 | ID | Law | Severity | Why |
 | :--- | :--- | :---: | :--- |
@@ -62,6 +62,8 @@ Target: **quiet**, **dense**, **flat** interfaces that move **once**, and **self
 | `AS-D2` | Async background work (`Task.Run`, `BackgroundWorker`) inside WinForms forms/controls should display a non-blocking wait indicator (`SplashScreenManager.ShowOverlayForm` / `ShowWaitForm`). | SHOULD | Keeps operators informed during long-running operations. |
 | `AS-D3` | Never call blocking `Dispatcher.Invoke(...)` inside an `async` method in WPF; use `await Dispatcher.InvokeAsync(...)`. | MUST | Eliminates UI thread deadlocks. |
 | `AS-D4` | Avoid instantiating hardcoded `new Font(...)` outside centralized theme/designer definitions; inherit from `WindowsFormsSettings.DefaultFont` or theme resources. | SHOULD | Preserves DPI scaling and skin consistency. |
+| `AS-D5` | `FixedDialog` forms size from content: `ClientSize` = body preferred size + footer, with no `MinimumSize` height floor ([winforms-desktop-craft.md](winforms-desktop-craft.md) §3). | SHOULD | Removes the empty band under short messages. |
+| `AS-D6` | Readable text keeps the default skin text color; `DXSkinColors.ForeColors.DisabledText` marks disabled states only. | SHOULD | `DisabledText` fails WCAG 4.5:1 on light skins. |
 
 ### 2.4 Code Hygiene (`AS-C1`..`AS-C5`)
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **WinForms desktop craft reference (`z-craft/references/winforms-desktop-craft.md`)**: Designer/code-behind split, content-driven dialog auto-fit, TaskDialog-style error/warning anatomy, verified DevExpress gotchas, and a render-to-PNG verification harness; linked from `SKILL.md`, `components.md` §4.3, `platform-mapping.md` §1, and `rules/AGENTS.md`.
+- **New desktop lint rules (`anti-slop-linter.mjs`)**: `AS-D5` `CONTENT_DRIVEN_DIALOG_SIZE` flags a `MinimumSize` height floor on `FixedDialog` forms; `AS-D6` `READABLE_SECONDARY_TEXT` flags `DXSkinColors.ForeColors.DisabledText` on readable text. Taxonomy is now `AS-D1..AS-D6`.
+
 ## 1.17.0 (2026-12-08)
 
 - **Workspace-Scoped DLC Architecture & Core/Domain Separation (`packages/z-runtime/src/dlc-loader.mjs`, `z-gate`, `z-mind`, `z-brain`, `schemas/manifest-v2.schema.json`)**: opt-in per-workspace extension loading via `.project-rule.md` `extensions: [...]`; removed all hardcoded ERP rules, linters, synonyms, and concepts from core plugins and deleted dead `z-mind/rules/rules.json`.

@@ -2,7 +2,7 @@
 /**
  * Z-Craft MCP Server (Model Context Protocol)
  * Lightweight, zero-overhead stdio JSON-RPC 2.0 server.
- * Enforces Canonical Anti-Slop (AS-01..AS-12, AS-C1..AS-C5, AS-I1, AS-D1..AS-D4, AS-S1),
+ * Enforces Canonical Anti-Slop (AS-01..AS-12, AS-C1..AS-C5, AS-I1, AS-D1..AS-D6, AS-S1),
  * WCAG 2.1 token contrast, UX Micro-Specs, 4-State Scaffolding, and Interactive Previews.
  */
 
@@ -82,7 +82,7 @@ const TOOLS = [
   {
     name: 'zcraft_lint_ui',
     description:
-      'Run the Canonical Anti-Slop Linter (AS-01..AS-12, AS-C1..AS-C5, AS-I1, AS-D1..AS-D4, AS-S1) on snippets, files/directories, git diff, or WCAG 2.1 CSS token sheets.',
+      'Run the Canonical Anti-Slop Linter (AS-01..AS-12, AS-C1..AS-C5, AS-I1, AS-D1..AS-D6, AS-S1) on snippets, files/directories, git diff, or WCAG 2.1 CSS token sheets.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -291,7 +291,7 @@ function callTool(name, args = {}) {
     const status = {
       plugin: pluginMeta.name,
       version: pluginMeta.version,
-      standard: 'AS-01..AS-12, AS-C1..AS-C5, AS-I1, AS-D1..AS-D4, AS-S1',
+      standard: 'AS-01..AS-12, AS-C1..AS-C5, AS-I1, AS-D1..AS-D6, AS-S1',
       bundledReferences,
       activeRules: SLOP_RULES.map((r) => ({ id: r.id, name: r.name, severity: r.severity })),
       checkpointsCount: checkpoints.length,

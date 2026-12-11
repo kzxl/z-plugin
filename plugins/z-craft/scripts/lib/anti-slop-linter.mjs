@@ -1,6 +1,6 @@
 /**
  * Canonical Anti-Slop Linter & WCAG 2.1 Token Auditor (Z-Craft)
- * Enforces AS-01..AS-12, AS-C1..AS-C5, AS-I1, AS-D1..AS-D4, AS-S1
+ * Enforces AS-01..AS-12, AS-C1..AS-C5, AS-I1, AS-D1..AS-D6, AS-S1
  * with comment/string-aware scanning, diff scoping, motion profiles,
  * inline suppressions (anti-slop-ignore), and WCAG 2.1 contrast math.
  */
@@ -161,6 +161,8 @@ export const SLOP_RULES = [
   { id: "AS-D2", name: "WINFORMS_WAIT_INDICATOR", severity: WARN, description: "Show SplashScreenManager overlay/wait form during async background work in WinForms controls." },
   { id: "AS-D3", name: "WPF_DISPATCHER_BLOCKING", severity: ERROR, description: "Forbid blocking Dispatcher.Invoke(...) inside async WPF methods; use await Dispatcher.InvokeAsync(...)." },
   { id: "AS-D4", name: "CENTRALIZED_DESKTOP_FONT", severity: WARN, description: "Avoid hardcoded new Font(...) outside centralized theme/designer definitions." },
+  { id: "AS-D5", name: "CONTENT_DRIVEN_DIALOG_SIZE", severity: WARN, description: "Fixed dialogs size from content; a MinimumSize height floor on a FixedDialog pads an empty band under short content." },
+  { id: "AS-D6", name: "READABLE_SECONDARY_TEXT", severity: WARN, description: "DXSkinColors.ForeColors.DisabledText fails 4.5:1 for readable text; reserve it for disabled states." },
   { id: "AS-C1", name: "SELF_DOCUMENTING_CODE", severity: WARN, description: "Forbid narrating comments that merely restate the code." },
   { id: "AS-C2", name: "NO_COMMENTED_DEAD_CODE", severity: ERROR, description: "Delete obsolete commented-out code; git preserves history." },
   { id: "AS-C3", name: "NO_AGENT_PROVENANCE_IN_SOURCE", severity: ERROR, description: "Keep AI/agent attribution and changelog dates in git history, not source comments." }
@@ -727,6 +729,26 @@ function analyzeCSharpDesktop(cleanSource, lineOffsets, report) {
         "Background work inside a WinForms Form/Control without a wait indicator overlay.",
         "Display a non-blocking overlay via SplashScreenManager.ShowOverlayForm(this) with cleanup in finally.");
     }
+  }
+
+  // AS-D5: MinimumSize height floor on a FixedDialog form
+  if (/FormBorderStyle\s*=\s*(?:System\.Windows\.Forms\.)?FormBorderStyle\.FixedDialog\b/.test(cleanSource)) {
+    const minSizePattern = /\bMinimumSize\s*=\s*new\s+(?:System\.Drawing\.)?Size\s*\(\s*\d+\s*,\s*([1-9]\d*)\s*\)/g;
+    let minMatch;
+    while ((minMatch = minSizePattern.exec(cleanSource)) !== null) {
+      report("AS-D5", "CONTENT_DRIVEN_DIALOG_SIZE", WARN, lineNumberAt(lineOffsets, minMatch.index), 1, minMatch[0],
+        "FixedDialog declares a MinimumSize height floor, leaving an empty band when content is short.",
+        "Drop the height floor and set ClientSize from the body's preferred size plus the footer height (winforms-desktop-craft.md section 3).");
+    }
+  }
+
+  // AS-D6: DisabledText skin color used for readable content
+  const disabledTextPattern = /\.ForeColor\s*=\s*(?:DevExpress\.LookAndFeel\.)?DXSkinColors\.ForeColors\.DisabledText\b/g;
+  let disabledMatch;
+  while ((disabledMatch = disabledTextPattern.exec(cleanSource)) !== null) {
+    report("AS-D6", "READABLE_SECONDARY_TEXT", WARN, lineNumberAt(lineOffsets, disabledMatch.index), 1, disabledMatch[0],
+      "DisabledText skin color applied to text that users must read (fails WCAG 4.5:1 on light skins).",
+      "Keep the default text color and separate hierarchy by size or weight, or add anti-slop-ignore AS-D6: <disabled state>.");
   }
 
   // AS-D3: Blocking Dispatcher.Invoke(...) strictly inside an async method body

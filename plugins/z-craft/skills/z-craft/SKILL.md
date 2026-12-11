@@ -10,10 +10,11 @@ Use `z-craft` when designing, building, or auditing UI across **WinForms (DevExp
 ## Canonical References (Self-Contained SSoT)
 
 Read on demand from `references/` before writing or auditing UI code:
-1. **[references/anti-slop-standard.md](references/anti-slop-standard.md)** — Canonical laws (`AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-D1..AS-D4`, `AS-S1`) and `ui_profile` modes.
+1. **[references/anti-slop-standard.md](references/anti-slop-standard.md)** — Canonical laws (`AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-D1..AS-D6`, `AS-S1`) and `ui_profile` modes.
 2. **[references/tokens.md](references/tokens.md)** — Single source of truth for Living Slate colors, type scale, 4/8px spacing, row heights, radii, elevation, and motion durations.
 3. **[references/components.md](references/components.md)** — 4-tier button matrix, action-verb law, form inputs, enterprise data grids, in-window notifications, badges, progress meters, and segmented controls.
 4. **[references/platform-mapping.md](references/platform-mapping.md)** — Concrete code mappings for WinForms/DevExpress, WPF XAML, Web CSS/Tailwind/React, and Jetpack Compose.
+5. **[references/winforms-desktop-craft.md](references/winforms-desktop-craft.md)** — Read before building or polishing a WinForms/DevExpress form or dialog, fixing empty bands, clipped text, or DPI drift, splitting layout into `.Designer.cs`, or render-verifying a form to PNG.
 
 ---
 
@@ -48,7 +49,7 @@ Read on demand from `references/` before writing or auditing UI code:
 - `zcraft_spec`: Synthesize 4-state UX Micro-Contract with declarative decision rules, quantitative dials (`density`, `motion`, `variance`), `z-gate`/`z-brain` mesh insights, and optional `MASTER.md` + `pages/<page>.md` persistence.
 - `zcraft_tokens`: Generate Living Slate CSS custom properties and W3C DTCG JSON tokens, with automatic WCAG-compliant light/dark derivation for custom `brandHex`.
 - `zcraft_scaffold`: Scaffold a 4-state enterprise component (`react`, `wpf`, `winforms`) passing all canonical checks.
-- `zcraft_lint_ui`: Audit snippets, files, git `--diff`, or CSS token sheets (`tokensFile`) for `AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-D1..AS-D4`, `AS-S1`, and WCAG 2.1 AA contrast.
+- `zcraft_lint_ui`: Audit snippets, files, git `--diff`, or CSS token sheets (`tokensFile`) for `AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-D1..AS-D6`, `AS-S1`, and WCAG 2.1 AA contrast.
 - `zcraft_preview`: Generate interactive HTML/Tailwind preview (`<agent-embed>`) with offline fallback tokens and optional WCAG contrast swatch tab.
 - `zcraft_checkpoint`: Non-destructive shadow snapshots (`create`, `list`, `restore`).
 - `zcraft_status`: Report active rule catalog, bundled reference inventory, and checkpoints.

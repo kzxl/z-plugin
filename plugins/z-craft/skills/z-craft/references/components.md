@@ -118,6 +118,7 @@ Usage:    "Saved successfully" "Offline mode active"  "Deactivate 1,253 selected
 - **Confirmation Copy Law:** Confirmation dialogs **MUST** state the specific blast radius:
   > *"Are you sure you want to deactivate **42** selected supplier accounts?"*
   > Button label: `[ Deactivate 42 Accounts ]`, never `[ OK ]`.
+- **WinForms/DevExpress:** zone-by-zone error/warning dialog anatomy and auto-fit sizing live in [winforms-desktop-craft.md](winforms-desktop-craft.md) §3–§4.
 
 ---
 

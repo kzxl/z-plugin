@@ -2,7 +2,7 @@
 
 Autonomous Software Craftsmanship & Canonical Design System Engine for autonomous AI coding agents (**Antigravity 2.0** & **ZCode**).
 
-`z-craft` is the single self-contained design system and UI quality standard in `z-plugin`. It bundles canonical tokens, component specs, and multi-platform mappings (`references/tokens.md`, `references/components.md`, `references/platform-mapping.md`), enforces the **Anti-AI-Slop Standard** (`AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-D1..AS-D4`, `AS-S1`), exports CSS & W3C DTCG tokens with WCAG 2.1 AA derivation, synthesizes 4-state UX micro-contracts with `MASTER.md` + `pages/<page>.md` persistence, scaffolds compliant components, and provides interactive previews and non-destructive checkpoints.
+`z-craft` is the single self-contained design system and UI quality standard in `z-plugin`. It bundles canonical tokens, component specs, and multi-platform mappings (`references/tokens.md`, `references/components.md`, `references/platform-mapping.md`), enforces the **Anti-AI-Slop Standard** (`AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-D1..AS-D6`, `AS-S1`), exports CSS & W3C DTCG tokens with WCAG 2.1 AA derivation, synthesizes 4-state UX micro-contracts with `MASTER.md` + `pages/<page>.md` persistence, scaffolds compliant components, and provides interactive previews and non-destructive checkpoints.
 
 > Part of the [`z-plugin` modular suite](../../README.md) — included in `--preset ui`.
 
@@ -51,7 +51,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Plugin z-craft
 | :--- | :--- | :--- |
 | **UI Visual, Motion & Ergonomics** | `AS-01`..`AS-12` | Token discipline (no arbitrary hex), neutral black elevation, one-shot compositor motion & GSAP allowlist (`AS-03a..f`), rectangular radius, icon/no-emoji chrome, flat surfaces (no gradients), dense row bands, zebra opt-in (`AS-07z`) & responsive fixed-width guard (`AS-07r`), WCAG 2.1 AA contrast & no `backdrop-blur`, `:focus-visible`, `img` `alt`, icon-button & input A11y (`AS-09a..c`) + native desktop focus, chart restraint, verb-first copy & no placeholders, 4-state matrix |
 | **Interaction & Structure** | `AS-I1`, `AS-S1` | No dead click handlers/links; no nested `<Card><Card>` wrappers |
-| **Desktop ERP Runtime** | `AS-D1`..`AS-D4` | DevExpress `BeginUpdate`/`EndUpdate` wrapping around loop mutations, WinForms wait indicator on async work, WPF `Dispatcher.InvokeAsync` inside `async` methods, centralized font definitions |
+| **Desktop ERP Runtime** | `AS-D1`..`AS-D6` | DevExpress `BeginUpdate`/`EndUpdate` wrapping around loop mutations, WinForms wait indicator on async work, WPF `Dispatcher.InvokeAsync` inside `async` methods, centralized font definitions, content-sized fixed dialogs, readable secondary text (no `DisabledText`) |
 | **Code Hygiene** | `AS-C1`..`AS-C5` | Self-documenting names (diff-scoped), no commented-out dead code, no AI attribution metadata in source |
 
 ---

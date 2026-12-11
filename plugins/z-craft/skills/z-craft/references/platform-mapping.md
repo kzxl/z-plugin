@@ -15,6 +15,8 @@ This reference provides production-ready code snippets and direct architectural 
 
 ## 1. WINFORMS & DEVEXPRESS MAPPING
 
+Form and dialog construction (Designer split, auto-fit, dialog anatomy, render-to-PNG verification) lives in [winforms-desktop-craft.md](winforms-desktop-craft.md).
+
 ### 1.1 Central Enterprise Theme (C#, dark mode)
 
 ```csharp

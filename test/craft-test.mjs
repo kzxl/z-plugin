@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Z-Craft Benchmark & Automated Test Suite
- * Tests Canonical Anti-Slop Linter (AS-01..AS-12, AS-C1..AS-C3, AS-I1, AS-D1..AS-D4, AS-S1),
+ * Tests Canonical Anti-Slop Linter (AS-01..AS-12, AS-C1..AS-C3, AS-I1, AS-D1..AS-D6, AS-S1),
  * WCAG 2.1 Token Auditor, Diff Scoping, Inline Suppressions, Spec Generator, Generative Canvas,
  * Scaffolder Dogfooding, and Time-Machine.
  */
@@ -244,6 +244,37 @@ public async Task BadAsync() {
 const beginAcrossAwaitReport = lintUiContent(beginAcrossAwait, 'BadForm.cs');
 ok(beginAcrossAwaitReport.violations.some((v) => v.ruleId === 'AS-D1'), 'catches BeginUpdate() held across await (AS-D1)');
 
+const sloppyDialogDesigner = `
+partial class frmErrorDialog {
+    private void InitializeComponent() {
+        this.lblHint.Appearance.ForeColor = DevExpress.LookAndFeel.DXSkinColors.ForeColors.DisabledText;
+        this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
+        this.MinimumSize = new System.Drawing.Size(460, 190);
+    }
+}
+`;
+const sloppyDialogReport = lintUiContent(sloppyDialogDesigner, 'frmErrorDialog.Designer.cs');
+ok(sloppyDialogReport.violations.some((v) => v.ruleId === 'AS-D5'), 'catches MinimumSize height floor on FixedDialog (AS-D5)');
+ok(sloppyDialogReport.violations.some((v) => v.ruleId === 'AS-D6'), 'catches DisabledText skin color on readable label (AS-D6)');
+
+const cleanDialogDesigner = `
+partial class frmErrorDialog {
+    private void InitializeComponent() {
+        this.btnClose.Appearance.BackColor = DevExpress.LookAndFeel.DXSkinColors.FillColors.Primary;
+        this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
+        this.ClientSize = new System.Drawing.Size(500, 232);
+    }
+}
+`;
+const cleanDialogReport = lintUiContent(cleanDialogDesigner, 'frmErrorDialog.Designer.cs');
+const resizableFormReport = lintUiContent(`
+public class frmResizable : XtraForm {
+    public frmResizable() { MinimumSize = new Size(640, 480); }
+}
+`, 'frmResizable.cs');
+ok(![...cleanDialogReport.violations, ...resizableFormReport.violations].some((v) => v.ruleId === 'AS-D5' || v.ruleId === 'AS-D6'),
+  `zero AS-D5/AS-D6 false positives on content-sized dialog and resizable form (got: ${JSON.stringify([...cleanDialogReport.violations, ...resizableFormReport.violations])})`);
+
 console.log('4. z-craft: UX micro-spec generator (inter-plugin mesh)');
 
 const spec = generateMicroSpec('Màn hình kiểm kê kho vật tư thép có cảnh báo', { format: 'json' });
@@ -351,7 +382,7 @@ console.log('8. z-craft: consolidated references, design tokens, dials & persist
 
 // Bundled SSoT references inside z-craft
 const refsDir = path.resolve('plugins/z-craft/skills/z-craft/references');
-for (const refFile of ['anti-slop-standard.md', 'tokens.md', 'components.md', 'platform-mapping.md']) {
+for (const refFile of ['anti-slop-standard.md', 'tokens.md', 'components.md', 'platform-mapping.md', 'winforms-desktop-craft.md']) {
   ok(fs.existsSync(path.join(refsDir, refFile)), `bundled reference exists: ${refFile}`);
 }
 const isolatedTokens = loadWorkspaceTokens(os.tmpdir());
