@@ -1,0 +1,15 @@
+{
+  "harness": {
+    "enabled": true,
+    "stopGate": {
+      "mode": "enforce",
+      "maxBlocks": 2
+    },
+    "acceptance": [
+      {
+        "id": "harness-tests",
+        "cmd": "node tools/run-tests.mjs harness"
+      }
+    ]
+  }
+}
