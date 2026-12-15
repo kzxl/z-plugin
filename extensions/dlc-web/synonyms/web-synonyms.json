@@ -1,0 +1,9 @@
+{
+  "app router": ["nextjs", "rsc", "server-components"],
+  "use client": ["client-component", "interactivity-boundary"],
+  "tailwind": ["utility-css", "design-tokens"],
+  "wcag": ["a11y", "accessibility", "aria"],
+  "alt text": ["image-alt", "accessible-name"],
+  "core web vitals": ["lcp", "cls", "inp", "performance"],
+  "server action": ["form-action", "mutation-endpoint"]
+}

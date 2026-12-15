@@ -1,0 +1,10 @@
+# AEOS Universal Engineering Invariants
+# Generated automatically from z-mind SSoT (Progressive Disclosure Mode)
+
+Canonical invariants are strictly enforced via the `z-mind` and `z-gate` MCP servers:
+- **Core & Invariants:** [R_CORE] SOLID & Deep Modules, [R_TDD] Bugfix Reproduction Test First, [R_NEV] Net Engineering Value & Deletion Test, [R_PERF] Zero-Waste Allocations, [R_PROOF] Level 3+ Empirical Verification, [R_REUSE] Asset-First Discovery, [R_GIT] Conventional Commits & Targeted Staging.
+- **Languages & Frameworks:** [R_CSHARP], [R_NODE], [R_REACT], [R_TS], [R_WPF], [R_WINFORMS], [R_GO], [R_PY], [R_RUST], [R_PHP].
+- **UI & Software Craftsmanship:** [R_ANTI_SLOP] Zero AI Slop & Token Discipline, [R_UX_MATRIX] 4-State UX (Default, Loading skeleton, Empty data, Error with retry).
+- **Domain Invariants (ERP & WMS):** [R_DOMAIN_FIN] Accounting Period Lock, [R_DOMAIN_WMS] Two-Step Handover, [R_DOMAIN_INV] Physical Stock Sync.
+
+> **Instruction to AI Agent:** Adhere to canonical invariants during execution. Fetch full invariant details, rationale, and examples dynamically on-demand using MCP tool `mcp__z-mind__zmind_rules(topic: "<rule_or_topic>")`. Audit plans or diffs via `mcp__z-mind__zmind_audit`.

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Cursor parity**: `cursor-hook.mjs` enables size-based `beforeReadFile` token guard, records `file_events` via z-brain, harvest nudges after green tests, and sessionStart continuity briefs; dogfood `.cursor/hooks.json` + `/wiki` command.
+- **Shared harness runner**: `packages/z-runtime/src/harness-hook-runner.mjs` unifies post/stop/harvest logic for Cursor and Claude/Antigravity; `TEST_COMMAND_REGEX` drift removed.
+- **Kernel**: `orchestrateTask` loads plugins through `capability-loader` (monorepo `plugins/` discovery); CI restored (`.github/workflows/ci.yml`); `npm run verify`; `install.sh` in npm `files`.
+- **`dlc-web`**: Next.js / Tailwind / WCAG rules and gate checks (`WEB-CLIENT-SECRET`, `WEB-IMG-ALT`, `WEB-ARBITRARY-TAILWIND`, `WEB-USE-CLIENT-FETCH`).
+- **Visual regression (static)**: `z-craft` density/focal/overflow auditor on `zcraft_preview` + `cli visual-audit`.
+- **Ledger calibration**: `npm run calibrate` recommends `guard.read.maxBytes` / `search.sparseThreshold` from 30-day ledger (`--apply` optional).
+- **Deferred**: optional ONNX vector index; live DOM CSSOM harness.
+
 ## 1.18.0 (2026-12-11)
 
 - **Advisor -> harness link**: `zprobe_record` (advisor outcomes) now registers an accepted proposal in the harness (`z-runtime/harness-proposals.mjs`: anchor from `source_ref`, optional new `verify` argument). A chat that edits the anchor is held by the Stop gate (`PROPOSAL_UNVERIFIED`) until the verify command passes after its last edit, even when the general acceptance is green; other chats only get a reminder (Cursor/Claude session start, `zmind_route`). `DEFERRED` never blocks, `REJECTED_*` closes. State: `contract.touched` records every file a chat edited.

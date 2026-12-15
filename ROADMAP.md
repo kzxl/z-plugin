@@ -1,6 +1,6 @@
 # z-plugin Roadmap
 
-Current release: **v1.18.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
+Current release: **v1.18.0** (upgrade train toward **v1.19 / v1.20** on branch). Every milestone below is grounded in measured repository benchmarks and test gates.
 
 ---
 
@@ -12,20 +12,28 @@ Current release: **v1.18.0**. Every milestone below is grounded in measured repo
 - **Canonical Anti-AI-Slop & Unified Gate (v1.11+)**: Unified `AS-01..AS-12`, `AS-C1..AS-C5`, `AS-I1`, `AS-S1`, `AS-D1..AS-D4` taxonomy, WCAG 2.1 AA token contrast auditor, host CSP-compliant previews (`gstatic` Tailwind + `<agent-embed>`), and `z-gate` delegation to `z-craft` + Windows-safe DLC loading (`pathToFileURL`).
 - **Token Search & Outline Precision (v1.11+)**: Adaptive sparse context (`contextSparse: 1` when matches `<= 10`), non-destructive `windows-1258` legacy encoding fallback, and multiline C#/TypeScript declaration folding in `outline`.
 - **Live Cognitive Orchestration (v1.11+)**: `z-runtime` `orchestrateTask()` wired into `zmind_route` and the unified `z-plugin` CLI (`route`, `review`, `lint`, `preflight`, `doctor`, real-symbol `canvas`).
-- **Execution Harness, Repo Wiki, Shared Runtime & Domain DLCs (v1.12 – v1.17)**: Zero-daemon session harness + 8-scenario A/B eval (`eval:harness`), deterministic `z-wiki` architecture viewer, `z-probe` 7-axis risk & UX Design DNA advisor, unified MCP stdio / SQLite / `capability-loader` shared runtime (`test/` vs `bench/`), hardened Antigravity hooks, and workspace-scoped DLC packs (`dlc-erp`, `dlc-desktop-devexpress`, `dlc-security`).
+- **Execution Harness, Repo Wiki, Shared Runtime & Domain DLCs (v1.12 – v1.17)**: Zero-daemon session harness + 12-scenario A/B evaluation via `eval:harness` (8 Claude-style + 4 Cursor defects + clean runs; gate floor catchRate ≥ 85%, 0% false blocks), deterministic `z-wiki` architecture viewer, `z-probe` 7-axis risk & UX Design DNA advisor, unified MCP stdio / SQLite / `capability-loader` shared runtime (`test/` vs `bench/`), hardened Antigravity hooks, and workspace-scoped DLC packs (`dlc-erp`, `dlc-desktop-devexpress`, `dlc-security`).
 
 ---
 
-## Next Horizon (Measured Candidates)
+## Shipped in this upgrade train (v1.19 / v1.20 candidates)
+
+- **Cursor ↔ Claude/Antigravity harness parity**: Shared `harness-hook-runner.mjs`; Cursor `beforeReadFile` size guard; `afterFileEdit` → z-brain `file_events`; harvest nudge + sessionStart continuity brief; dogfood `.cursor/hooks.json`.
+- **Kernel hardening**: `orchestrateTask` loads plugins via `capability-loader` (monorepo `plugins/` discovery); sync-shared documents that harness/DLC still need full `packages/z-runtime`.
+- **Quality gates**: Restored GitHub Actions CI (`check` + `test` + `eval:harness`); `npm run verify`; README/ROADMAP claim floors aligned to ≥85% catch / 0% false block; `install.sh` included in npm `files`.
+- **`dlc-web`**: Next.js / Tailwind / WCAG rules + gate checks (`WEB-CLIENT-SECRET`, `WEB-IMG-ALT`, `WEB-ARBITRARY-TAILWIND`, `WEB-USE-CLIENT-FETCH`).
+- **Visual regression (static)**: `z-craft` `visual-regression.mjs` density / focal / overflow audit wired into `zcraft_preview` and `cli visual-audit`.
+- **Ledger calibration**: `npm run calibrate` / `calibrate-thresholds.mjs` recommends `guard.read.maxBytes` and `search.sparseThreshold` from 30-day ledger distributions (`--apply` optional).
+
+---
+
+## Next Horizon (Still Open)
 
 1. **Optional Local Vector Index (Zero-Daemon Opt-In)**:
-   - Support optional local ONNX INT8 embedding plugin for repositories exceeding 5,000+ knowledge atoms while keeping the default install 100% zero-dependency.
-2. **Additional Domain DLC Packs**:
-   - `dlc-erp`, `dlc-desktop-devexpress`, and `dlc-security` are shipped under `extensions/` via `dlc-loader`; next candidate is `dlc-web` (Next.js/Tailwind/Accessibility).
-3. **Interactive Visual Regression Harness**:
-   - Pair `zcraft_preview` + computed-style DOM checks for layout density, focal-point restraint, and overflow auditing.
-4. **Ledger-Driven Threshold Calibration**:
-   - Tune `guard.read.maxBytes` and `search.sparseThreshold` from 30-day `~/.zero-token/ledger.jsonl` block/miss distributions.
+   - Support optional local ONNX INT8 embedding plugin for repositories exceeding 5,000+ knowledge atoms while keeping the default install 100% zero-dependency. Deferred until measured need on large corpora.
+2. **Interactive / live DOM visual regression**:
+   - Extend the static preview auditor with a bounded computed-style harness (optional headless browser) for layout density and overflow under real CSSOM.
+3. **Additional DLC packs** beyond `dlc-web` as workspace demand appears.
 
 ---
 
@@ -42,6 +50,8 @@ Current release: **v1.18.0**. Every milestone below is grounded in measured repo
 ```bash
 npm run check
 npm test
+npm run eval:harness
 npm run eval:retrieval
 npm run bench
+# or: npm run verify
 ```

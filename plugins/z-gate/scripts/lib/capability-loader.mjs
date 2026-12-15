@@ -49,11 +49,28 @@ function unique(list) {
   return [...new Set(list.filter(Boolean).map((p) => path.resolve(p)))];
 }
 
-/** Plugin roots searched in order: siblings of the caller, Z_PLUGIN_ROOTS (path-delimited), host install dirs. */
+/** When `from` lives under packages/z-runtime, include the monorepo plugins/ directory. */
+function monorepoPluginsRoot(from) {
+  let dir = toDir(from);
+  for (let i = 0; i < 6; i++) {
+    if (path.basename(dir) === "z-runtime" && path.basename(path.dirname(dir)) === "packages") {
+      const plugins = path.resolve(dir, "..", "..", "plugins");
+      return fs.existsSync(plugins) ? plugins : null;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+/** Plugin roots searched in order: siblings of the caller, monorepo plugins/, Z_PLUGIN_ROOTS, host install dirs. */
 export function pluginSearchRoots(from) {
   const own = findPluginRoot(from);
   const extra = (process.env.Z_PLUGIN_ROOTS || "").split(path.delimiter);
-  return unique([own && path.dirname(own), ...extra, ...hostRoots("plugins")]).filter((r) => fs.existsSync(r));
+  return unique([own && path.dirname(own), monorepoPluginsRoot(from), ...extra, ...hostRoots("plugins")]).filter((r) =>
+    fs.existsSync(r)
+  );
 }
 
 function readManifest(pluginDir) {

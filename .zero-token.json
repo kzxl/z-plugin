@@ -1,0 +1,15 @@
+{
+  "harness": {
+    "enabled": true,
+    "stopGate": {
+      "mode": "enforce",
+      "maxBlocks": 2
+    },
+    "acceptance": [
+      {
+        "id": "upgrade-gate",
+        "cmd": "node tools/run-tests.mjs harness dlc-web visual-regression calibrate coupling shared-runtime"
+      }
+    ]
+  }
+}

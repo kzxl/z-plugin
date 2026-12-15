@@ -22,7 +22,8 @@
       {
         "id": "capability:risk-exploration",
         "version": "1.0.0",
-        "description": "Static Zwicky failure-surface extraction, epistemic PDAG branching, trigram dedup, and catastrophic tail-risk floor."
+        "description": "Static Zwicky failure-surface extraction, epistemic PDAG branching, trigram dedup, and catastrophic tail-risk floor.",
+        "contract": "scripts/lib/surface-scanner.mjs"
       },
       {
         "id": "capability:falsification-testplan",

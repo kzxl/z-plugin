@@ -53,6 +53,7 @@
     "extensions",
     "marketplace.json",
     "install.ps1",
+    "install.sh",
     "README.md",
     "LICENSE",
     "!**/*.sqlite*"
@@ -72,6 +73,7 @@
     "agent:bridge": "node tools/agent-bridge.mjs",
     "check": "node tools/check-all.mjs",
     "test": "node tools/run-tests.mjs",
+    "verify": "node tools/check-all.mjs && node tools/run-tests.mjs && node bench/eval-harness.mjs",
     "smoke": "node bench/mcp-smoke.mjs",
     "bench": "node bench/measure.mjs",
     "eval:retrieval": "node bench/retrieval-eval.mjs",
@@ -79,6 +81,7 @@
     "eval:harness": "node bench/eval-harness.mjs",
     "eval:advisor": "node bench/eval-advisor.mjs",
     "test:list": "node tools/run-tests.mjs --list",
-    "sync:shared": "node tools/sync-shared.mjs"
+    "sync:shared": "node tools/sync-shared.mjs",
+    "calibrate": "node plugins/z-token/scripts/calibrate-thresholds.mjs"
   }
 }
