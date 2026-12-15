@@ -3,6 +3,8 @@
  * Enables decoupled inter-plugin communication without relative filesystem imports.
  */
 
+import { loadCapability } from './capability-loader.mjs';
+
 export class ServiceRegistry {
   constructor() {
     this.services = new Map(); // serviceId -> { instance, metadata }
@@ -95,60 +97,62 @@ export const defaultServiceRegistry = new ServiceRegistry();
 
 /**
  * Automatically boot and register active Core Plugins into the Service Registry
- * Eliminates phantom abstractions and enables direct inter-plugin communication.
+ * via capability-loader (no hard-coded relative plugin imports).
  */
 export async function autoBootstrapCoreServices(registry = defaultServiceRegistry) {
   if (registry.has('IKnowledgeEngine') && registry.has('IHelperDiscoveryService')) {
     return registry;
   }
 
+  const from = import.meta.url;
+
   // 1. z-brain -> IKnowledgeEngine
   try {
-    const brain = await import('../../../plugins/z-brain/scripts/lib/search.mjs');
-    const dbMod = await import('../../../plugins/z-brain/scripts/lib/db.mjs');
-    if (typeof brain.searchKnowledge === 'function' && !registry.has('IKnowledgeEngine')) {
+    const brain = await loadCapability('capability:knowledge-engine', { from });
+    const dbMod = await loadCapability('capability:file-observer', { from, module: 'scripts/lib/db.mjs' });
+    if (typeof brain?.searchKnowledge === 'function' && !registry.has('IKnowledgeEngine')) {
       registry.register('IKnowledgeEngine', {
         searchKnowledge: brain.searchKnowledge,
-        getKnowledgeByFile: dbMod.getKnowledgeByFile
+        getKnowledgeByFile: dbMod?.getKnowledgeByFile
       }, {
         pluginId: 'z-brain',
-        capabilities: ['knowledge-query', 'knowledge-engine']
+        capabilities: ['knowledge-query', 'knowledge-engine', 'capability:knowledge-engine']
       });
     }
   } catch {}
 
   // 2. z-gate -> IHelperDiscoveryService & ICodeReviewer
   try {
-    const helperMod = await import('../../../plugins/z-gate/scripts/lib/helper-discovery.mjs');
-    const reviewerMod = await import('../../../plugins/z-gate/scripts/lib/code-reviewer.mjs');
-    if (typeof helperMod.findHelpers === 'function' && !registry.has('IHelperDiscoveryService')) {
+    const helperMod = await loadCapability('capability:helper-discovery', { from });
+    const reviewerMod = await loadCapability('capability:quality-gate', { from });
+    if (typeof helperMod?.findHelpers === 'function' && !registry.has('IHelperDiscoveryService')) {
       registry.register('IHelperDiscoveryService', {
         findHelpers: helperMod.findHelpers
       }, {
         pluginId: 'z-gate',
-        capabilities: ['helper-discovery', 'asset-reuse']
+        capabilities: ['helper-discovery', 'asset-reuse', 'capability:helper-discovery']
       });
     }
-    if (typeof reviewerMod.reviewCode === 'function' && !registry.has('ICodeReviewer')) {
+    if (typeof reviewerMod?.reviewCode === 'function' && !registry.has('ICodeReviewer')) {
       registry.register('ICodeReviewer', {
         reviewCode: reviewerMod.reviewCode
       }, {
         pluginId: 'z-gate',
-        capabilities: ['code-review', 'nev-audit']
+        capabilities: ['code-review', 'nev-audit', 'capability:quality-gate']
       });
     }
   } catch {}
 
   // 3. z-mind -> IRulesProvider
   try {
-    const rulesMod = await import('../../../plugins/z-mind/scripts/lib/rules.mjs');
-    if (typeof rulesMod.queryRules === 'function' && !registry.has('IRulesProvider')) {
+    const rulesMod = await loadCapability('capability:cognitive-invariants', { from });
+    if (typeof rulesMod?.queryRules === 'function' && !registry.has('IRulesProvider')) {
       registry.register('IRulesProvider', {
         queryRules: rulesMod.queryRules,
         auditPlan: rulesMod.auditPlan
       }, {
         pluginId: 'z-mind',
-        capabilities: ['rules-provider', 'plan-audit']
+        capabilities: ['rules-provider', 'plan-audit', 'capability:cognitive-invariants']
       });
     }
   } catch {}

@@ -49,5 +49,29 @@
       "images"
     ],
     "summary": "Web Vitals: Size images with next/image (or equivalent), reserve layout space to avoid CLS, lazy-load below-the-fold media, and keep client bundles lean by pushing data work to the server."
+  },
+  "R_WEB_FOCUS_VISIBLE": {
+    "title": "Visible Focus Rings for Keyboard Users",
+    "category": "domain",
+    "tags": [
+      "web",
+      "a11y",
+      "focus-visible",
+      "keyboard",
+      "outline"
+    ],
+    "summary": "Focus visibility: Never remove outlines without a :focus-visible replacement; interactive controls must show a clear focus ring for keyboard navigation (WCAG 2.4.7)."
+  },
+  "R_WEB_NEXT_IMAGE": {
+    "title": "Next.js Image Component for LCP Media",
+    "category": "domain",
+    "tags": [
+      "web",
+      "nextjs",
+      "next-image",
+      "lcp",
+      "cls"
+    ],
+    "summary": "next/image: Prefer next/image (or framework equivalent) for content images so width/height, lazy loading, and responsive srcsets reduce CLS and LCP regressions."
   }
 }

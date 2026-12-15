@@ -83,3 +83,41 @@ export function checkUseClientFetch(codeLine, filename = 'unknown', lineIndex = 
   }
   return null;
 }
+
+/** WEB-FOCUS-NONE: outline:none / outline-none without focus-visible compensation on the same line. */
+export function checkFocusOutlineRemoved(codeLine, filename = 'unknown', lineIndex = 1) {
+  if (shouldSkipFile(filename, codeLine)) return null;
+  if (
+    /(?:outline\s*:\s*none|outline-none|outline-\[0\])/i.test(codeLine) &&
+    !/focus-visible/i.test(codeLine)
+  ) {
+    return {
+      severity: 'P1',
+      category: 'DOMAIN_WEB',
+      file: filename,
+      line: lineIndex,
+      rule: 'Focus Outline Removed (WEB-FOCUS-NONE)',
+      message: 'Outline removed without a :focus-visible replacement on the same declaration line.',
+      suggestion: 'Keep a visible :focus-visible ring (e.g. focus-visible:ring-2) when suppressing default outlines.'
+    };
+  }
+  return null;
+}
+
+/** WEB-RAW-IMG: raw <img> in Next app routes instead of next/image. */
+export function checkRawImgInNextApp(codeLine, filename = 'unknown', lineIndex = 1) {
+  if (shouldSkipFile(filename, codeLine)) return null;
+  if (!/(?:^|[\\/])app[\\/].+\.(?:tsx|jsx)$/i.test(filename)) return null;
+  if (/<img\b/i.test(codeLine) && !/from\s+['"]next\/image['"]/.test(codeLine)) {
+    return {
+      severity: 'P2',
+      category: 'DOMAIN_WEB',
+      file: filename,
+      line: lineIndex,
+      rule: 'Raw Img In App Router (WEB-RAW-IMG)',
+      message: 'Raw <img> in an App Router file; prefer next/image for sized, lazy media.',
+      suggestion: 'Import Image from next/image and set width/height (or fill) to protect LCP/CLS.'
+    };
+  }
+  return null;
+}

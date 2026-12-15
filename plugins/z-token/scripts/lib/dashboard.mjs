@@ -20,6 +20,8 @@ import { dietReport } from "./diet.mjs";
 import { ledgerPath } from "./ledger.mjs";
 import { collectUsageMetrics, formatUsageTerminalSummary, startOfLocalTodayMs } from "./usage-reader.mjs";
 import { DASHBOARD_CSS, DASHBOARD_CLIENT_JS } from "./dashboard-assets.mjs";
+import { calibrate } from "../calibrate-thresholds.mjs";
+import { loadConfig, DEFAULT_CONFIG } from "./config.mjs";
 
 export { formatUsageTerminalSummary };
 
@@ -349,12 +351,20 @@ export function collectDashboardMetrics(opts = {}) {
   }
   const usage = collectUsageMetrics(usageOpts);
 
+  let calibration = null;
+  try {
+    const cfg = loadConfig(path.dirname(fileURLToPath(import.meta.url)), cwd) || DEFAULT_CONFIG;
+    const d30Entries = entries.filter((e) => (e.at || 0) >= now - 30 * 86_400_000);
+    calibration = calibrate(d30Entries, cfg);
+  } catch {}
+
   return {
     generatedAt: new Date(now).toISOString(),
     ledgerFile: mainFile,
     windows,
     usage,
     costModels: COST_MODELS,
+    calibration,
     diet: {
       estTokens: diet.stats.estTokens || 0,
       skills: diet.stats.skills || 0,
@@ -886,6 +896,11 @@ export async function generateDashboardSnapshot(opts = {}) {
     `• 30d MCP Calls: ${w30.toolCalls.toLocaleString()} calls (Search/Symbol ratio: ${w30.searchToSymbolRatio}x)`,
     `• Session Tax: ~${metrics.diet.estTokens.toLocaleString()} tokens/turn (${metrics.diet.skills} skills)`,
     `• Z-Brain Atoms: ${metrics.brain.totalAtoms.toLocaleString()} (${metrics.brain.verifiedFacts} verified)`,
+    ...(metrics.calibration?.changed
+      ? [
+          `• Calibrate hint: maxBytes ${metrics.calibration.current.guardReadMaxBytes}→${metrics.calibration.recommended.guardReadMaxBytes}, sparse ${metrics.calibration.current.searchSparseThreshold}→${metrics.calibration.recommended.searchSparseThreshold} (npm run calibrate -- --apply .)`,
+        ]
+      : []),
     `• Saved HTML: ${outPath}`,
   ].join("\n");
 

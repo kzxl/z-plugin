@@ -24,7 +24,7 @@ function percentile(sorted, p) {
   return sorted[idx];
 }
 
-function calibrate(entries, current = DEFAULT_CONFIG) {
+export function calibrate(entries, current = DEFAULT_CONFIG) {
   const readEvents = entries.filter((e) => e.event === "read" && (e.t === "deny" || e.t === "warn"));
   const sizes = readEvents.map((e) => Number(e.bytes) || 0).filter((n) => n > 0).sort((a, b) => a - b);
   const toolMiss = entries.filter((e) => e.t === "tool" && /miss|empty|0 matches/i.test(String(e.reason || e.event || "")));
@@ -62,6 +62,21 @@ function calibrate(entries, current = DEFAULT_CONFIG) {
   };
 }
 
+export function applyCalibration(report, applyDir) {
+  if (!report?.changed || !applyDir) return null;
+  const target = path.join(applyDir, ".zero-token.json");
+  let existing = {};
+  try {
+    existing = JSON.parse(fs.readFileSync(target, "utf8"));
+  } catch {}
+  const next = mergeConfig(existing, {
+    guard: { read: { maxBytes: report.recommended.guardReadMaxBytes } },
+    search: { sparseThreshold: report.recommended.searchSparseThreshold },
+  });
+  fs.writeFileSync(target, `${JSON.stringify(next, null, 2)}\n`);
+  return target;
+}
+
 function main() {
   const args = process.argv.slice(2);
   const daysIdx = args.indexOf("--days");
@@ -88,17 +103,9 @@ function main() {
     return;
   }
 
-  const target = path.join(applyDir, ".zero-token.json");
-  let existing = {};
-  try {
-    existing = JSON.parse(fs.readFileSync(target, "utf8"));
-  } catch {}
-  const next = mergeConfig(existing, {
-    guard: { read: { maxBytes: report.recommended.guardReadMaxBytes } },
-    search: { sparseThreshold: report.recommended.searchSparseThreshold },
-  });
-  fs.writeFileSync(target, `${JSON.stringify(next, null, 2)}\n`);
+  const target = applyCalibration(report, applyDir);
   console.log(`Wrote recommendations to ${target}`);
 }
 
-main();
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) main();
