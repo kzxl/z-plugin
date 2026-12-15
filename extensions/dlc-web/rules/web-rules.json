@@ -1,0 +1,53 @@
+{
+  "R_WEB_NEXT_APP_ROUTER": {
+    "title": "Next.js App Router Server/Client Boundary",
+    "category": "domain",
+    "tags": [
+      "web",
+      "nextjs",
+      "app-router",
+      "use-client",
+      "rsc",
+      "server-actions"
+    ],
+    "summary": "Next.js App Router: Default to Server Components; add 'use client' only for interactivity; keep secrets and privileged fetches on the server; prefer Server Actions or route handlers over ad-hoc client fetch in page trees."
+  },
+  "R_WEB_TAILWIND_TOKENS": {
+    "title": "Tailwind Design Tokens Over Arbitrary Values",
+    "category": "domain",
+    "tags": [
+      "web",
+      "tailwind",
+      "design-tokens",
+      "theme",
+      "arbitrary-values"
+    ],
+    "summary": "Tailwind Tokens: Prefer theme tokens (spacing, colors, radii) over arbitrary bracket values; map brand colors to CSS variables; avoid one-off px/hex that bypass the design system."
+  },
+  "R_WEB_A11Y_WCAG": {
+    "title": "WCAG 2.1 AA Accessibility Baseline",
+    "category": "domain",
+    "tags": [
+      "web",
+      "a11y",
+      "wcag",
+      "aria",
+      "focus",
+      "alt-text"
+    ],
+    "summary": "Accessibility: Meaningful alt text on informative images, visible focus rings, keyboard operability for interactive controls, labelled form fields, and contrast that meets WCAG 2.1 AA for text and UI chrome."
+  },
+  "R_WEB_PERF_CORE_WEB_VITALS": {
+    "title": "Core Web Vitals & Bundle Hygiene",
+    "category": "domain",
+    "tags": [
+      "web",
+      "performance",
+      "lcp",
+      "cls",
+      "bundle",
+      "images"
+    ],
+    "summary": "Web Vitals: Size images with next/image (or equivalent), reserve layout space to avoid CLS, lazy-load below-the-fold media, and keep client bundles lean by pushing data work to the server."
+  }
+}

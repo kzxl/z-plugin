@@ -1,0 +1,53 @@
+{
+  "$schema": "../../schemas/manifest-v2.schema.json",
+  "id": "dlc-web",
+  "name": "Web (Next.js / Tailwind / Accessibility) Engineering DLC",
+  "version": "1.18.0",
+  "kind": "extension-dlc",
+  "dlcType": "domain-suite",
+  "description": "Next.js App Router, Tailwind design-token, and WCAG accessibility invariants for web/UI workspaces.",
+  "main": "index.mjs",
+  "extends": {
+    "plugin": "z-mind",
+    "slot": "domain-rules"
+  },
+  "dependencies": {
+    "plugins": {
+      "z-mind": ">=1.1.0",
+      "z-gate": ">=1.1.0",
+      "z-craft": ">=1.1.0"
+    }
+  },
+  "contributions": {
+    "rules": [
+      "./rules/web-rules.json"
+    ],
+    "synonyms": "./synonyms/web-synonyms.json",
+    "concepts": "./synonyms/web-concepts.json",
+    "gateChecks": [
+      {
+        "id": "WEB-CLIENT-SECRET",
+        "name": "Client Bundle Secret Leak",
+        "handler": "checkClientSecretLeak"
+      },
+      {
+        "id": "WEB-IMG-ALT",
+        "name": "Missing Image Alt Text",
+        "handler": "checkMissingImgAlt"
+      },
+      {
+        "id": "WEB-ARBITRARY-TAILWIND",
+        "name": "Arbitrary Tailwind Value Without Token",
+        "handler": "checkArbitraryTailwind"
+      },
+      {
+        "id": "WEB-USE-CLIENT-FETCH",
+        "name": "Uncached Client-Side Data Fetch in Page",
+        "handler": "checkUseClientFetch"
+      }
+    ]
+  },
+  "runtime": {
+    "node": ">=22"
+  }
+}

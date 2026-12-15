@@ -6,33 +6,25 @@
  */
 
 import fs from 'node:fs';
-import path from 'node:path';
 import os from 'node:os';
-import { pathToFileURL, fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { EventBus } from './event-bus.mjs';
 import { CognitiveRouter, TokenBudgeter, INTENT_CATEGORIES } from './cognitive-router.mjs';
 import { defaultServiceRegistry, autoBootstrapCoreServices } from './service-registry.mjs';
 import { describeAcceptance } from './harness-acceptance.mjs';
 import { openProposals } from './harness-proposals.mjs';
+import { loadCapability } from './capability-loader.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_PLUGINS_DIR = path.resolve(__dirname, '..', '..', '..', 'plugins');
 
-async function loadPluginModule(pluginName, relScriptPath) {
-  const home = os.homedir();
-  const candidates = [
-    path.join(REPO_PLUGINS_DIR, pluginName, relScriptPath),
-    path.join(home, '.gemini', 'config', 'plugins', pluginName, relScriptPath),
-    path.join(home, '.zcode', 'plugins', pluginName, relScriptPath)
-  ];
-  for (const fullPath of candidates) {
-    if (fs.existsSync(fullPath)) {
-      try {
-        return await import(pathToFileURL(fullPath).href);
-      } catch {}
-    }
+/** Resolve a plugin module through the manifest capability contract (with optional path override). */
+async function loadViaCapability(capabilityId, module) {
+  try {
+    return await loadCapability(capabilityId, { from: import.meta.url, module });
+  } catch {
+    return null;
   }
-  return null;
 }
 
 /**
@@ -81,7 +73,7 @@ export async function orchestrateTask(prompt, options = {}) {
 
   // 1. z-mind: resolve relevant engineering invariants for intent + domain tags
   try {
-    const mindMod = await loadPluginModule('z-mind', path.join('scripts', 'lib', 'rules.mjs'));
+    const mindMod = await loadViaCapability('capability:cognitive-invariants');
     if (mindMod && typeof mindMod.queryRules === 'function') {
       const topics = [intent.category, ...(intent.domainTags || [])];
       const seen = new Set();
@@ -103,7 +95,7 @@ export async function orchestrateTask(prompt, options = {}) {
 
   // 2. z-brain: fetch relevant gotchas and optional pre-flight brief for targetFile
   try {
-    const searchMod = await loadPluginModule('z-brain', path.join('scripts', 'lib', 'search.mjs'));
+    const searchMod = await loadViaCapability('capability:knowledge-engine');
     if (searchMod && typeof searchMod.searchKnowledge === 'function') {
       const atoms = searchMod.searchKnowledge({ query: prompt, limit: 3 }) || [];
       execution.brainGotchas = atoms.map((a) => ({
@@ -114,7 +106,7 @@ export async function orchestrateTask(prompt, options = {}) {
       }));
     }
     if (targetFile) {
-      const preflightMod = await loadPluginModule('z-brain', path.join('scripts', 'lib', 'preflight.mjs'));
+      const preflightMod = await loadViaCapability('capability:preflight');
       if (preflightMod && typeof preflightMod.buildPreflightBrief === 'function') {
         execution.preflight = await preflightMod.buildPreflightBrief({
           file: targetFile,
@@ -123,8 +115,8 @@ export async function orchestrateTask(prompt, options = {}) {
         });
       }
     }
-    const dbMod = await loadPluginModule('z-brain', path.join('scripts', 'lib', 'db.mjs'));
-    const wsMod = await loadPluginModule('z-brain', path.join('scripts', 'lib', 'workspace.mjs'));
+    const dbMod = await loadViaCapability('capability:file-observer', 'scripts/lib/db.mjs');
+    const wsMod = await loadViaCapability('capability:file-observer', 'scripts/lib/workspace.mjs');
     if (dbMod?.getDb && dbMod?.getWikiStats && wsMod?.resolveWorkspace) {
       const db = dbMod.getDb();
       const ws = wsMod.resolveWorkspace(cwd);
@@ -149,7 +141,7 @@ export async function orchestrateTask(prompt, options = {}) {
   // 3. z-token: symbol blast radius if targetSymbol is specified
   if (targetSymbol) {
     try {
-      const tokenMod = await loadPluginModule('z-token', path.join('scripts', 'lib', 'symbol-cache.mjs'));
+      const tokenMod = await loadViaCapability('capability:code-outline');
       if (tokenMod && typeof tokenMod.getBlastRadius === 'function') {
         const br = tokenMod.getBlastRadius(cwd, targetSymbol);
         if (br && !br.error) {
@@ -168,7 +160,7 @@ export async function orchestrateTask(prompt, options = {}) {
   // 4. Intent-specific enrichment (UI -> z-craft micro-spec; Feature/Refactor -> z-gate helpers)
   if (intent.category === INTENT_CATEGORIES.UI) {
     try {
-      const specMod = await loadPluginModule('z-craft', path.join('scripts', 'lib', 'spec-generator.mjs'));
+      const specMod = await loadViaCapability('capability:ui-craftsmanship', 'scripts/lib/spec-generator.mjs');
       if (specMod && typeof specMod.generateMicroSpec === 'function') {
         const spec = specMod.generateMicroSpec(prompt, { cwd, format: 'json' });
         execution.uiSpec = {
@@ -180,7 +172,7 @@ export async function orchestrateTask(prompt, options = {}) {
     } catch {}
   } else if (intent.category === INTENT_CATEGORIES.FEATURE || intent.category === INTENT_CATEGORIES.REFACTOR) {
     try {
-      const gateMod = await loadPluginModule('z-gate', path.join('scripts', 'lib', 'helper-discovery.mjs'));
+      const gateMod = await loadViaCapability('capability:helper-discovery');
       if (gateMod && typeof gateMod.findHelpers === 'function') {
         const helpers = gateMod.findHelpers({ query: prompt, directory: cwd, maxMatches: 3 }) || [];
         execution.helpers = helpers.map((h) => ({ method: h.method, class: h.class, file: h.file }));
@@ -196,7 +188,7 @@ export async function orchestrateTask(prompt, options = {}) {
       intent.category === INTENT_CATEGORIES.FEATURE)
   ) {
     try {
-      const probeMod = await loadPluginModule('z-probe', path.join('scripts', 'lib', 'surface-scanner.mjs'));
+      const probeMod = await loadViaCapability('capability:risk-exploration', 'scripts/lib/surface-scanner.mjs');
       if (probeMod && typeof probeMod.scanSurface === 'function') {
         const scan = await probeMod.scanSurface({ cwd, files: [targetFile], prompt });
         const cov = scan.coverage?.[targetFile.replace(/\\/g, '/')] || Object.values(scan.coverage || {})[0] || null;
@@ -234,7 +226,7 @@ export async function orchestrateTask(prompt, options = {}) {
       } catch {}
       const dnaPath = options.dnaPath || process.env.ZPROBE_DNA_PATH || path.join(os.homedir(), '.z-plugin', 'z-probe-design-dna.sqlite');
       if (fs.existsSync(dnaPath)) {
-        const dnaMod = await loadPluginModule('z-probe', path.join('scripts', 'lib', 'design-dna.mjs'));
+        const dnaMod = await loadViaCapability('capability:risk-exploration', 'scripts/lib/design-dna.mjs');
         if (dnaMod?.openDesignDnaStore) {
           const store = dnaMod.openDesignDnaStore(dnaPath);
           try {

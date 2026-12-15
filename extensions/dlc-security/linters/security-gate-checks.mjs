@@ -5,6 +5,8 @@
 
 function shouldSkipFile(filename = '', codeLine = '') {
   if (!codeLine || /^\s*(?:\/\/|\*|#|\/\*|\*\/)/.test(codeLine)) return true;
+  // Docs mention npm scripts like "eval:harness" / "A/B eval (...)" which must not trip SEC-EXEC.
+  if (/\.(?:md|txt|rst)$/i.test(String(filename || ''))) return true;
   if (/(?:^|[\\/])(?:test|tests|fixtures)[\\/]|-checks\.mjs$|-test\.mjs$/i.test(String(filename || ''))) {
     return true;
   }

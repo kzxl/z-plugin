@@ -16,6 +16,7 @@ import {
 } from './lib/anti-slop-linter.mjs';
 import { generateMicroSpec } from './lib/spec-generator.mjs';
 import { generateCanvasWidget } from './lib/generative-canvas.mjs';
+import { auditCanvasPreview } from './lib/visual-regression.mjs';
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from './lib/time-machine.mjs';
 import { scaffoldComponent } from './lib/scaffolder.mjs';
 import { buildDesignTokens, formatTokensCss, formatTokensDtcg } from './lib/design-tokens.mjs';
@@ -37,6 +38,7 @@ Usage:
   node scripts/cli.mjs lint --tokens <css-file> [--json]
   node scripts/cli.mjs lint [file/dir] [--profile ...] [--json]
   node scripts/cli.mjs preview "<title>" [out] [--tokens] [--brand #hex] [--density 1-10] [--profile enterprise|expressive] [--archetype <id>]
+  node scripts/cli.mjs visual-audit <html-file>
   node scripts/cli.mjs checkpoint create <name> [files...]
   node scripts/cli.mjs checkpoint list
   node scripts/cli.mjs checkpoint restore <id|name>
@@ -258,8 +260,26 @@ switch (cmd) {
     });
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, widget.html, 'utf8');
+    const visual = auditCanvasPreview(widget);
     console.log(`Generated interactive preview: ${outPath}`);
+    console.log(`Visual regression: ${visual.summary}`);
+    for (const f of visual.findings) {
+      console.log(`  [${f.severity}] ${f.id}: ${f.message}`);
+    }
     break;
+  }
+
+  case 'visual-audit': {
+    const target = args[0];
+    if (!target) {
+      console.error('Error: Provide an HTML file path.');
+      process.exit(1);
+    }
+    const fullPath = path.isAbsolute(target) ? target : path.join(cwd, target);
+    const html = fs.readFileSync(fullPath, 'utf8');
+    const visual = auditCanvasPreview(html);
+    console.log(JSON.stringify(visual, null, 2));
+    process.exit(visual.findings.some((f) => f.severity === 'P1') ? 1 : 0);
   }
 
   case 'checkpoint': {

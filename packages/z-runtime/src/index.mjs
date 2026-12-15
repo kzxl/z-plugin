@@ -49,6 +49,11 @@ export {
   evaluateStopGate,
 } from './harness-gate.mjs';
 export {
+  checkHarvestAdvice,
+  updateHarnessPost,
+  runHarnessStop,
+} from './harness-hook-runner.mjs';
+export {
   parseWorkspaceExtensions,
   discoverDlcExtensions,
   loadDlcRules,

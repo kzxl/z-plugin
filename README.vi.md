@@ -118,7 +118,7 @@ npx @kzxl/z-plugin dashboard --open
 | **Code rác & AI Slop:** Agent tự ý chèn màu gradient tím neon, shadow quá khổ, tạo nút bấm chết (`onClick={() => {}}`). | **Anti-Slop AST Linter (`z-craft`):** Bắt buộc tuân thủ token màu của dự án và ma trận 4 trạng thái giao diện (4-State UX). | **Điểm chuẩn $\ge$ 90/100** |
 | **Tự động hóa Desktop bị mù giao diện:** Agent click lệch DPI, chiếm dụng chuột người dùng hoặc bó tay trước control không có nhãn UIA. | **Cánh tay Desktop Độc lập (`z-vision`):** Host C# 5 tự biên dịch kèm `dhash`, định vị UIA/OCR/SoM, `mode: "auto"` (`virtual`/`pen`/`physical`) và HUD khóa vùng nhập. | **Batch 200 bước 1-RPC** |
 | **Test chỉ phủ Happy-Path & Điểm mù:** Agent sinh test dễ dãi luôn pass, bỏ sót race condition TOCTOU hoặc lỗi tương tác kép. | **Khám phá Rủi ro & Ma trận Test (`z-probe`):** Quét Zwicky 7 trục, phản biện mù, bảo vệ rủi ro thảm họa và đặc tả test bác bỏ lỗi. | **Falsification-First** |
-| **Dừng sớm khi chưa test & Vòng lặp sửa-fail:** Agent sửa code rồi dừng ngang hoặc vá mù quáng một lỗi test lặp đi lặp lại. | **Execution & Eval Harness (`z-runtime` + `z-token`):** Lưu trạng thái phiên không daemon, phát hiện thrash 3 chu kỳ, cổng `Stop` (`off \| warn \| enforce`) có circuit breaker, handover liên phiên và bộ đo A/B 12 kịch bản (`eval:harness`, gồm Cursor). | **Bắt lỗi 100% / 0% Chặn nhầm** |
+| **Dừng sớm khi chưa test & Vòng lặp sửa-fail:** Agent sửa code rồi dừng ngang hoặc vá mù quáng một lỗi test lặp đi lặp lại. | **Execution & Eval Harness (`z-runtime` + `z-token`):** Lưu trạng thái phiên không daemon, phát hiện thrash 3 chu kỳ, cổng `Stop` (`off \| warn \| enforce`) có circuit breaker, handover liên phiên và bộ đo A/B 12 kịch bản (`eval:harness`, gồm Cursor). | **Bắt lỗi ≥85% / 0% Chặn nhầm** |
 
 ---
 
@@ -128,7 +128,7 @@ Mỗi plugin đều chạy độc lập qua MCP và tự giảm cấp an toàn k
 
 - **Tầng 1 — Cốt lõi (Khuyên bắt đầu):** [`z-token`](plugins/z-token/README.md) (Tiết kiệm token & Call-Graph) · [`z-brain`](plugins/z-brain/README.md) (Bộ nhớ dài hạn & Pre-flight brief)
 - **Tầng 2 — Chất lượng & Kiểm thử:** [`z-mind`](plugins/z-mind/README.md) (58+ nguyên tắc & điều phối) · [`z-gate`](plugins/z-gate/README.md) (Taint & Audit trước commit) · [`z-probe`](plugins/z-probe/README.md) (Khám phá rủi ro & Test matrix)
-- **Tầng 3 — Chuyên biệt (Cài thêm khi cần):** [`z-craft`](plugins/z-craft/README.md) (Chống AI slop & UI 4 trạng thái) · [`z-vision`](plugins/z-vision/README.md) (Thị giác & điều khiển Desktop Windows) · Các gói DLC theo workspace qua `.project-rule.md` `extensions: [...]` ([`dlc-erp`](extensions/dlc-erp), [`dlc-desktop-devexpress`](extensions/dlc-desktop-devexpress), [`dlc-security`](extensions/dlc-security))
+- **Tầng 3 — Chuyên biệt (Cài thêm khi cần):** [`z-craft`](plugins/z-craft/README.md) (Chống AI slop & UI 4 trạng thái) · [`z-vision`](plugins/z-vision/README.md) (Thị giác & điều khiển Desktop Windows) · Các gói DLC theo workspace qua `.project-rule.md` `extensions: [...]` ([`dlc-erp`](extensions/dlc-erp), [`dlc-desktop-devexpress`](extensions/dlc-desktop-devexpress), [`dlc-security`](extensions/dlc-security), [`dlc-web`](extensions/dlc-web))
 
 ```
                     ┌──────────────────────────────────────────────┐
@@ -172,7 +172,7 @@ Mỗi plugin đều chạy độc lập qua MCP và tự giảm cấp an toàn k
 ### 3. ⚖️ `z-mind` — Bộ khung tư duy kỹ thuật & Điều phối tập trung
 - **58+ Nguyên tắc bất biến:** Tự động áp dụng SOLID (`R_CORE`), Test-Driven Development (`R_TDD`), Net Engineering Value (`R_NEV`), và Bằng chứng thực nghiệm (`R_PROOF`).
 - **Điều phối nhận thức trực tiếp (`zmind_route`):** Nối trực tiếp `z-runtime` `orchestrateTask()` — phân loại tác vụ, phân bổ ngân sách token và tổng hợp invariant `z-mind`, gotcha `z-brain`, blast radius `z-token` cùng gợi ý `z-craft`/`z-gate` trong 1 lượt gọi.
-- **Chẩn đoán lỗi 4 giai đoạn & Gói DLC theo workspace:** Cô lập nguyên nhân gốc rễ và tự nạp các gói rule mở rộng theo từng workspace qua `dlc-loader` (`dlc-erp`, `dlc-desktop-devexpress`, `dlc-security`).
+- **Chẩn đoán lỗi 4 giai đoạn & Gói DLC theo workspace:** Cô lập nguyên nhân gốc rễ và tự nạp các gói rule mở rộng theo từng workspace qua `dlc-loader` (`dlc-erp`, `dlc-desktop-devexpress`, `dlc-security`, `dlc-web`).
 
 ### 4. 🔍 `z-gate` — Tái sử dụng code, Taint Analysis & Đánh giá trước commit
 - **Tận dụng tài nguyên sẵn có (`R_REUSE`):** Quét các hàm tiện ích (`Helpers/`, `Extensions/`) có sẵn trong repo, ngăn agent viết code trùng lặp vô ích.
@@ -214,6 +214,7 @@ Mỗi plugin đều chạy độc lập qua MCP và tự giảm cấp an toàn k
 | [**`dlc-erp`**](extensions/dlc-erp) | **DLC** | `1.18.0` | **Phần mở rộng ERP:** Kiểm toán số học tài chính (`decimal` vs `double`), Quy trình bàn giao kho WMS 2 bước, Khóa chống xung đột SQL `UPDLOCK`. |
 | [**`dlc-desktop-devexpress`**](extensions/dlc-desktop-devexpress) | **DLC** | `1.18.0` | **Phần mở rộng WinForms / DevExpress:** Bắt lỗi `BindingSource`, `Application.DoEvents` gây reentrancy và cập nhật UI khác thread không marshaling. |
 | [**`dlc-security`**](extensions/dlc-security) | **DLC** | `1.18.0` | **Phần mở rộng Bảo mật:** Chặn deserialization không an toàn (`BinaryFormatter`), bypass chứng chỉ TLS, hàm băm/mã hóa yếu và chèn lệnh SQL/Shell. |
+| [**`dlc-web`**](extensions/dlc-web) | **DLC** | `1.18.0` | **Phần mở rộng Web:** Rule Next.js App Router / Tailwind token / WCAG cùng gate chặn secret client, thiếu alt ảnh, arbitrary Tailwind, và fetch trong page. |
 
 ---
 

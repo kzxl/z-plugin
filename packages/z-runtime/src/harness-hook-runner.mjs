@@ -1,0 +1,205 @@
+/**
+ * Shared harness post/stop helpers used by unified-hook.mjs and cursor-hook.mjs.
+ * Keeps edit/shell/proposal/stop decisions in one place; hosts only render dialects.
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { TEST_COMMAND_REGEX, isTestCommand } from './harness-gate.mjs';
+
+export { TEST_COMMAND_REGEX, isTestCommand };
+
+/**
+ * After a green test suite, nudge the agent once per 10 minutes to harvest a lesson.
+ * @returns {string|null}
+ */
+export function checkHarvestAdvice(ev, input, { testRegex = TEST_COMMAND_REGEX } = {}) {
+  const command = input.command || input.CommandLine || '';
+  if (!testRegex.test(command)) return null;
+
+  const result = ev.tool_result || ev.toolResult || {};
+  const exitCode =
+    typeof result.exit_code === 'number'
+      ? result.exit_code
+      : typeof result.exitCode === 'number'
+        ? result.exitCode
+        : 0;
+  const output = typeof result === 'string' ? result : result.output || result.stdout || '';
+
+  const hasFailures =
+    exitCode !== 0 ||
+    /\b(build failed|test run failed)\b/i.test(output) ||
+    /\b(?:failed|failures?)\s*[:=]\s*[1-9]\d*/i.test(output);
+  if (hasFailures) return null;
+
+  const session = String(ev.session_id || ev.sessionId || ev.conversation_id || 'default').replace(
+    /[^\w.-]/g,
+    '_'
+  );
+  const dir = path.join(os.tmpdir(), 'z-brain');
+  const cacheFile = path.join(dir, `harvest-advised-${session}.json`);
+  let state = { lastAdvised: 0 };
+  try {
+    state = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  } catch {}
+
+  const now = Date.now();
+  if (now - state.lastAdvised < 10 * 60 * 1000) return null;
+  state.lastAdvised = now;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(cacheFile, JSON.stringify(state));
+  } catch {}
+
+  return (
+    '[z-brain] Test suite passed with exit code 0! If you just resolved a bug or completed a refactoring, remember to satisfy R_TDD and R_PROOF by harvesting your lesson via zbrain_harvest(lesson: "<problem> | <cause> | <fix>", project: "<project>", tags: ["<domain>", "<tech>"]).'
+  );
+}
+
+/**
+ * Apply post-tool harness updates (proposal claim, edit dirtying, test evidence, thrash).
+ * @returns {{ thrashMessage?: string } | void}
+ */
+export function updateHarnessPost(h, cfg, { sessionId, cwd, tool, input, toolResult, error, contexts }) {
+  if (!h || cfg?.harness?.enabled === false) return;
+  if (!sessionId) return;
+  const traceOn = cfg?.harness?.trace?.enabled !== false;
+
+  if (typeof h.parseRecordCall === 'function') {
+    const id = h.parseRecordCall(tool, input);
+    if (id) {
+      h.claimProposal(cwd, id, sessionId);
+      return;
+    }
+  }
+
+  const isEdit =
+    tool === 'edit' ||
+    /^(Edit|Write|MultiEdit|edit_file|write_file|write_to_file|create_file|search_replace|apply_patch|replace_file_content|multi_replace_file_content|multi_edit)$/i.test(
+      String(tool || '')
+    );
+  if (isEdit) {
+    const targetFile =
+      input.file_path || input.Path || input.path || input.TargetFile || input.target_file || input.paths?.[0];
+    if (targetFile) {
+      const state = h.loadHarnessState(sessionId, cwd);
+      h.recordEditEvent(state, targetFile, cwd);
+      h.saveHarnessState(state);
+      if (traceOn) {
+        h.appendHarnessTrace(sessionId, {
+          phase: 'post',
+          event: 'edit',
+          file: h.normalizeTargetPath(targetFile, cwd),
+        });
+      }
+    }
+    return;
+  }
+
+  const isShell = tool === 'shell' || /^(Bash|run_command|Terminal|execute_command)$/i.test(String(tool || ''));
+  if (!isShell) return;
+
+  const command = String(input.command || input.CommandLine || input.cmd || '');
+  const state = h.loadHarnessState(sessionId, cwd);
+  h.mergeAcceptance(state, cfg?.harness?.acceptance);
+  const acceptanceId = h.matchAcceptance(command, state.contract?.acceptance || []);
+  const proposalVerify =
+    typeof h.openProposals === 'function' &&
+    h.openProposals(cwd).some((p) => p.verify && h.matchAcceptance(command, [{ id: p.id, cmd: p.verify }]));
+
+  let outcome = null;
+  if (toolResult !== undefined && toolResult !== null) {
+    outcome = h.parseTestOutcome(toolResult);
+  } else if (typeof error === 'string' && error.trim().length > 0) {
+    const m = error.match(/\b(\d+)\b/);
+    outcome = { passed: false, exitCode: m ? Number(m[1]) || 1 : 1, conclusive: true };
+  }
+
+  const knownTest = h.isTestCommand(command) || Boolean(acceptanceId) || proposalVerify;
+  // Cursor: require conclusive stdout when no exit code; Claude/AG: known test cmds alone are enough.
+  if (!knownTest && !(outcome && outcome.conclusive)) return;
+  if (outcome == null) outcome = { passed: true, exitCode: 0, conclusive: true };
+  if (!knownTest && !outcome.conclusive) return;
+
+  h.recordTestEvent(state, {
+    command,
+    passed: Boolean(outcome.passed),
+    exitCode: outcome.exitCode,
+    conclusive: outcome.conclusive !== false,
+    source: 'observed_shell',
+  });
+  const thrash = h.detectThrashLoop(state, cfg);
+  if (thrash) state.pendingHint = thrash.message;
+  h.saveHarnessState(state);
+  if (traceOn) {
+    h.appendHarnessTrace(sessionId, {
+      phase: 'post',
+      event: 'test',
+      passed: outcome.passed,
+      exitCode: outcome.exitCode,
+      acceptanceId,
+      thrash: Boolean(thrash),
+    });
+  }
+  if (thrash && Array.isArray(contexts)) contexts.push(thrash.message);
+  return thrash ? { thrashMessage: thrash.message } : {};
+}
+
+/**
+ * Evaluate stop gate, persist handover/trace, return gate object for host rendering.
+ * @param {object} options
+ * @param {boolean} [options.cursorWarnOnce] Cursor warn-mode: first warn upgrades to one block.
+ * @param {object[]} [options.diffFindings] Optional z-gate diff findings (unified-hook only).
+ */
+export function runHarnessStop(h, cfg, { sessionId, cwd, proposals, diffFindings = [], cursorWarnOnce = false }) {
+  if (!h) return { mode: 'off', decision: 'allow', issues: [], reason: '', warn: false };
+  if (cfg?.harness?.enabled === false) {
+    return { mode: 'off', decision: 'allow', issues: [], reason: '', warn: false };
+  }
+
+  const state = h.loadHarnessState(sessionId, cwd);
+  const evaluated =
+    proposals ||
+    (typeof h.evaluateProposals === 'function' ? h.evaluateProposals(state, h.openProposals(cwd), { sessionId }) : null);
+  const gate = h.evaluateStopGate(state, cfg, { diffFindings, proposals: evaluated });
+  if (evaluated?.delivered?.length) h.markDelivered(cwd, evaluated.delivered.map((p) => p.id));
+
+  if (cursorWarnOnce && gate.mode === 'warn' && gate.warn && gate.reason && (state.stopGate?.warns || 0) < 1) {
+    state.stopGate = state.stopGate || {};
+    state.stopGate.warns = (state.stopGate.warns || 0) + 1;
+    gate.decision = 'block';
+    gate.reason = `${gate.reason} Next stop is allowed.`;
+  }
+
+  if (state.pendingHint) {
+    if (gate.reason) gate.reason = `${state.pendingHint} ${gate.reason}`;
+    else gate.reason = state.pendingHint;
+    state.pendingHint = '';
+  }
+
+  h.saveHarnessState(state);
+
+  if (cfg?.harness?.trace?.enabled !== false) {
+    h.appendHarnessTrace(sessionId, {
+      phase: 'stop',
+      mode: gate.mode,
+      decision: gate.decision,
+      warn: gate.warn,
+      circuitBroken: gate.circuitBroken,
+      issues: gate.issues,
+    });
+  }
+
+  if (gate.issues.length > 0 && gate.mode !== 'off') {
+    h.writeWorkspaceHandover(cwd, {
+      summary: gate.handover,
+      pendingFiles: gate.untestedFiles,
+      issues: gate.issues,
+    });
+  } else if (gate.issues.length === 0) {
+    h.clearWorkspaceHandover(cwd);
+  }
+
+  return gate;
+}

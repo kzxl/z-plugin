@@ -48,7 +48,13 @@
       {
         "id": "capability:file-observer",
         "version": "^1.0.0",
-        "description": "unified-hook.mjs PostToolUse feeds edits to z-brain db/edit-observer.",
+        "description": "unified-hook.mjs and cursor-hook.mjs PostToolUse/afterFileEdit feed edits to z-brain db/edit-observer.",
+        "optional": true
+      },
+      {
+        "id": "capability:knowledge-engine",
+        "version": "^1.0.0",
+        "description": "cursor-hook.mjs sessionStart loads project continuity via detectCurrentProject.",
         "optional": true
       }
     ]

@@ -3,6 +3,9 @@
  * Copies shared runtime modules from packages/z-runtime into each plugin so plugins remain installable
  * standalone (marketplace / Qoder packages ship one plugin directory without packages/).
  *
+ * Only mcp-stdio, sqlite-store, and capability-loader are copied. Harness, DLC loader, and orchestrator
+ * still require a full `packages/z-runtime` tree (install.ps1 / install.sh sync it to the host config).
+ *
  *   node tools/sync-shared.mjs          write copies
  *   node tools/sync-shared.mjs --check  exit 1 when any copy is missing or stale
  */

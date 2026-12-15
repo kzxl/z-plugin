@@ -19,6 +19,7 @@ import {
 } from './lib/anti-slop-linter.mjs';
 import { generateMicroSpec } from './lib/spec-generator.mjs';
 import { generateCanvasWidget } from './lib/generative-canvas.mjs';
+import { auditCanvasPreview } from './lib/visual-regression.mjs';
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from './lib/time-machine.mjs';
 import { scaffoldComponent } from './lib/scaffolder.mjs';
 import { startMcpServer } from './lib/mcp-stdio.mjs';
@@ -259,11 +260,18 @@ function callTool(name, args = {}) {
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       fs.writeFileSync(outPath, widget.html, 'utf8');
     }
+    const visual = auditCanvasPreview(widget);
+    const visualBlock =
+      visual.findings.length > 0
+        ? `\n\nVisual regression (${visual.score}/100): ${visual.summary}\n${visual.findings
+            .map((f) => `- [${f.severity}] ${f.id}: ${f.message}`)
+            .join('\n')}`
+        : `\n\nVisual regression: ${visual.summary}`;
     return {
       content: [
         {
           type: 'text',
-          text: `Z-Craft Interactive Preview: ${widget.title}\n\n${widget.previewBlock}`
+          text: `Z-Craft Interactive Preview: ${widget.title}\n\n${widget.previewBlock}${visualBlock}`
         }
       ]
     };

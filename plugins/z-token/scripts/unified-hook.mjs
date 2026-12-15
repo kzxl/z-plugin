@@ -5,8 +5,6 @@
  * into a single Node process to eliminate multi-process spawn latency (~95ms x 4 -> ~95ms x 1).
  */
 
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import cp from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -20,13 +18,14 @@ let _harnessCache = null;
 
 async function loadHarnessModules() {
   if (_harnessCache) return _harnessCache;
-  const [stateMod, gateMod, proposalMod] = await Promise.all([
+  const [stateMod, gateMod, proposalMod, runnerMod] = await Promise.all([
     loadRuntimeModule("harness-state.mjs", { from: import.meta.url }),
     loadRuntimeModule("harness-gate.mjs", { from: import.meta.url }),
     loadRuntimeModule("harness-proposals.mjs", { from: import.meta.url }).catch(() => null),
+    loadRuntimeModule("harness-hook-runner.mjs", { from: import.meta.url }).catch(() => null),
   ]);
   if (!stateMod || !gateMod) return null;
-  _harnessCache = { ...stateMod, ...gateMod, ...(proposalMod || {}) };
+  _harnessCache = { ...stateMod, ...gateMod, ...(proposalMod || {}), ...(runnerMod || {}) };
   return _harnessCache;
 }
 
@@ -54,7 +53,6 @@ const EDIT_TOOLS = new Set([
 const SHELL_TOOLS = new Set(["Bash", "run_command", "Terminal", "execute_command"]);
 const READ_TOOLS = new Set(["Read", "read_file", "view_file"]);
 const WRITE_TOOLS = new Set(["write_file", "Write", "write_to_file"]);
-const TEST_COMMAND_REGEX = /\b(dotnet\s+test|npm\s+(test|run\s+test)|pytest|cargo\s+test|go\s+test|mvn\s+test)\b/i;
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -104,41 +102,6 @@ function respondPre(isAntigravity, decision, reason = "") {
     );
   }
   process.exit(0);
-}
-
-function checkHarvestAdvice(ev, input) {
-  const command = input.command || input.CommandLine || "";
-  if (!TEST_COMMAND_REGEX.test(command)) return null;
-
-  const result = ev.tool_result || {};
-  const exitCode = typeof result.exit_code === "number" ? result.exit_code : (result.exitCode ?? 0);
-  const output = typeof result === "string" ? result : (result.output || result.stdout || "");
-
-  const hasFailures =
-    exitCode !== 0 ||
-    /\b(build failed|test run failed)\b/i.test(output) ||
-    /\b(?:failed|failures?)\s*[:=]\s*[1-9]\d*/i.test(output);
-  if (hasFailures) return null;
-
-  const session = String(ev.session_id || "default").replace(/[^\w.-]/g, "_");
-  const dir = path.join(os.tmpdir(), "z-brain");
-  const cacheFile = path.join(dir, `harvest-advised-${session}.json`);
-  let state = { lastAdvised: 0 };
-  try {
-    state = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
-  } catch {}
-
-  const now = Date.now();
-  if (now - state.lastAdvised < 10 * 60 * 1000) return null;
-  state.lastAdvised = now;
-  try {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(cacheFile, JSON.stringify(state));
-  } catch {}
-
-  return (
-    '[z-brain] Test suite passed with exit code 0! If you just resolved a bug or completed a refactoring, remember to satisfy R_TDD and R_PROOF by harvesting your lesson via zbrain_harvest(lesson: "<problem> | <cause> | <fix>", project: "<project>", tags: ["<domain>", "<tech>"]).'
-  );
 }
 
 async function recordPreTrace(cfg, ev, cwd, eventName, meta = {}) {
@@ -205,71 +168,18 @@ async function runPre(ev, isAntigravity, cwd, tool, input) {
 async function updateHarnessPost(cfg, ev, cwd, tool, input, contexts) {
   if (cfg?.harness?.enabled === false) return;
   const h = await loadHarnessModules();
-  if (!h) return;
-
+  if (!h || typeof h.updateHarnessPost !== "function") return;
   const sessionId = h.resolveSessionKey(ev, cwd);
   if (!sessionId) return;
-  const traceOn = cfg?.harness?.trace?.enabled !== false;
-
-  if (typeof h.parseRecordCall === "function") {
-    const id = h.parseRecordCall(tool, ev.tool_input ?? input);
-    if (id) {
-      h.claimProposal(cwd, id, sessionId);
-      return;
-    }
-  }
-
-  if (EDIT_TOOLS.has(tool)) {
-    const targetFile = input.file_path || input.Path || input.path || input.TargetFile || input.target_file;
-    if (targetFile) {
-      const state = h.loadHarnessState(sessionId, cwd);
-      h.recordEditEvent(state, targetFile, cwd);
-      h.saveHarnessState(state);
-      if (traceOn) h.appendHarnessTrace(sessionId, { phase: "post", event: "edit", file: h.normalizeTargetPath(targetFile, cwd) });
-    }
-    return;
-  }
-
-  if (SHELL_TOOLS.has(tool)) {
-    const command = String(input.command || input.CommandLine || input.cmd || "");
-    const state = h.loadHarnessState(sessionId, cwd);
-    h.mergeAcceptance(state, cfg?.harness?.acceptance);
-    const acceptanceId = h.matchAcceptance(command, state.contract?.acceptance || []);
-    const proposalVerify =
-      typeof h.openProposals === "function" &&
-      h.openProposals(cwd).some((p) => p.verify && h.matchAcceptance(command, [{ id: p.id, cmd: p.verify }]));
-    if (!h.isTestCommand(command) && !acceptanceId && !proposalVerify) return;
-    let outcome;
-    if (ev.tool_result !== undefined || ev.toolResult !== undefined) {
-      outcome = h.parseTestOutcome(ev.tool_result ?? ev.toolResult);
-    } else if (typeof ev.error === "string" && ev.error.trim().length > 0) {
-      const m = ev.error.match(/\b(\d+)\b/);
-      outcome = { passed: false, exitCode: m ? Number(m[1]) || 1 : 1 };
-    } else {
-      outcome = { passed: true, exitCode: 0 };
-    }
-    h.recordTestEvent(state, {
-      command,
-      passed: outcome.passed,
-      exitCode: outcome.exitCode,
-      source: "observed_shell",
-    });
-    const thrash = h.detectThrashLoop(state, cfg);
-    if (thrash) state.pendingHint = thrash.message;
-    h.saveHarnessState(state);
-    if (traceOn) {
-      h.appendHarnessTrace(sessionId, {
-        phase: "post",
-        event: "test",
-        passed: outcome.passed,
-        exitCode: outcome.exitCode,
-        thrash: Boolean(thrash),
-      });
-    }
-    if (thrash && Array.isArray(contexts)) {
-      contexts.push(thrash.message);
-    }
-  }
+  h.updateHarnessPost(h, cfg, {
+    sessionId,
+    cwd,
+    tool,
+    input: ev.tool_input ?? input,
+    toolResult: ev.tool_result ?? ev.toolResult,
+    error: ev.error,
+    contexts,
+  });
 }
 
 async function runPost(ev, isAntigravity, cwd, tool, input) {
@@ -312,7 +222,8 @@ async function runPost(ev, isAntigravity, cwd, tool, input) {
   } catch {}
 
   if (SHELL_TOOLS.has(tool)) {
-    const harvestMsg = checkHarvestAdvice(ev, input);
+    const h = await loadHarnessModules();
+    const harvestMsg = typeof h?.checkHarvestAdvice === "function" ? h.checkHarvestAdvice(ev, input) : null;
     if (harvestMsg) contexts.push(harvestMsg);
   }
 
@@ -385,31 +296,10 @@ async function runStop(ev, isAntigravity, cwd) {
   }
   const state = h.loadHarnessState(sessionId, cwd);
   const diffFindings = await collectOptionalGateFindings(cfg, state, cwd);
-  const proposals = typeof h.evaluateProposals === "function" ? h.evaluateProposals(state, h.openProposals(cwd), { sessionId }) : null;
-  const gate = h.evaluateStopGate(state, cfg, { diffFindings, proposals });
-  if (proposals?.delivered?.length) h.markDelivered(cwd, proposals.delivered.map((p) => p.id));
-  h.saveHarnessState(state);
-
-  if (cfg?.harness?.trace?.enabled !== false) {
-    h.appendHarnessTrace(sessionId, {
-      phase: "stop",
-      mode: gate.mode,
-      decision: gate.decision,
-      warn: gate.warn,
-      circuitBroken: gate.circuitBroken,
-      issues: gate.issues,
-    });
-  }
-
-  if (gate.issues.length > 0 && gate.mode !== "off") {
-    h.writeWorkspaceHandover(cwd, {
-      summary: gate.handover,
-      pendingFiles: gate.untestedFiles,
-      issues: gate.issues,
-    });
-  } else if (gate.issues.length === 0) {
-    h.clearWorkspaceHandover(cwd);
-  }
+  const gate =
+    typeof h.runHarnessStop === "function"
+      ? h.runHarnessStop(h, cfg, { sessionId, cwd, diffFindings })
+      : h.evaluateStopGate(state, cfg, { diffFindings });
 
   if (isAntigravity) {
     if (gate.decision === "block") {

@@ -7,8 +7,8 @@
     },
     "acceptance": [
       {
-        "id": "harness-tests",
-        "cmd": "node tools/run-tests.mjs harness"
+        "id": "upgrade-gate",
+        "cmd": "node tools/run-tests.mjs harness dlc-web visual-regression calibrate coupling shared-runtime"
       }
     ]
   }

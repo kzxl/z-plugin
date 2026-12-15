@@ -1,0 +1,27 @@
+[
+  {
+    "id": "next-app-router",
+    "label": "Next.js App Router",
+    "aliases": ["app router", "rsc", "server components"]
+  },
+  {
+    "id": "tailwind-tokens",
+    "label": "Tailwind Design Tokens",
+    "aliases": ["theme tokens", "utility classes", "css variables"]
+  },
+  {
+    "id": "wcag-a11y",
+    "label": "WCAG Accessibility",
+    "aliases": ["a11y", "aria", "accessible"]
+  },
+  {
+    "id": "core-web-vitals",
+    "label": "Core Web Vitals",
+    "aliases": ["lcp", "cls", "inp", "web performance"]
+  },
+  {
+    "id": "client-bundle-secrets",
+    "label": "Client Bundle Secret Safety",
+    "aliases": ["NEXT_PUBLIC", "exposed env", "browser secret"]
+  }
+]

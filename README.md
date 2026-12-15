@@ -119,7 +119,7 @@ npx @kzxl/z-plugin dashboard --open
 | **AI Slop & Gradients:** Agent generates random neon gradients, floaty shadows, and dead click handlers. | **Anti-Slop AST Linter (`z-craft`):** Enforces design tokens, clean enterprise surfaces, and a mandatory 4-state UX matrix. | **Craftsmanship $\ge$ 90/100** |
 | **Blind Desktop GUI Automation:** Agent clicks wrong DPI coordinates, hijacks the user cursor, or fails on unlabelled custom canvases. | **Sovereign Desktop Arm (`z-vision`):** On-the-fly C# 5 host with `dhash`, UIA/OCR/SoM targeting, `mode: "auto"` (`virtual`/`pen`/`physical`), and region input-lock HUD. | **200-Step 1-RPC Arm** |
 | **Happy-Path-Only Tests & Blind Spots:** Agent writes trivial tests that always pass while missing TOCTOU races or compound failures. | **Adversarial Risk & Test Matrix (`z-probe`):** 7-axis Zwicky scanner, blind cross-review, Catastrophic Severity Floor, and falsification-first test specs. | **Falsification-First** |
-| **Premature Stops & Edit-Fail Thrash Loops:** Agent edits files, stops without testing, or loops blindly on the same failing test. | **Zero-Daemon Execution & Eval Harness (`z-runtime` + `z-token`):** Atomic session contract, 3-cycle thrash detector, circuit-broken `Stop` gate (`off \| warn \| enforce`), cross-session handover, and 12-scenario A/B eval (`eval:harness`, incl. Cursor). | **100% Catch / 0% False Block** |
+| **Premature Stops & Edit-Fail Thrash Loops:** Agent edits files, stops without testing, or loops blindly on the same failing test. | **Zero-Daemon Execution & Eval Harness (`z-runtime` + `z-token`):** Atomic session contract, 3-cycle thrash detector, circuit-broken `Stop` gate (`off \| warn \| enforce`), cross-session handover, and 12-scenario A/B evaluation via `eval:harness` (incl. Cursor). | **≥85% Catch / 0% False Block** |
 
 ---
 
@@ -129,7 +129,7 @@ Every plugin runs independently over MCP and degrades gracefully when sibling pl
 
 - **Tier 1 — Core (Recommended Start):** [`z-token`](plugins/z-token/README.md) (Context Diet & Call-Graph) · [`z-brain`](plugins/z-brain/README.md) (Episodic Memory & Pre-Flight Briefs)
 - **Tier 2 — Engineering Quality & Testing:** [`z-mind`](plugins/z-mind/README.md) (58+ Rules & Orchestration) · [`z-gate`](plugins/z-gate/README.md) (Taint & Pre-Commit Review) · [`z-probe`](plugins/z-probe/README.md) (Adversarial Risk & Test Matrix)
-- **Tier 3 — Specialized Domains (Opt-In):** [`z-craft`](plugins/z-craft/README.md) (Anti-Slop UI Linter & 4-State Scaffolder) · [`z-vision`](plugins/z-vision/README.md) (Windows Desktop Vision & Arm) · Workspace-scoped DLC packs via `.project-rule.md` `extensions: [...]` ([`dlc-erp`](extensions/dlc-erp), [`dlc-desktop-devexpress`](extensions/dlc-desktop-devexpress), [`dlc-security`](extensions/dlc-security))
+- **Tier 3 — Specialized Domains (Opt-In):** [`z-craft`](plugins/z-craft/README.md) (Anti-Slop UI Linter & 4-State Scaffolder) · [`z-vision`](plugins/z-vision/README.md) (Windows Desktop Vision & Arm) · Workspace-scoped DLC packs via `.project-rule.md` `extensions: [...]` ([`dlc-erp`](extensions/dlc-erp), [`dlc-desktop-devexpress`](extensions/dlc-desktop-devexpress), [`dlc-security`](extensions/dlc-security), [`dlc-web`](extensions/dlc-web))
 
 ```
                     ┌──────────────────────────────────────────────┐
@@ -173,7 +173,7 @@ Every plugin runs independently over MCP and degrades gracefully when sibling pl
 - **58+ Canonical Invariants:** Mechanically enforces SOLID (`R_CORE`), Test-Driven Development (`R_TDD`), Net Engineering Value (`R_NEV`), and Zero-Trust Empirical Proof (`R_PROOF`) with deduplicated Single Source of Truth (`AGENTS.md`) rules.
 - **Live Cognitive Router (`zmind_route`):** Executes `z-runtime` `orchestrateTask()` in one call — classifying intent, budgeting tokens, and assembling matching invariants, `z-brain` gotchas, `z-token` blast radius, and `z-craft`/`z-gate` hints.
 - **Autonomous 4-Tier Subagent Routing (`R_TEAM`):** Routes `scout` (`flash_lite`), parallel `self` coding workers (`flash`), and specialist `architect` / `investigator` / `reviewer` subagents (`pro` / `inherit`) under zero-collision file ownership contracts.
-- **4-Phase Bugfix Diagnosis & Workspace-Scoped DLC Packs:** Structured root-cause isolation plus opt-in extension rule packs loaded per workspace via `dlc-loader` (`dlc-erp`, `dlc-desktop-devexpress`, `dlc-security`).
+- **4-Phase Bugfix Diagnosis & Workspace-Scoped DLC Packs:** Structured root-cause isolation plus opt-in extension rule packs loaded per workspace via `dlc-loader` (`dlc-erp`, `dlc-desktop-devexpress`, `dlc-security`, `dlc-web`).
 
 ### 4. 🔍 `z-gate` — Asset Discovery, Taint Flow & Unified Pre-Commit Review
 - **Codebase Asset Discovery (`R_REUSE`):** Scans existing utilities and extension methods to stop the agent from re-inventing existing helpers.
@@ -215,6 +215,7 @@ Every plugin runs independently over MCP and degrades gracefully when sibling pl
 | [**`dlc-erp`**](extensions/dlc-erp) | **DLC** | `1.18.0` | **ERP Domain Extension:** Financial precision audits (`decimal` vs `double`), WMS handover validation, and SQL `UPDLOCK` enforcement. |
 | [**`dlc-desktop-devexpress`**](extensions/dlc-desktop-devexpress) | **DLC** | `1.18.0` | **WinForms / DevExpress Extension:** Detects banned `BindingSource` wiring, `Application.DoEvents` reentrancy, and unmarshaled cross-thread UI mutations. |
 | [**`dlc-security`**](extensions/dlc-security) | **DLC** | `1.18.0` | **App Security Extension:** Blocks unsafe deserialization (`BinaryFormatter`), TLS certificate bypasses, weak crypto hashes/ciphers, and shell/SQL injection sinks. |
+| [**`dlc-web`**](extensions/dlc-web) | **DLC** | `1.18.0` | **Web Extension:** Next.js App Router / Tailwind token / WCAG rules plus client-secret, img-alt, arbitrary-utility, and page-fetch gate checks. |
 
 ---
 
