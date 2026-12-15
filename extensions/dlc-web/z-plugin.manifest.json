@@ -44,6 +44,16 @@
         "id": "WEB-USE-CLIENT-FETCH",
         "name": "Uncached Client-Side Data Fetch in Page",
         "handler": "checkUseClientFetch"
+      },
+      {
+        "id": "WEB-FOCUS-NONE",
+        "name": "Focus Outline Removed Without focus-visible",
+        "handler": "checkFocusOutlineRemoved"
+      },
+      {
+        "id": "WEB-RAW-IMG",
+        "name": "Raw Img In Next App Router",
+        "handler": "checkRawImgInNextApp"
       }
     ]
   },

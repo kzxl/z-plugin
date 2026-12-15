@@ -82,6 +82,7 @@
     "eval:advisor": "node bench/eval-advisor.mjs",
     "test:list": "node tools/run-tests.mjs --list",
     "sync:shared": "node tools/sync-shared.mjs",
-    "calibrate": "node plugins/z-token/scripts/calibrate-thresholds.mjs"
+    "calibrate": "node plugins/z-token/scripts/calibrate-thresholds.mjs",
+    "measure:vector": "node bench/vector-index-measure.mjs"
   }
 }

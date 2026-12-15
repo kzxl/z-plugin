@@ -56,6 +56,12 @@
         "version": "^1.0.0",
         "description": "cursor-hook.mjs sessionStart loads project continuity via detectCurrentProject.",
         "optional": true
+      },
+      {
+        "id": "capability:ui-craftsmanship",
+        "version": "^1.0.0",
+        "description": "cursor-hook.mjs afterFileEdit optionally runs z-craft lintUiContent (vibe-guard parity).",
+        "optional": true
       }
     ]
   },

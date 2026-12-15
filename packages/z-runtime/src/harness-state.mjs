@@ -312,8 +312,15 @@ export function recordTestEvent(state, testOutcome = {}) {
     next.stopGate.blocks = 0;
     next.stopGate.warns = 0;
   } else if (!passed) {
+    // Only files edited after the previous conclusive evidence count toward thrash.
+    // Avoids attributing unrelated suite failures (e.g. flaky vision) to an earlier YAML edit.
+    const prior = next.contract.evidence.slice(0, -1).filter((e) => e && e.at != null);
+    const lastConclusiveAt = prior.reduce((max, e) => Math.max(max, e.at || 0), 0);
     for (const file of Object.keys(next.dirtyFiles)) {
-      next.editFailCycles[file] = (next.editFailCycles[file] || 0) + 1;
+      const meta = next.dirtyFiles[file];
+      if ((meta?.lastEditAt || 0) > lastConclusiveAt) {
+        next.editFailCycles[file] = (next.editFailCycles[file] || 0) + 1;
+      }
     }
   }
 

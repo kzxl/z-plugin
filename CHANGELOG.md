@@ -2,13 +2,15 @@
 
 ## Unreleased
 
-- **Cursor parity**: `cursor-hook.mjs` enables size-based `beforeReadFile` token guard, records `file_events` via z-brain, harvest nudges after green tests, and sessionStart continuity briefs; dogfood `.cursor/hooks.json` + `/wiki` command.
+- **Cursor parity (deep)**: `cursor-hook.mjs` loop-breaker on shell, opt-in vibe-guard (`ZCRAFT_VIBE_GUARD=1` or `craft.vibeGuard`), optional `stopGate.runGateDiff`, harvest only after conclusive green tests, sessionStart via shared `continuity-brief.mjs`; Cursor scenarios in `eval:harness` + trial loop/harvest coverage.
+- **Harness thrash attribution**: `recordTestEvent` only increments `editFailCycles` for files edited after the last conclusive evidence (no false thrash on earlier YAML/CI edits).
+- **ServiceRegistry**: `autoBootstrapCoreServices` loads plugins exclusively through `capability-loader`.
+- **`dlc-web` deep**: rules `R_WEB_FOCUS_VISIBLE` / `R_WEB_NEXT_IMAGE`; gates `WEB-FOCUS-NONE` / `WEB-RAW-IMG`; held-out fixtures under `bench/fixtures/dlc-web/`; pack README documents `.project-rule.md`.
+- **Visual regression CSSOM-lite**: bounded `<style>` parse + computed-style hints (`VR-CSSOM-*`) without a browser daemon.
+- **Ledger calibrate apply**: exported `calibrate` / `applyCalibration`; dashboard 30d calibration hint; `--apply` writes `.zero-token.json` safely.
+- **ONNX vector**: `npm run measure:vector` → `bench/VECTOR-INDEX.md`; implement only when atoms ≥5k or paraphrase recall gap; default remains FTS5+trigram.
 - **Shared harness runner**: `packages/z-runtime/src/harness-hook-runner.mjs` unifies post/stop/harvest logic for Cursor and Claude/Antigravity; `TEST_COMMAND_REGEX` drift removed.
 - **Kernel**: `orchestrateTask` loads plugins through `capability-loader` (monorepo `plugins/` discovery); CI restored (`.github/workflows/ci.yml`); `npm run verify`; `install.sh` in npm `files`.
-- **`dlc-web`**: Next.js / Tailwind / WCAG rules and gate checks (`WEB-CLIENT-SECRET`, `WEB-IMG-ALT`, `WEB-ARBITRARY-TAILWIND`, `WEB-USE-CLIENT-FETCH`).
-- **Visual regression (static)**: `z-craft` density/focal/overflow auditor on `zcraft_preview` + `cli visual-audit`.
-- **Ledger calibration**: `npm run calibrate` recommends `guard.read.maxBytes` / `search.sparseThreshold` from 30-day ledger (`--apply` optional).
-- **Deferred**: optional ONNX vector index; live DOM CSSOM harness.
 
 ## 1.18.0 (2026-12-11)
 

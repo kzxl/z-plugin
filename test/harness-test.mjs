@@ -123,6 +123,25 @@ try {
     assert.ok(thrash.message.toLowerCase().includes("zprobe") || thrash.message.toLowerCase().includes("root-cause"));
     assert.equal(gateMod.detectThrashLoop(st, cfg), null, "thrash detector must warn once per threshold hit");
 
+    // Thrash attribution: files edited before the previous test evidence must not absorb later suite fails
+    // (e.g. YAML/CI edit + fail, then a flaky vision edit+fail must not thrash the YAML).
+    let scoped = stateMod.createEmptyState("conv-thrash-scope", workDir);
+    scoped = stateMod.recordEditEvent(scoped, ".github/workflows/ci.yml", workDir, 1000);
+    scoped = stateMod.recordTestEvent(scoped, { command: "npm test", passed: false, exitCode: 1, at: 1100 });
+    assert.equal(scoped.editFailCycles[".github/workflows/ci.yml"] || 0, 1, "first fail attributes to YAML edit");
+    scoped = stateMod.recordEditEvent(scoped, "VisionProbe.js", workDir, 1200);
+    scoped = stateMod.recordTestEvent(scoped, { command: "npm test", passed: false, exitCode: 1, at: 1300 });
+    assert.equal(scoped.editFailCycles[".github/workflows/ci.yml"] || 0, 1, "later fail must not thrash earlier YAML");
+    assert.equal(scoped.editFailCycles["VisionProbe.js"] || 0, 1, "only post-evidence edit counts toward thrash");
+    scoped = stateMod.recordEditEvent(scoped, "VisionProbe.js", workDir, 1400);
+    scoped = stateMod.recordTestEvent(scoped, { command: "npm test", passed: false, exitCode: 1, at: 1500 });
+    scoped = stateMod.recordEditEvent(scoped, "VisionProbe.js", workDir, 1600);
+    scoped = stateMod.recordTestEvent(scoped, { command: "npm test", passed: false, exitCode: 1, at: 1700 });
+    const scopedThrash = gateMod.detectThrashLoop(scoped, cfg);
+    assert.ok(scopedThrash, "thrash still fires on the related file");
+    assert.equal(scopedThrash.file, "VisionProbe.js");
+    assert.equal(scoped.editFailCycles[".github/workflows/ci.yml"] || 0, 1, "YAML stays below thrash threshold");
+
     // Clean state -> allow
     const clean = stateMod.createEmptyState("conv-clean", workDir);
     const cleanRes = gateMod.evaluateStopGate(clean, cfg);
