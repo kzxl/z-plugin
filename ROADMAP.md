@@ -18,21 +18,21 @@ Current release: **v1.18.0** (upgrade train toward **v1.19 / v1.20** on branch).
 
 ## Shipped in this upgrade train (v1.19 / v1.20 candidates)
 
-- **Cursor ↔ Claude/Antigravity harness parity**: Shared `harness-hook-runner.mjs`; Cursor `beforeReadFile` size guard; `afterFileEdit` → z-brain `file_events`; harvest nudge + sessionStart continuity brief; dogfood `.cursor/hooks.json`.
-- **Kernel hardening**: `orchestrateTask` loads plugins via `capability-loader` (monorepo `plugins/` discovery); sync-shared documents that harness/DLC still need full `packages/z-runtime`.
-- **Quality gates**: Restored GitHub Actions CI (`check` + `test` + `eval:harness`); `npm run verify`; README/ROADMAP claim floors aligned to ≥85% catch / 0% false block; `install.sh` included in npm `files`.
-- **`dlc-web`**: Next.js / Tailwind / WCAG rules + gate checks (`WEB-CLIENT-SECRET`, `WEB-IMG-ALT`, `WEB-ARBITRARY-TAILWIND`, `WEB-USE-CLIENT-FETCH`).
-- **Visual regression (static)**: `z-craft` `visual-regression.mjs` density / focal / overflow audit wired into `zcraft_preview` and `cli visual-audit`.
-- **Ledger calibration**: `npm run calibrate` / `calibrate-thresholds.mjs` recommends `guard.read.maxBytes` and `search.sparseThreshold` from 30-day ledger distributions (`--apply` optional).
+- **Cursor ↔ Claude/Antigravity harness parity (deep)**: Shared `harness-hook-runner.mjs`; Cursor loop-breaker, opt-in vibe-guard, optional `runGateDiff`, harvest-on-green, full continuity brief; dogfood `.cursor/hooks.json`.
+- **Kernel hardening**: thrash scoped to post-evidence edits; `ServiceRegistry` + `orchestrateTask` via `capability-loader`; CI + `npm run verify`.
+- **`dlc-web` deep**: focus-visible / next-image rules + `WEB-FOCUS-NONE` / `WEB-RAW-IMG`; held-out fixtures; `.project-rule.md` docs.
+- **Visual regression CSSOM-lite**: density / focal / overflow + bounded `<style>` computed-style hints (no headless browser required).
+- **Ledger calibrate apply**: dashboard hints + `--apply` write path; deterministic fixture coverage.
+- **Vector readiness gate**: `npm run measure:vector` records corpus size / paraphrase signal into `bench/VECTOR-INDEX.md` before any ONNX work.
 
 ---
 
 ## Next Horizon (Still Open)
 
 1. **Optional Local Vector Index (Zero-Daemon Opt-In)**:
-   - Support optional local ONNX INT8 embedding plugin for repositories exceeding 5,000+ knowledge atoms while keeping the default install 100% zero-dependency. Deferred until measured need on large corpora.
+   - ONNX INT8 embedding only when `measure:vector` recommends `implement` (atoms ≥5k or measured paraphrase gap). Default remains zero-dep FTS5+trigram.
 2. **Interactive / live DOM visual regression**:
-   - Extend the static preview auditor with a bounded computed-style harness (optional headless browser) for layout density and overflow under real CSSOM.
+   - Optional headless browser pass beyond the shipped CSSOM-lite auditor when dogfood UIs need true layout metrics.
 3. **Additional DLC packs** beyond `dlc-web` as workspace demand appears.
 
 ---

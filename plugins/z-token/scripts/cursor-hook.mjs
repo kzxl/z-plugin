@@ -6,19 +6,22 @@
  * Wired events: afterFileEdit, afterShellExecution, afterMCPExecution, stop, sessionStart,
  * beforeShellExecution, beforeReadFile.
  *
- * Cursor blocks the action when a permission hook (before*) prints JSON without a valid
- * `permission`, so every exit path of those events must carry one.
+ * Parity with unified-hook: git/token guards, loop-breaker, brain observer, harvest nudge,
+ * optional vibe-guard on UI edits, optional runGateDiff on stop, full z-brain continuity brief.
  */
 
+import fs from "node:fs";
 import path from "node:path";
+import cp from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./lib/config.mjs";
 import { appendLedger } from "./lib/ledger.mjs";
-import { evaluateTokenGuard, checkLoopPost } from "./lib/guard-core.mjs";
+import { evaluateTokenGuard, checkLoopAntigravity, checkLoopPost } from "./lib/guard-core.mjs";
 import { loadCapability, loadRuntimeModule } from "./lib/capability-loader.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PERMISSION_EVENTS = /^before(ShellExecution|ReadFile|MCPExecution)$/;
+const UI_EXT = /\.(tsx|jsx|html|vue|svelte|xaml|cs)$/i;
 let permissionEvent = false;
 
 function readStdin() {
@@ -56,47 +59,65 @@ async function loadBrainObserver() {
   return dbMod && obsMod ? { ...dbMod, ...obsMod } : null;
 }
 
-async function loadBrainSessionBrief(cwd) {
+async function loadContinuityBrief(cwd) {
   try {
-    const [dbMod, searchMod, obsMod, wsMod] = await Promise.all([
-      loadCapability("capability:file-observer", { from: import.meta.url, module: "scripts/lib/db.mjs" }),
-      loadCapability("capability:knowledge-engine", { from: import.meta.url }),
-      loadCapability("capability:file-observer", { from: import.meta.url }),
-      loadCapability("capability:file-observer", { from: import.meta.url, module: "scripts/lib/workspace.mjs" }),
-    ]);
-    if (!dbMod?.getDb || !searchMod?.detectCurrentProject) return "";
-    const project = searchMod.detectCurrentProject(cwd);
-    if (!project || project === "global") return "";
-    const db = dbMod.getDb();
-    const workspace = wsMod?.resolveWorkspace ? wsMod.resolveWorkspace(cwd) : cwd;
-    try {
-      if (typeof obsMod?.reconcile === "function") {
-        obsMod.reconcile(db, { cwd: workspace, budgetMs: 400, maxFiles: 200, sessionId: "cursor-session-start" });
-      }
-    } catch {}
-    const recentObs = typeof dbMod.getRecentObservations === "function" ? dbMod.getRecentObservations(db, { project, limit: 2 }) : [];
-    const recentAtoms = typeof dbMod.getRecentAtoms === "function" ? dbMod.getRecentAtoms(db, { project, limit: 2 }) : [];
-    const recentChanges =
-      typeof dbMod.getRecentFileEvents === "function" ? dbMod.getRecentFileEvents(db, { workspace, limit: 3 }) : [];
-    let wikiStats = { total: 0, modules: 0, stale: 0 };
-    try {
-      if (typeof dbMod.getWikiStats === "function") wikiStats = dbMod.getWikiStats(db, workspace);
-    } catch {}
-    if (!recentObs.length && !recentAtoms.length && !recentChanges.length && !wikiStats.total) return "";
-    const parts = [];
-    if (recentObs[0]) parts.push(`Recent decision/milestone: [${recentObs[0].type}] ${recentObs[0].title}`);
-    if (recentAtoms.length) {
-      parts.push(`Key gotchas: ${recentAtoms.map((a) => `[#${a.id}] ${a.gotcha_fix || a.question}`).join("; ")}`);
+    const mod = await loadCapability("capability:file-observer", {
+      from: import.meta.url,
+      module: "scripts/lib/continuity-brief.mjs",
+    });
+    if (typeof mod?.buildContinuityBrief === "function") {
+      return (await mod.buildContinuityBrief(cwd, { reconcileBudgetMs: 400, maxFiles: 200, sessionId: "cursor-session-start" })) || "";
     }
-    if (recentChanges.length) {
-      parts.push(`Recent edits: ${recentChanges.map((e) => `${e.path} (${e.op})`).join(", ")}`);
-    }
-    if (wikiStats.total > 0) {
-      parts.push(`Wiki: ${wikiStats.modules} modules${wikiStats.stale > 0 ? ` (${wikiStats.stale} stale)` : ""}`);
-    }
-    return `[z-brain continuity: project "${project}"] ${parts.join(" | ")}.`;
+  } catch {}
+  return "";
+}
+
+async function lintUiEdit(filePath, cwd, cfg) {
+  if (!filePath || !UI_EXT.test(filePath)) return null;
+  if (!cfgVibeOn(cfg)) return null;
+  try {
+    const craft = await loadCapability("capability:ui-craftsmanship", { from: import.meta.url });
+    if (typeof craft?.lintUiContent !== "function") return null;
+    const abs = path.isAbsolute(filePath) ? filePath : path.resolve(cwd, filePath);
+    if (!fs.existsSync(abs)) return null;
+    const content = fs.readFileSync(abs, "utf8");
+    const report = craft.lintUiContent(content, path.basename(abs), cwd);
+    if (!report?.errorCount) return null;
+    const details = (report.violations || [])
+      .filter((v) => v.severity === "error")
+      .slice(0, 3)
+      .map((v) => `• [${v.ruleId}] Line ${v.line}: ${v.message}`)
+      .join("\n");
+    return `[z-craft] Anti-Slop Alert on ${path.basename(abs)} (${report.errorCount} error(s)):\n${details}`;
   } catch {
-    return "";
+    return null;
+  }
+}
+
+/** Opt-in: ZCRAFT_VIBE_GUARD=1|on or craft.vibeGuard / harness.vibeGuard in .zero-token.json */
+function cfgVibeOn(cfg) {
+  const env = process.env.ZCRAFT_VIBE_GUARD;
+  if (env === "0" || env === "off") return false;
+  if (env === "1" || env === "on") return true;
+  return cfg?.craft?.vibeGuard === true || cfg?.harness?.vibeGuard === true;
+}
+
+async function collectOptionalGateFindings(cfg, state, cwd) {
+  if (cfg?.harness?.stopGate?.runGateDiff !== true) return [];
+  if (Object.keys(state?.dirtyFiles || {}).length === 0) return [];
+  try {
+    const diffRes = cp.spawnSync("git", ["diff", "HEAD"], { cwd, encoding: "utf8", timeout: 1200 });
+    const diffText = (diffRes.stdout || "").trim();
+    if (!diffText) return [];
+    const mod = await loadCapability("capability:quality-gate", { from: import.meta.url });
+    if (typeof mod?.reviewCode !== "function") return [];
+    const res = await Promise.race([
+      mod.reviewCode({ diff: diffText, cwd, focus: "security" }),
+      new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+    return Array.isArray(res?.findings) ? res.findings : [];
+  } catch {
+    return [];
   }
 }
 
@@ -123,7 +144,6 @@ async function runPreTool(h, event, rawEvent, cwd, cfg) {
     }
   } catch {}
 
-  // Shell: full token guard. Reads: size-based full-file budget (Cursor has no offset/limit in the payload).
   if (isShell || isRead) {
     const finding = evaluateTokenGuard(cfg, rawEvent, tool, input, cwd);
     if (finding) {
@@ -136,6 +156,16 @@ async function runPreTool(h, event, rawEvent, cwd, cfg) {
         reason: finding.reason,
       });
       emit(h.renderHostDecision("cursor", "pre_tool", { decision: denied ? "deny" : "allow", reason: finding.reason }));
+      return;
+    }
+  }
+
+  if (isShell) {
+    const loopFinding = checkLoopAntigravity(cfg, rawEvent, tool, input, cwd);
+    if (loopFinding) {
+      const denied = loopFinding.mode === "deny";
+      appendLedger({ t: denied ? "deny" : "warn", event: "loop", bytes: 0, file: "", reason: loopFinding.reason });
+      emit(h.renderHostDecision("cursor", "pre_tool", { decision: denied ? "deny" : "allow", reason: loopFinding.reason }));
       return;
     }
   }
@@ -179,14 +209,8 @@ async function main() {
   }
 
   if (event.phase === "session_start") {
-    const handover = h.readWorkspaceHandover(cwd);
-    const open = typeof h.openProposals === "function" ? h.openProposals(cwd) : [];
-    const brainBrief = await loadBrainSessionBrief(cwd);
-    const parts = [];
-    if (handover?.summary) parts.push(`[z-harness] Handover: ${handover.summary}`);
-    if (open.length) parts.push(`[z-harness] ${h.describeProposalReminder(open)}`);
-    if (brainBrief) parts.push(brainBrief);
-    emit(h.renderHostDecision("cursor", "session_start", { reason: parts.join(" ") }));
+    const brief = await loadContinuityBrief(cwd);
+    emit(h.renderHostDecision("cursor", "session_start", { reason: brief || "" }));
     return;
   }
 
@@ -237,6 +261,12 @@ async function main() {
         h.recordEditEvent(state, target, cwd);
         h.saveHarnessState(state);
       }
+      const vibe = await lintUiEdit(target, cwd, cfg);
+      if (vibe) contexts.push(vibe);
+    }
+    if (contexts.length) {
+      emit({ additional_context: contexts.join("\n") });
+      return;
     }
     emit({});
     return;
@@ -256,6 +286,7 @@ async function main() {
     const loopMsg = checkLoopPost(cfg, { session_id: event.sessionId }, "Bash", { command }, cwd);
     if (loopMsg) contexts.push(loopMsg);
 
+    const outcome = output.trim() ? h.parseTestOutcome(output) : { conclusive: false, passed: false, exitCode: null };
     if (output.trim() && typeof h.updateHarnessPost === "function") {
       h.updateHarnessPost(h, cfg, {
         sessionId,
@@ -265,31 +296,9 @@ async function main() {
         toolResult: output,
         contexts,
       });
-    } else if (output.trim()) {
-      // Fallback if runner module is absent (older installs)
-      const state = h.loadHarnessState(sessionId, cwd);
-      h.mergeAcceptance(state, cfg?.harness?.acceptance);
-      const acceptanceId = h.matchAcceptance(command, state.contract?.acceptance || []);
-      const outcome = h.parseTestOutcome(output);
-      const proposalVerify =
-        typeof h.openProposals === "function" &&
-        h.openProposals(cwd).some((p) => p.verify && h.matchAcceptance(command, [{ id: p.id, cmd: p.verify }]));
-      const knownTest = h.isTestCommand(command) || Boolean(acceptanceId) || proposalVerify;
-      if (knownTest || outcome.conclusive) {
-        h.recordTestEvent(state, {
-          command,
-          passed: Boolean(outcome.passed),
-          exitCode: outcome.exitCode,
-          conclusive: outcome.conclusive !== false,
-          source: "observed_shell",
-        });
-        const thrash = h.detectThrashLoop(state, cfg);
-        if (thrash) state.pendingHint = thrash.message;
-        h.saveHarnessState(state);
-      }
     }
 
-    if (typeof h.checkHarvestAdvice === "function") {
+    if (typeof h.checkHarvestAdvice === "function" && outcome.conclusive && outcome.passed) {
       const harvestMsg = h.checkHarvestAdvice(
         { session_id: event.sessionId, tool_result: { exit_code: 0, output } },
         { command }
@@ -315,22 +324,17 @@ async function main() {
       if (brain?.flushSpool) brain.flushSpool(brain.getDb());
     } catch {}
 
+    const state = h.loadHarnessState(sessionId, cwd);
+    const diffFindings = await collectOptionalGateFindings(cfg, state, cwd);
     const gate =
       typeof h.runHarnessStop === "function"
         ? h.runHarnessStop(h, cfg, {
             sessionId,
             cwd,
+            diffFindings,
             cursorWarnOnce: true,
           })
-        : (() => {
-            const state = h.loadHarnessState(sessionId, cwd);
-            const proposals =
-              typeof h.evaluateProposals === "function" ? h.evaluateProposals(state, h.openProposals(cwd), { sessionId }) : null;
-            const g = h.evaluateStopGate(state, cfg, { proposals });
-            if (proposals?.delivered?.length) h.markDelivered(cwd, proposals.delivered.map((p) => p.id));
-            h.saveHarnessState(state);
-            return g;
-          })();
+        : h.evaluateStopGate(state, cfg, { diffFindings });
 
     emit(h.renderHostDecision("cursor", "stop", gate));
     return;

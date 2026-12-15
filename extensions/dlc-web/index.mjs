@@ -11,7 +11,9 @@ import {
   checkClientSecretLeak,
   checkMissingImgAlt,
   checkArbitraryTailwind,
-  checkUseClientFetch
+  checkUseClientFetch,
+  checkFocusOutlineRemoved,
+  checkRawImgInNextApp
 } from './linters/web-gate-checks.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -28,7 +30,9 @@ export const gateChecks = {
   checkClientSecretLeak,
   checkMissingImgAlt,
   checkArbitraryTailwind,
-  checkUseClientFetch
+  checkUseClientFetch,
+  checkFocusOutlineRemoved,
+  checkRawImgInNextApp
 };
 
 export function activateDlc(zruntime) {

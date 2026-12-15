@@ -2,6 +2,7 @@ node_modules/
 .token-diet/
 bench/fixtures/*
 !bench/fixtures/advisor/
+!bench/fixtures/dlc-web/
 test/fixtures/
 bench/results.json
 bench/run.log

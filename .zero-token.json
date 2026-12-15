@@ -8,7 +8,7 @@
     "acceptance": [
       {
         "id": "upgrade-gate",
-        "cmd": "node tools/run-tests.mjs harness dlc-web visual-regression calibrate coupling shared-runtime"
+        "cmd": "node tools/run-tests.mjs harness dlc-web visual-regression calibrate coupling shared-runtime && npm run measure:vector"
       }
     ]
   }

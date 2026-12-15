@@ -34,8 +34,8 @@ async function main() {
   ok(manifest.id === 'dlc-web', 'manifest id');
   ok(manifest.version === expectedVersion, 'manifest version matches package');
   ok(manifest.kind === 'extension-dlc', 'kind extension-dlc');
-  ok(manifest.contributions.gateChecks.length === 4, '4 gate checks');
-  ok(Object.keys(rules).length === 4, '4 web rules');
+  ok(manifest.contributions.gateChecks.length === 6, '6 gate checks');
+  ok(Object.keys(rules).length === 6, '6 web rules');
   ok(Array.isArray(concepts) && concepts.length === 5, '5 concepts');
   ok(Boolean(synonyms.tailwind), 'synonyms include tailwind');
 
@@ -53,6 +53,26 @@ async function main() {
     gateChecks.checkUseClientFetch('await fetch("https://api.example.com/orders")', 'app/orders/page.tsx', 10),
     'catches page fetch'
   );
+  ok(gateChecks.checkFocusOutlineRemoved('className="outline-none"', 'Button.tsx', 4), 'catches outline-none');
+  ok(!gateChecks.checkFocusOutlineRemoved('className="outline-none focus-visible:ring-2"', 'Button.tsx', 4), 'allows focus-visible');
+  ok(gateChecks.checkRawImgInNextApp('<img src="/hero.png" alt="Hero" />', 'app/page.tsx', 8), 'catches raw img in app');
+
+  console.log('dlc-web: held-out fixtures');
+  const heldOutBad = path.join(root, 'bench/fixtures/dlc-web/held-out/app/page.tsx');
+  const heldOutClean = path.join(root, 'bench/fixtures/dlc-web/held-out/app/clean/page.tsx');
+  const badLines = fs.readFileSync(heldOutBad, 'utf8').split(/\r?\n/);
+  const cleanLines = fs.readFileSync(heldOutClean, 'utf8').split(/\r?\n/);
+  const runAll = (line, file, i) =>
+    Object.values(gateChecks)
+      .map((fn) => fn(line, file, i + 1))
+      .filter(Boolean);
+  const badHits = badLines.flatMap((line, i) => runAll(line, 'app/page.tsx', i));
+  const cleanHits = cleanLines.flatMap((line, i) => runAll(line, 'app/clean/page.tsx', i));
+  ok(badHits.some((h) => /WEB-CLIENT-SECRET/.test(h.rule)), 'held-out catches client secret');
+  ok(badHits.some((h) => /WEB-FOCUS-NONE/.test(h.rule)), 'held-out catches outline-none');
+  ok(badHits.some((h) => /WEB-RAW-IMG/.test(h.rule)), 'held-out catches raw img');
+  ok(badHits.some((h) => /WEB-ARBITRARY-TAILWIND/.test(h.rule)), 'held-out catches arbitrary Tailwind');
+  ok(cleanHits.length === 0, `held-out clean page stays clean (got ${cleanHits.length})`);
 
   const runtime = new ZRuntime();
   let activated = false;
@@ -71,7 +91,7 @@ async function main() {
     const loadedRules = loadDlcRules({ cwd: tmp, extraDirs: [extensionsDir] });
     ok(Boolean(loadedRules.R_WEB_NEXT_APP_ROUTER), 'loadDlcRules merges R_WEB_NEXT_APP_ROUTER');
     const checks = await loadDlcGateChecks({ cwd: tmp, extraDirs: [extensionsDir] });
-    ok(Array.isArray(checks) && checks.length >= 4, `loadDlcGateChecks returns >=4 handlers (got ${checks?.length})`);
+    ok(Array.isArray(checks) && checks.length >= 6, `loadDlcGateChecks returns >=6 handlers (got ${checks?.length})`);
     ok(
       checks.some((fn) => fn('const x = process.env.API_SECRET;', 'app/page.tsx', 1)),
       'loaded gate check catches API_SECRET'

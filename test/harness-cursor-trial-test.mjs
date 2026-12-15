@@ -14,6 +14,8 @@ const hooksJson = JSON.parse(fs.readFileSync(path.join(root, ".cursor", "hooks.j
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "z-cursor-trial-"));
 const harnessDir = path.join(tmp, "harness");
 const workDir = path.join(tmp, "repo");
+const trialId = `trial-${Date.now()}`;
+const sid = (name) => `${trialId}-${name}`;
 fs.mkdirSync(harnessDir, { recursive: true });
 fs.mkdirSync(workDir, { recursive: true });
 fs.writeFileSync(path.join(workDir, "package.json"), JSON.stringify({ name: "trial-app" }));
@@ -109,18 +111,18 @@ try {
   } catch {}
   note(boot.status === 0 && bootJson && typeof bootJson === "object", "installed stop command starts", boot.status === 0 ? bootOut : boot.stderr || bootOut);
 
-  const edited = edit("conv-a");
+  const edited = edit(sid("a"));
   note(edited.out === "{}", "afterFileEdit records quietly", edited.out);
 
-  const untested = stop("conv-a", 0, { Z_HARNESS_STOP_MODE: "enforce" });
+  const untested = stop(sid("a"), 0, { Z_HARNESS_STOP_MODE: "enforce" });
   note(
     Boolean(untested.json?.followup_message?.includes("UNTESTED_EDITS")),
     "stop after an edit asks the agent to verify",
     untested.json?.followup_message || untested.out
   );
 
-  shell("conv-a", "node test/harness-test.mjs", "PASS 41 tests");
-  const unscoped = stop("conv-a", 1, { Z_HARNESS_STOP_MODE: "enforce" });
+  shell(sid("a"), "node test/harness-test.mjs", "PASS 41 tests");
+  const unscoped = stop(sid("a"), 1, { Z_HARNESS_STOP_MODE: "enforce" });
   const unscopedMsg = unscoped.json?.followup_message || "";
   note(
     unscopedMsg.includes("UNSCOPED_EVIDENCE"),
@@ -132,29 +134,29 @@ try {
     path.join(workDir, ".zero-token.json"),
     JSON.stringify({ harness: { acceptance: [{ id: "tests", cmd: "npm test" }] } })
   );
-  shell("conv-a", "npm test", "PASS 41 tests");
-  const cleared = stop("conv-a", 0, { Z_HARNESS_STOP_MODE: "enforce" });
+  shell(sid("a"), "npm test", "PASS 41 tests");
+  const cleared = stop(sid("a"), 0, { Z_HARNESS_STOP_MODE: "enforce" });
   note(cleared.out === "{}", "npm test matching acceptance lets the agent stop", cleared.out);
 
-  edit("conv-b");
-  const other = stop("conv-b", 0, { Z_HARNESS_STOP_MODE: "enforce" });
+  edit(sid("b"));
+  const other = stop(sid("b"), 0, { Z_HARNESS_STOP_MODE: "enforce" });
   note(
     Boolean(other.json?.followup_message?.includes("UNTESTED_EDITS")),
     "a second chat does not inherit the first chat's proof",
     other.json?.followup_message || other.out
   );
 
-  edit("conv-loop");
+  edit(sid("loop"));
   const blocked = [];
-  for (let i = 0; i < 3; i++) blocked.push(stop("conv-loop", i, { Z_HARNESS_STOP_MODE: "enforce" }));
+  for (let i = 0; i < 3; i++) blocked.push(stop(sid("loop"), i, { Z_HARNESS_STOP_MODE: "enforce" }));
   note(Boolean(blocked[0].json?.followup_message), "enforce block 1 returns a follow-up", blocked[0].out);
   note(Boolean(blocked[1].json?.followup_message), "enforce block 2 returns a follow-up", blocked[1].out);
   note(blocked[2].out === "{}", "the third stop releases instead of looping forever", blocked[2].out);
 
   const started = runHook({
     hook_event_name: "sessionStart",
-    conversation_id: "conv-c",
-    session_id: "conv-c",
+    conversation_id: sid("c"),
+    session_id: sid("c"),
     cwd: workDir,
     workspace_roots: [workDir],
     is_background_agent: false,
@@ -166,31 +168,31 @@ try {
     started.json?.additional_context || started.out
   );
 
-  edit("conv-d");
-  shell("conv-d", "npm test", "");
-  const emptyOut = stop("conv-d", 0, { Z_HARNESS_STOP_MODE: "enforce" });
+  edit(sid("d"));
+  shell(sid("d"), "npm test", "");
+  const emptyOut = stop(sid("d"), 0, { Z_HARNESS_STOP_MODE: "enforce" });
   note(
     Boolean(emptyOut.json?.followup_message?.includes("UNTESTED_EDITS")),
     "npm test with empty shell output does not count as proof",
     emptyOut.json?.followup_message || emptyOut.out
   );
 
-  shell("conv-d", "npm test", "Error: connection reset");
-  const vagueFail = stop("conv-d", 1, { Z_HARNESS_STOP_MODE: "enforce" });
+  shell(sid("d"), "npm test", "Error: connection reset");
+  const vagueFail = stop(sid("d"), 1, { Z_HARNESS_STOP_MODE: "enforce" });
   note(
     Boolean(vagueFail.json?.followup_message?.includes("FAILING_TESTS")),
     "shell text with no pass or fail marker keeps the gate shut",
     vagueFail.json?.followup_message || vagueFail.out
   );
 
-  edit("conv-e");
-  const warned = stop("conv-e", 0, { Z_HARNESS_STOP_MODE: "warn" });
+  edit(sid("e"));
+  const warned = stop(sid("e"), 0, { Z_HARNESS_STOP_MODE: "warn" });
   note(
     Boolean(warned.json?.followup_message?.includes("UNTESTED_EDITS")),
     "warn mode tells the agent once",
     warned.json?.followup_message || warned.out
   );
-  const warnedAgain = stop("conv-e", 1, { Z_HARNESS_STOP_MODE: "warn" });
+  const warnedAgain = stop(sid("e"), 1, { Z_HARNESS_STOP_MODE: "warn" });
   note(warnedAgain.out === "{}", "the second warn stop is allowed", warnedAgain.out);
 
   fs.writeFileSync(
@@ -207,7 +209,7 @@ try {
   const misplaced = spawnSync(process.execPath, [hookScript], {
     input: JSON.stringify({
       hook_event_name: "afterFileEdit",
-      conversation_id: "conv-cwd",
+      conversation_id: sid("cwd"),
       workspace_roots: [workDir],
       file_path: path.join(workDir, "OrderService.js"),
       edits: [{ old_string: "1", new_string: "2" }],
@@ -221,7 +223,7 @@ try {
   const rooted = spawnSync(process.execPath, [hookScript], {
     input: JSON.stringify({
       hook_event_name: "stop",
-      conversation_id: "conv-cwd",
+      conversation_id: sid("cwd"),
       status: "completed",
       loop_count: 0,
       workspace_roots: [workDir],
@@ -248,11 +250,11 @@ try {
     const cursorStyle = (p) => "/" + p.replace(/\\/g, "/").replace(/^([A-Za-z]):/, (_, d) => `${d.toLowerCase()}:`);
     const rootStyle = cursorStyle(workDir);
     const fileStyle = cursorStyle(path.join(workDir, "OrderService.js"));
-    const sid = "conv-win-root";
+    const winSid = sid("win-root");
     const winEdit = spawnSync(process.execPath, [hookScript], {
       input: JSON.stringify({
         hook_event_name: "afterFileEdit",
-        conversation_id: sid,
+        conversation_id: winSid,
         workspace_roots: [rootStyle],
         file_path: fileStyle,
         edits: [{ old_string: "1", new_string: "2" }],
@@ -265,7 +267,7 @@ try {
     const winStop = spawnSync(process.execPath, [hookScript], {
       input: JSON.stringify({
         hook_event_name: "stop",
-        conversation_id: sid,
+        conversation_id: winSid,
         status: "completed",
         loop_count: 0,
         workspace_roots: [rootStyle],
@@ -293,7 +295,7 @@ try {
   // Permission hooks: Cursor blocks the action when the reply lacks a valid `permission`.
   const permission = (payload) => {
     const res = spawnSync(process.execPath, [hookScript], {
-      input: JSON.stringify({ conversation_id: "conv-pre", cwd: workDir, workspace_roots: [workDir], ...payload }),
+      input: JSON.stringify({ conversation_id: sid("pre"), cwd: workDir, workspace_roots: [workDir], ...payload }),
       encoding: "utf8",
       timeout: 15000,
       cwd: workDir,
@@ -349,6 +351,34 @@ try {
     sandbox: false,
   });
   note(badCwd.status === 0 && badCwd.json?.permission === "allow", "a missing workspace still yields a valid allow", badCwd.raw);
+
+  // Loop-breaker: identical Bash fingerprints escalate after threshold (default 3).
+  const loopCmd = `node -e "console.log('loop-fingerprint-${trialId}')"`;
+  const loopHits = [];
+  for (let i = 0; i < 3; i++) {
+    loopHits.push(
+      permission({
+        hook_event_name: "beforeShellExecution",
+        conversation_id: sid("loop-break"),
+        command: loopCmd,
+        sandbox: false,
+      })
+    );
+  }
+  note(
+    loopHits[0].json?.permission === "allow" && loopHits[1].json?.permission === "allow",
+    "loop-breaker allows the first two identical shells",
+    loopHits[1].raw
+  );
+  note(
+    /identical|times with identical/i.test(loopHits[2].json?.agent_message || ""),
+    "loop-breaker warns on the third identical shell",
+    loopHits[2].raw
+  );
+
+  // Harvest nudge only after a conclusive green acceptance run (may be empty if recently advised).
+  const harvestShell = shell(sid("harvest"), "npm test", "PASS 12 tests");
+  note(harvestShell.status === 0, "green npm test harvest path does not crash", harvestShell.err || harvestShell.out);
 
   const failed = findings.filter((item) => !item.ok);
   console.log("");

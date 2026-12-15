@@ -215,7 +215,7 @@ Every plugin runs independently over MCP and degrades gracefully when sibling pl
 | [**`dlc-erp`**](extensions/dlc-erp) | **DLC** | `1.18.0` | **ERP Domain Extension:** Financial precision audits (`decimal` vs `double`), WMS handover validation, and SQL `UPDLOCK` enforcement. |
 | [**`dlc-desktop-devexpress`**](extensions/dlc-desktop-devexpress) | **DLC** | `1.18.0` | **WinForms / DevExpress Extension:** Detects banned `BindingSource` wiring, `Application.DoEvents` reentrancy, and unmarshaled cross-thread UI mutations. |
 | [**`dlc-security`**](extensions/dlc-security) | **DLC** | `1.18.0` | **App Security Extension:** Blocks unsafe deserialization (`BinaryFormatter`), TLS certificate bypasses, weak crypto hashes/ciphers, and shell/SQL injection sinks. |
-| [**`dlc-web`**](extensions/dlc-web) | **DLC** | `1.18.0` | **Web Extension:** Next.js App Router / Tailwind token / WCAG rules plus client-secret, img-alt, arbitrary-utility, and page-fetch gate checks. |
+| [**`dlc-web`**](extensions/dlc-web) | **DLC** | `1.18.0` | **Web Extension:** Next.js / Tailwind / WCAG rules plus gates for client secrets, img alt, arbitrary utilities, page fetch, focus-visible, and raw `<img>` (prefer `next/image`). |
 
 ---
 
