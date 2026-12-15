@@ -1,6 +1,6 @@
 {
   "name": "@z-plugin/dlc-web",
-  "version": "1.18.0",
+  "version": "1.19.0",
   "type": "module",
   "private": true,
   "main": "index.mjs",

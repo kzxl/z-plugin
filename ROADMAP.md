@@ -1,6 +1,6 @@
 # z-plugin Roadmap
 
-Current release: **v1.18.0** (upgrade train toward **v1.19 / v1.20** on branch). Every milestone below is grounded in measured repository benchmarks and test gates.
+Current release: **v1.19.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
 
 ---
 
@@ -16,7 +16,7 @@ Current release: **v1.18.0** (upgrade train toward **v1.19 / v1.20** on branch).
 
 ---
 
-## Shipped in this upgrade train (v1.19 / v1.20 candidates)
+## Shipped in v1.19.0
 
 - **Cursor ↔ Claude/Antigravity harness parity (deep)**: Shared `harness-hook-runner.mjs`; Cursor loop-breaker, opt-in vibe-guard, optional `runGateDiff`, harvest-on-green, full continuity brief; dogfood `.cursor/hooks.json`.
 - **Kernel hardening**: thrash scoped to post-evidence edits; `ServiceRegistry` + `orchestrateTask` via `capability-loader`; CI + `npm run verify`.

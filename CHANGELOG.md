@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.19.0 (2026-12-15)
+
 - **Cursor parity (deep)**: `cursor-hook.mjs` loop-breaker on shell, opt-in vibe-guard (`ZCRAFT_VIBE_GUARD=1` or `craft.vibeGuard`), optional `stopGate.runGateDiff`, harvest only after conclusive green tests, sessionStart via shared `continuity-brief.mjs`; Cursor scenarios in `eval:harness` + trial loop/harvest coverage.
 - **Harness thrash attribution**: `recordTestEvent` only increments `editFailCycles` for files edited after the last conclusive evidence (no false thrash on earlier YAML/CI edits).
 - **ServiceRegistry**: `autoBootstrapCoreServices` loads plugins exclusively through `capability-loader`.

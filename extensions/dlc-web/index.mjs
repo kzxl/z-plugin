@@ -40,7 +40,7 @@ export function activateDlc(zruntime) {
   if (zruntime.eventBus) {
     zruntime.eventBus.emit('dlc:activated', {
       id: 'dlc-web',
-      version: '1.18.0',
+      version: '1.19.0',
       ruleCount: Object.keys(rules).length,
       synonymCount: Object.keys(synonyms).length
     });
@@ -50,7 +50,7 @@ export function activateDlc(zruntime) {
 
 export default {
   id: 'dlc-web',
-  version: '1.18.0',
+  version: '1.19.0',
   rules,
   synonyms,
   concepts,
