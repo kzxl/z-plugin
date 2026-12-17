@@ -227,9 +227,16 @@ Run `npx @kzxl/z-plugin init cursor`. This creates:
 - `.cursor/mcp.json`: Configures the MCP servers for `outline`, `search`, `trace_path`, `zbrain_fetch`, and `zgate_review`.
 
 ### Claude Code
-Run `npx @kzxl/z-plugin init claude`. This creates:
+Native plugin marketplace (recommended — installs MCP servers, skills, commands, agents and hooks):
+```bash
+claude plugin marketplace add kzxl/z-plugin
+claude plugin install z-token@z-plugin z-brain@z-plugin z-mind@z-plugin z-gate@z-plugin z-craft@z-plugin z-vision@z-plugin z-probe@z-plugin
+```
+
+Per-project scaffold — run `npx @kzxl/z-plugin init claude`. This creates:
 - `CLAUDE.md`: Compact instructions and invariants for Claude Code CLI.
-- `.claude_mcp.json`: MCP server endpoints.
+- `.mcp.json`: MCP server endpoints (Claude Code project-scoped MCP config).
+- `.claude/commands/wiki.md`: `/wiki` slash command.
 
 ### Google Antigravity 2.0 & ZCode
 Run `powershell -ExecutionPolicy Bypass -File install.ps1` (add `-Target zcode|all` to include ZCode CLI). This synchronizes selected plugins plus shared `packages/z-runtime` to `~/.gemini/config/` (with native Antigravity subagent schemas) and `~/.zcode/`, registers MCP servers, and activates single-process `PreToolUse` / `PostToolUse` / `Stop` + `SessionStart` handover hooks.

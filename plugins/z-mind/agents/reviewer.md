@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Adversarial Code Reviewer sub-agent (Adaptive Tier 2/3 — invoke with Model: "flash" for standard diffs, or Model: "pro" for security/concurrency/core diffs). Scrutinizes diffs against engineering invariants, checks Net Engineering Value (NEV), detects wrapper hell, and catches latent regressions.
+description: "Adversarial Code Reviewer sub-agent (Adaptive Tier 2/3 — invoke with Model: \"flash\" for standard diffs, or Model: \"pro\" for security/concurrency/core diffs). Scrutinizes diffs against engineering invariants, checks Net Engineering Value (NEV), detects wrapper hell, and catches latent regressions."
 subagent: true
 mainAgent: false
 tools: [read_file, run_command, manage_task]

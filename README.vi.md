@@ -243,9 +243,16 @@ Chạy lệnh `npx @kzxl/z-plugin init cursor`. Lệnh sẽ tự động tạo:
 - `.cursor/mcp.json`: Đăng ký máy chủ MCP cung cấp `outline`, `search`, `trace_path`, `zbrain_fetch`, và `zgate_review`.
 
 ### Claude Code
-Chạy lệnh `npx @kzxl/z-plugin init claude`. Lệnh sẽ tạo:
+Cài dạng plugin chuẩn Claude Code (khuyên dùng — gồm MCP servers, skills, commands, agents và hooks):
+```bash
+claude plugin marketplace add kzxl/z-plugin
+claude plugin install z-token@z-plugin z-brain@z-plugin z-mind@z-plugin z-gate@z-plugin z-craft@z-plugin z-vision@z-plugin z-probe@z-plugin
+```
+
+Hoặc scaffold theo từng dự án bằng `npx @kzxl/z-plugin init claude`. Lệnh sẽ tạo:
 - `CLAUDE.md`: Bản tóm tắt nguyên tắc kỹ thuật ngắn gọn dành cho Claude Code CLI.
-- `.claude_mcp.json`: Danh sách endpoint MCP.
+- `.mcp.json`: Danh sách endpoint MCP (định dạng MCP cấp dự án của Claude Code).
+- `.claude/commands/wiki.md`: Lệnh slash `/wiki`.
 
 ### Google Antigravity 2.0 & ZCode
 Chạy lệnh PowerShell:

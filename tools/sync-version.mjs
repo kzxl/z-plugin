@@ -6,6 +6,7 @@
  * - marketplace.json
  * - plugins/*\/plugin.json (Antigravity)
  * - plugins/*\/.zcode-plugin/plugin.json (ZCode)
+ * - plugins/*\/.claude-plugin/plugin.json + .claude-plugin/marketplace.json (Claude Code)
  * - README.md Shipped Plugins table
  */
 
@@ -53,6 +54,23 @@ if (mktChanged) {
   console.log(`  - marketplace.json plugins already at ${targetVersion}`);
 }
 
+// 2b. Claude Code marketplace mirror
+const claudeMktPath = path.join(root, ".claude-plugin", "marketplace.json");
+if (fs.existsSync(claudeMktPath)) {
+  const claudeMkt = JSON.parse(fs.readFileSync(claudeMktPath, "utf8"));
+  let claudeMktChanged = false;
+  for (const p of claudeMkt.plugins || []) {
+    if (p.version !== targetVersion) {
+      p.version = targetVersion;
+      claudeMktChanged = true;
+    }
+  }
+  if (claudeMktChanged) {
+    fs.writeFileSync(claudeMktPath, JSON.stringify(claudeMkt, null, 2) + "\n", "utf8");
+    console.log(`  ✓ Updated .claude-plugin/marketplace.json plugins -> ${targetVersion}`);
+  }
+}
+
 // 3. plugins/* manifests
 const pluginsDir = path.join(root, "plugins");
 const folders = fs.readdirSync(pluginsDir).filter(f => fs.statSync(path.join(pluginsDir, f)).isDirectory());
@@ -79,6 +97,17 @@ for (const dirName of folders) {
       zcode.version = targetVersion;
       fs.writeFileSync(zcodePath, JSON.stringify(zcode, null, 2) + "\n", "utf8");
       console.log(`  ✓ Updated plugins/${dirName}/.zcode-plugin/plugin.json -> ${targetVersion}`);
+    }
+  }
+
+  // Claude Code
+  const claudePath = path.join(pDir, ".claude-plugin", "plugin.json");
+  if (fs.existsSync(claudePath)) {
+    const claude = JSON.parse(fs.readFileSync(claudePath, "utf8"));
+    if (claude.version !== targetVersion) {
+      claude.version = targetVersion;
+      fs.writeFileSync(claudePath, JSON.stringify(claude, null, 2) + "\n", "utf8");
+      console.log(`  ✓ Updated plugins/${dirName}/.claude-plugin/plugin.json -> ${targetVersion}`);
     }
   }
 

@@ -22,7 +22,7 @@
       ]
     }
   },
-  "hooks": "./hooks/hooks.json",
+  "hooks": "./hooks/zcode-hooks.json",
   "skills": "./skills",
   "author": {
     "name": "kzxl"

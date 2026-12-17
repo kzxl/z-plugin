@@ -32,6 +32,15 @@ for (const p of mkt.plugins) {
   ok(p.version === releaseVersion, `marketplace.json plugin '${p.name}' version (${p.version}) matches release (${releaseVersion})`);
 }
 
+// 1b. Check Claude Code marketplace mirror
+const claudeMktPath = path.join(root, ".claude-plugin", "marketplace.json");
+if (fs.existsSync(claudeMktPath)) {
+  const claudeMkt = JSON.parse(fs.readFileSync(claudeMktPath, "utf8"));
+  for (const p of claudeMkt.plugins || []) {
+    ok(p.version === releaseVersion, `.claude-plugin/marketplace.json plugin '${p.name}' version (${p.version}) matches release (${releaseVersion})`);
+  }
+}
+
 // 2. Check each plugin manifest
 const pluginsDir = path.join(root, "plugins");
 const pluginFolders = fs.readdirSync(pluginsDir).filter(f => fs.statSync(path.join(pluginsDir, f)).isDirectory());
@@ -51,6 +60,13 @@ for (const dirName of pluginFolders) {
   if (fs.existsSync(zcodeManifestPath)) {
     const zcode = JSON.parse(fs.readFileSync(zcodeManifestPath, "utf8"));
     ok(zcode.version === releaseVersion, `${dirName}/.zcode-plugin/plugin.json version (${zcode.version}) matches release (${releaseVersion})`);
+  }
+
+  // Claude Code .claude-plugin/plugin.json
+  const claudeManifestPath = path.join(pDir, ".claude-plugin", "plugin.json");
+  if (fs.existsSync(claudeManifestPath)) {
+    const claude = JSON.parse(fs.readFileSync(claudeManifestPath, "utf8"));
+    ok(claude.version === releaseVersion, `${dirName}/.claude-plugin/plugin.json version (${claude.version}) matches release (${releaseVersion})`);
   }
 
   // AEOS z-plugin.manifest.json

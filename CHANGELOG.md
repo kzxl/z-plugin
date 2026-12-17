@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Claude Code native plugin support**: `npm run build:manifests` now emits `.claude-plugin/marketplace.json` and per-plugin `.claude-plugin/plugin.json`, `.mcp.json` (`${CLAUDE_PLUGIN_ROOT}`), and Claude-format `hooks/hooks.json` (`type: "command"`, timeouts in seconds) converted from the ZCode process hooks. ZCode hooks moved to `hooks/zcode-hooks.json` (declared in `.zcode-plugin/plugin.json`), `z-mind` agent YAML fixed for strict validation, `agent-bridge` Claude export writes `.mcp.json`, and README documents `claude plugin marketplace add kzxl/z-plugin` + `claude plugin install`. New `test/claude-plugin-test.mjs`; `sync:version`, version and hooks contract tests cover the Claude manifests.
+- **Qoder package runtime fix**: `package-qoder.mjs` includes `z-token/scripts/calibrate-thresholds.mjs` (imported by `lib/dashboard.mjs`) so the packaged z-token MCP server starts.
+
 ## 1.19.0 (2026-12-15)
 
 - **Cursor parity (deep)**: `cursor-hook.mjs` loop-breaker on shell, opt-in vibe-guard (`ZCRAFT_VIBE_GUARD=1` or `craft.vibeGuard`), optional `stopGate.runGateDiff`, harvest only after conclusive green tests, sessionStart via shared `continuity-brief.mjs`; Cursor scenarios in `eval:harness` + trial loop/harvest coverage.

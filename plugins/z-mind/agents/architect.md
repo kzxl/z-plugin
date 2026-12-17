@@ -1,6 +1,6 @@
 ---
 name: architect
-description: System Architect sub-agent (Tier 2 Specialist — invoke with Model: "pro" or "inherit"). Specializes in modular decomposition, deep interface design, seam analysis, and architectural trade-off evaluations.
+description: "System Architect sub-agent (Tier 2 Specialist — invoke with Model: \"pro\" or \"inherit\"). Specializes in modular decomposition, deep interface design, seam analysis, and architectural trade-off evaluations."
 subagent: true
 mainAgent: false
 tools: [read_file, run_command, manage_task]

@@ -1,6 +1,6 @@
 ---
 name: investigator
-description: Diagnostic & Root-Cause Investigator sub-agent (Tier 2 Specialist — invoke with Model: "pro" or "inherit"). Specializes in isolated 4-phase diagnosis of hard bugs, race conditions, memory leaks, and concurrency deadlocks.
+description: "Diagnostic & Root-Cause Investigator sub-agent (Tier 2 Specialist — invoke with Model: \"pro\" or \"inherit\"). Specializes in isolated 4-phase diagnosis of hard bugs, race conditions, memory leaks, and concurrency deadlocks."
 subagent: true
 mainAgent: false
 tools: [read_file, run_command, manage_task]

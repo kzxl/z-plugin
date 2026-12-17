@@ -1,0 +1,72 @@
+{
+  "name": "z-plugin",
+  "description": "Zero-dependency MCP toolkit: compact context, episodic memory, engineering discipline, safety gates, adversarial probing, UI craft and desktop vision.",
+  "owner": {
+    "name": "kzxl"
+  },
+  "plugins": [
+    {
+      "name": "z-token",
+      "version": "1.19.0",
+      "description": "Save up to 95% tokens: Blocks oversized file reads, caps searches, filters build logs, and provides fast symbol outlines.",
+      "author": {
+        "name": "kzxl"
+      },
+      "source": "./plugins/z-token"
+    },
+    {
+      "name": "z-brain",
+      "version": "1.19.0",
+      "description": "Long-term episodic memory for AI agents: Recalls past bug fixes, solutions, and gotchas across sessions with sub-millisecond SQLite search.",
+      "author": {
+        "name": "kzxl"
+      },
+      "source": "./plugins/z-brain"
+    },
+    {
+      "name": "z-mind",
+      "version": "1.19.0",
+      "description": "Engineering discipline & cognitive guardrails: 4-phase bug diagnosis, zero-regression refactoring, deep architecture, and verified TDD.",
+      "author": {
+        "name": "kzxl"
+      },
+      "source": "./plugins/z-mind"
+    },
+    {
+      "name": "z-gate",
+      "version": "1.19.0",
+      "description": "Pre-commit safety & regression gate: Taint analysis, SQL injection defense, reuse discovery, and wrapper hell prevention.",
+      "author": {
+        "name": "kzxl"
+      },
+      "source": "./plugins/z-gate"
+    },
+    {
+      "name": "z-craft",
+      "version": "1.19.0",
+      "description": "Anti-slop linter & software craftsmanship: Eliminates neon gradients, arbitrary hex colors, and dead buttons with 4-state UX contracts.",
+      "author": {
+        "name": "kzxl"
+      },
+      "source": "./plugins/z-craft"
+    },
+    {
+      "name": "z-vision",
+      "version": "1.19.0",
+      "description": "Token-diet desktop vision (UIA tree, 64-bit dHash diffing, native WinRT OCR) and safe precision desktop arm (SendInput, batch plan, Esc emergency stop).",
+      "author": {
+        "name": "kzxl"
+      },
+      "source": "./plugins/z-vision"
+    },
+    {
+      "name": "z-probe",
+      "version": "1.19.0",
+      "description": "Adversarial failure-surface explorer and falsification-first test matrix generator with 6-class epistemic typing, compound risk synthesis, and bug-yield calibration.",
+      "author": {
+        "name": "kzxl"
+      },
+      "source": "./plugins/z-probe"
+    }
+  ]
+}

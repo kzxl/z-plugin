@@ -8,7 +8,7 @@
   "skills": "skills",
   "agents": "agents",
   "commands": "commands",
-  "hooks": "hooks/hooks.json",
+  "hooks": "hooks/zcode-hooks.json",
   "mcpServers": {
     "z-token": {
       "type": "stdio",

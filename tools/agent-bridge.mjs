@@ -397,7 +397,7 @@ export function exportAgentConfig(agentName, targetDir = process.cwd(), mode = '
     const claudeMdPath = path.join(targetDir, 'CLAUDE.md');
     fs.writeFileSync(claudeMdPath, rulesContent, 'utf8');
 
-    const claudeMcpPath = path.join(targetDir, '.claude_mcp.json');
+    const claudeMcpPath = path.join(targetDir, '.mcp.json');
     fs.writeFileSync(claudeMcpPath, JSON.stringify({ mcpServers }, null, 2), 'utf8');
 
     const files = [claudeMdPath, claudeMcpPath];

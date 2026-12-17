@@ -59,7 +59,7 @@ async function runTests() {
 
   const claudeExport = exportAgentConfig('claude', tempDir);
   testAssert(fs.existsSync(claudeExport.files[0]), 'CLAUDE.md exists');
-  testAssert(fs.existsSync(claudeExport.files[1]), '.claude_mcp.json exists');
+  testAssert(fs.existsSync(claudeExport.files[1]), '.mcp.json exists');
 
   const windsurfExport = exportAgentConfig('windsurf', tempDir);
   testAssert(fs.existsSync(windsurfExport.files[0]), '.windsurfrules exists');

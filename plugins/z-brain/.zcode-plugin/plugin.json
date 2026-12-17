@@ -18,5 +18,6 @@
         "ZBRAIN_WORKSPACE_ROOT": "${ZCODE_PROJECT_DIR}"
       }
     }
-  }
+  },
+  "hooks": "hooks/zcode-hooks.json"
 }

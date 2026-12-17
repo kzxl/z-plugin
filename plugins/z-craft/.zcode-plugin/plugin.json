@@ -18,5 +18,6 @@
   },
   "skills": [
     "skills/z-craft"
-  ]
+  ],
+  "hooks": "hooks/zcode-hooks.json"
 }

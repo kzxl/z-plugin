@@ -1,6 +1,8 @@
-// Hook config integrity for both host formats. Antigravity (`plugins/<p>/hooks.json`) and Claude/ZCode
-// (`plugins/<p>/hooks/hooks.json`) intentionally differ in events and matchers (behavioural pins live
-// in antigravity-hooks-test.mjs); this test guards the structure both must share:
+// Hook config integrity for the 3 host formats:
+//  - Antigravity (`plugins/<p>/hooks.json`)
+//  - ZCode (`plugins/<p>/hooks/zcode-hooks.json`, process handlers; declared in .zcode-plugin/plugin.json)
+//  - Claude Code (`plugins/<p>/hooks/hooks.json`, command handlers; default plugin discovery)
+// Behavioural pins live in antigravity-hooks-test.mjs; this test guards structure and script existence.
 //   - every referenced script exists inside the plugin,
 //   - Antigravity commands are `node ./scripts/...`; ZCode commands use `${CLAUDE_PLUGIN_ROOT}/scripts/...`,
 //   - timeouts stay within the host budget (<= 10s); opt-in guards (`enabled: false`) are validated too.
@@ -55,15 +57,30 @@ function checkZcode(plugin, file) {
   }
 }
 
+function checkClaude(plugin, file) {
+  const config = JSON.parse(fs.readFileSync(file, "utf8"));
+  for (const [event, entries] of Object.entries(config.hooks || {})) {
+    for (const h of handlersOf(entries)) {
+      const m = /^node "?\$\{CLAUDE_PLUGIN_ROOT\}\/(scripts\/[\w./-]+\.mjs)"?/.exec(h.command || "");
+      check(h.type === "command", `${plugin} ${event}: Claude handler must be a command hook`);
+      check(Boolean(m), `${plugin} ${event}: Claude command must invoke \${CLAUDE_PLUGIN_ROOT}/scripts/<file>.mjs (got ${h.command})`);
+      if (m) check(fs.existsSync(path.join(pluginsDir, plugin, m[1])), `${plugin} ${event}: missing script ${m[1]}`);
+      check(Number.isInteger(h.timeout) && h.timeout * 1000 <= MAX_TIMEOUT_MS, `${plugin} ${event}: timeout must be <= ${MAX_TIMEOUT_MS / 1000}s`);
+    }
+  }
+}
+
 for (const plugin of fs.readdirSync(pluginsDir)) {
   const agy = path.join(pluginsDir, plugin, "hooks.json");
-  const zcode = path.join(pluginsDir, plugin, "hooks", "hooks.json");
+  const zcode = path.join(pluginsDir, plugin, "hooks", "zcode-hooks.json");
+  const claude = path.join(pluginsDir, plugin, "hooks", "hooks.json");
   if (fs.existsSync(agy)) checkAntigravity(plugin, agy);
   if (fs.existsSync(zcode)) checkZcode(plugin, zcode);
+  if (fs.existsSync(claude)) checkClaude(plugin, claude);
 }
 
 if (failures) {
   console.error(`FAIL: ${failures}/${checked} hook config checks failed`);
   process.exit(1);
 }
-console.log(`PASS: ${checked} hook config checks across Antigravity and ZCode formats`);
+console.log(`PASS: ${checked} hook config checks across Antigravity, ZCode and Claude formats`);
