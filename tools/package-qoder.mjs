@@ -55,6 +55,7 @@ try {
     copy(`plugins/${id}/z-plugin.manifest.json`);
     copy(`plugins/${id}/scripts/mcp-server.mjs`);
     for (const lib of new Set([...libs, ...listPluginLibs(id)])) copy(`plugins/${id}/scripts/lib/${lib}.mjs`);
+    if (id === 'z-token') copy('plugins/z-token/scripts/calibrate-thresholds.mjs');
     const serverFile = path.join(stage, `plugins/${id}/scripts/mcp-server.mjs`);
     let server = fs.readFileSync(serverFile, 'utf8');
     if (id === 'z-token') server = server.replace('".zcode-plugin", "plugin.json"', '"plugin.json"');
