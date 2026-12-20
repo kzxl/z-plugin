@@ -6,6 +6,8 @@
 import { parseDiff } from './diff-parser.mjs';
 
 const CONVENTIONAL_COMMIT_REGEX = /^(feat|fix|refactor|test|docs|chore|perf|ci|style)(\([a-zA-Z0-9_\-\.\/]+\))?:\s.+/;
+// Also accepts timestamped format: [YYYY-MM-DD HH:mm] [Module] - [type] - [Feature]: summary
+const TIMESTAMPED_COMMIT_REGEX = /^\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\]\s+\[.+\]\s+-\s+\[.+\]:\s+.+/;
 
 export function auditDiff({ diff = '', commitMessage = '', cwd = process.cwd(), isRefactor = null }) {
   const parsed = parseDiff(diff);
@@ -21,10 +23,10 @@ export function auditDiff({ diff = '', commitMessage = '', cwd = process.cwd(), 
   // 1. Commit Message Convention Check (R_GIT)
   if (commitMessage) {
     const firstLine = commitMessage.trim().split(/\r?\n/)[0];
-    const isConventional = CONVENTIONAL_COMMIT_REGEX.test(firstLine);
+    const isConventional = CONVENTIONAL_COMMIT_REGEX.test(firstLine) || TIMESTAMPED_COMMIT_REGEX.test(firstLine);
     checks.push({ check: "Conventional Commit Format (R_GIT)", passed: isConventional });
     if (!isConventional) {
-      warnings.push(`Commit message '${firstLine}' does not follow Conventional Commits '<type>(<scope>): <subject>' (R_GIT).`);
+      warnings.push(`Commit message '${firstLine}' does not follow Conventional Commits '<type>(<scope>): <subject>' or Timestamped format '[YYYY-MM-DD HH:mm] [Module] - [type] - [Feature]: summary' (R_GIT).`);
     }
 
     // 2. Anti-Aggrandizement / Subjective Self-Praise (R_PROOF)

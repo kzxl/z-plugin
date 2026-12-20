@@ -135,8 +135,15 @@ export async function evaluateGitGuard(ev, tool, input) {
     return null;
   }
 
-  const msgMatch = cmd.match(/-m\s+["']([^"']+)["']/);
-  const commitMsg = msgMatch ? msgMatch[1] : '';
+  // Extract commit message from -m "msg", -m 'msg', or heredoc -m "$(cat <<'EOF'\n...\nEOF\n)"
+  let commitMsg = '';
+  const directMatch = cmd.match(/-m\s+["']([^"'$][^"']*)["']/);
+  if (directMatch) {
+    commitMsg = directMatch[1];
+  } else {
+    const heredocMatch = cmd.match(/-m\s+"?\$\(cat\s+<<'?(\w+)'?\s*\n([\s\S]+?)\n\1\s*\)/m);
+    if (heredocMatch) commitMsg = heredocMatch[2].trim();
+  }
   const cwd = ev.cwd || ev.workspacePaths?.[0] || process.cwd();
 
   let diff = '';
