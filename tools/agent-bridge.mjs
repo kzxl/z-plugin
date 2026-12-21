@@ -36,7 +36,7 @@ const PLUGIN_COMPACT_RULES = Object.freeze({
   'z-craft': '**UI Craftsmanship (`z-craft`):** Enforce design tokens, 4-state UX matrix, and verify UI diffs via `zcraft_lint_ui`.',
   'z-vision': '**Desktop Vision (`z-vision`):** Use `zvision_windows`, `zvision_observe`, and `zvision_act` (`mode: "auto"`) with `confirm_sensitive` safety guards.',
   'z-probe': '**Risk & Test Matrix (`z-probe`):** Surface structural risks via `zprobe_surface` and compile falsification-first specs via `zprobe_testplan`.',
-  'z-crew': '**Crew (`z-crew`):** Delegate parallel tasks via `zcrew_dispatch` with worktrees and dynamic roster.'
+  'z-crew': '**Crew (`z-crew`):** Default Boss mode — auto-delegate `>=2`-file coding/review slices via `zcrew_dispatch` with worktrees.'
 });
 
 function normalizePluginName(raw) {
