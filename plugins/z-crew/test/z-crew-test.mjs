@@ -466,12 +466,14 @@ try {
       check(init.result?.serverInfo?.name === 'z-crew', 'MCP initialize returns z-crew');
       const list = await rpc('tools/list', {});
       const toolNames = (list.result?.tools || []).map((t) => t.name);
-      check(toolNames.length === 13, `MCP exposes 13 tools (got ${toolNames.length})`);
+      check(toolNames.length === 15, `MCP exposes 15 tools (got ${toolNames.length})`);
       check(
         toolNames.includes('zcrew_roster_add') &&
           toolNames.includes('zcrew_dispatch') &&
-          toolNames.includes('zcrew_wait'),
-        'MCP exposes roster, dispatch, and zcrew_wait tools',
+          toolNames.includes('zcrew_wait') &&
+          toolNames.includes('zcrew_gc') &&
+          toolNames.includes('zcrew_wave_note'),
+        'MCP exposes roster, dispatch, zcrew_wait, zcrew_gc, and zcrew_wave_note tools',
       );
 
       const rosterCall = await rpc('tools/call', { name: 'zcrew_roster_list', arguments: {} });

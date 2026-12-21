@@ -191,6 +191,36 @@ export async function startHttpServer(engine, options = {}) {
         return sendJson(res, 200, await engine.waitForJobs(body));
       }
 
+      if (method === 'POST' && pathname === '/api/gc') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await engine.runGc(body));
+      }
+
+      if (pathname === '/api/trust') {
+        if (method === 'GET') return sendJson(res, 200, engine.listTrustedRepos());
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, engine.trustRepo(body.repoPath, body));
+        }
+        if (method === 'DELETE') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, engine.revokeRepoTrust(body.repoPath));
+        }
+      }
+
+      const waveNotesMatch = pathname.match(/^\/api\/waves\/([^/]+?)\/notes$/);
+      if (waveNotesMatch) {
+        const waveId = decodeURIComponent(waveNotesMatch[1]);
+        if (method === 'GET') {
+          const limit = parsedUrl.searchParams.has('limit') ? Number(parsedUrl.searchParams.get('limit')) : 50;
+          return sendJson(res, 200, engine.listWaveNotes(waveId, limit));
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 201, engine.addWaveNote({ waveId, ...body }));
+        }
+      }
+
       if (method === 'GET' && pathname === '/api/events') {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',

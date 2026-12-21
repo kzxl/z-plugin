@@ -109,6 +109,7 @@ export const els = {
   jobsTableWrap: document.getElementById('jobsTableWrap'),
   jobsTbody: document.getElementById('jobsTbody'),
 
+  gcBtn: document.getElementById('gcBtn'),
   rosterRefreshBtn: document.getElementById('rosterRefreshBtn'),
   rosterAddBtn: document.getElementById('rosterAddBtn'),
   rosterEmptyAddBtn: document.getElementById('rosterEmptyAddBtn'),

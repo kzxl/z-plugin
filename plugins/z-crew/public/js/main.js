@@ -226,6 +226,40 @@ els.bossTeamBtn.addEventListener('click', () => openDispatchModal('team', ''));
 els.addMemberBtn.addEventListener('click', () => openMemberModal(null));
 els.openDispatchBtn.addEventListener('click', () => openDispatchModal('single', ''));
 els.rosterRefreshBtn.addEventListener('click', () => loadAll(true));
+els.gcBtn?.addEventListener('click', () =>
+  withButtonBusy(els.gcBtn, 'Scanning...', async () => {
+    try {
+      const preview = await api('/api/gc', { method: 'POST', body: JSON.stringify({ dryRun: true, maxAgeDays: 7 }) });
+      const total = preview.removedWorktrees.length + preview.removedLogs.length + preview.removedPrompts.length;
+      if (total === 0) {
+        showToast(`No stale finalized artifacts to prune (${preview.skippedActive} active/retained protected).`);
+        return;
+      }
+      openConfirm(
+        'Prune Stale Artifacts',
+        `Remove ${total} finalized artifact(s) older than ${preview.maxAgeDays} days?`,
+        async () => {
+          const done = await api('/api/gc', { method: 'POST', body: JSON.stringify({ dryRun: false, maxAgeDays: 7 }) });
+          const removed = done.removedWorktrees.length + done.removedLogs.length + done.removedPrompts.length;
+          showToast(`Pruned ${removed} artifact(s) (${Math.round((done.bytesReclaimed || 0) / 1024)} KB reclaimed).`);
+        },
+        {
+          okLabel: 'Prune',
+          okVariant: 'danger',
+          details: [
+            `Worktrees: ${preview.removedWorktrees.length}`,
+            `Logs: ${preview.removedLogs.length}`,
+            `Prompts: ${preview.removedPrompts.length}`,
+            `Protected: ${preview.skippedActive}`,
+            `Reclaimable: ${Math.round((preview.bytesReclaimed || 0) / 1024)} KB`,
+          ],
+        },
+      );
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }),
+);
 els.rosterAddBtn.addEventListener('click', () => openMemberModal(null));
 els.rosterEmptyAddBtn.addEventListener('click', () => openMemberModal(null));
 els.retryLoadBtn.addEventListener('click', () => loadAll(true));

@@ -286,9 +286,20 @@ export class CrewDb {
         data_json TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS wave_notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        wave_id TEXT NOT NULL,
+        job_id TEXT,
+        member_id TEXT,
+        kind TEXT NOT NULL DEFAULT 'note',
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_job_events_job_seq ON job_events(job_id, id);
       CREATE INDEX IF NOT EXISTS idx_jobs_updated ON jobs(updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_jobs_member_status ON jobs(member_id, status);
+      CREATE INDEX IF NOT EXISTS idx_wave_notes_wave ON wave_notes(wave_id, id);
     `);
     const jobCols = new Set(
       this.db
@@ -624,6 +635,76 @@ export class CrewDb {
       .prepare('SELECT * FROM jobs WHERE wave_id = ? ORDER BY created_at ASC, id ASC')
       .all(waveId)
       .map(mapJobRow);
+  }
+
+  listJobsHoldingWorktreeLeases() {
+    return this.db
+      .prepare(
+        `SELECT * FROM jobs
+          WHERE status IN ('running', 'verifying')
+             OR (worktree_path IS NOT NULL AND team_json IS NOT NULL AND json_extract(team_json, '$.stage') = 'awaiting_decision')`,
+      )
+      .all()
+      .map(mapJobRow);
+  }
+
+  listAllJobsForGc() {
+    return this.db
+      .prepare('SELECT id, status, isolation, worktree_path, repo_path, branch_name, team_json, updated_at, finished_at FROM jobs')
+      .all()
+      .map((row) => ({
+        id: String(row.id),
+        status: String(row.status),
+        isolation: String(row.isolation),
+        worktreePath: row.worktree_path ? String(row.worktree_path) : null,
+        repoPath: String(row.repo_path),
+        branchName: row.branch_name ? String(row.branch_name) : null,
+        team: safeParseJson(row.team_json, null),
+        updatedAt: String(row.updated_at),
+        finishedAt: row.finished_at ? String(row.finished_at) : null,
+      }));
+  }
+
+  addWaveNote({ waveId, jobId = null, memberId = null, kind = 'note', content }) {
+    const cleanWave = String(waveId || '').trim();
+    const cleanContent = String(content || '').trim();
+    if (!cleanWave) throw new Error('waveId is required.');
+    if (!cleanContent) throw new Error('content is required.');
+    const createdAt = new Date().toISOString();
+    const res = this.db
+      .prepare('INSERT INTO wave_notes (wave_id, job_id, member_id, kind, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(cleanWave, jobId ?? null, memberId ?? null, String(kind || 'note').trim() || 'note', cleanContent.slice(0, 4000), createdAt);
+    return {
+      id: Number(res.lastInsertRowid),
+      waveId: cleanWave,
+      jobId: jobId ?? null,
+      memberId: memberId ?? null,
+      kind: String(kind || 'note').trim() || 'note',
+      content: cleanContent.slice(0, 4000),
+      createdAt,
+    };
+  }
+
+  listWaveNotes(waveId, limit = 50) {
+    const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+    const rows = this.db
+      .prepare(
+        `SELECT id, wave_id, job_id, member_id, kind, content, created_at
+           FROM wave_notes
+          WHERE wave_id = ?
+          ORDER BY id DESC
+          LIMIT ?`,
+      )
+      .all(String(waveId || '').trim(), safeLimit);
+    return rows.reverse().map((row) => ({
+      id: Number(row.id),
+      waveId: String(row.wave_id),
+      jobId: row.job_id ? String(row.job_id) : null,
+      memberId: row.member_id ? String(row.member_id) : null,
+      kind: String(row.kind),
+      content: String(row.content),
+      createdAt: String(row.created_at),
+    }));
   }
 
   updateJob(id, patch, expectedTeam) {

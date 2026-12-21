@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { validateSafeArg } from './process-utils.mjs';
+import { isSecretCopyTrusted, isSecretPath, validateRelativeRepoPath } from './repo-config.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -388,4 +389,123 @@ export async function discardWorktree(repoRoot, worktreePath, branchName, forceB
   } catch {
     // Ignore if branch was already deleted or never created
   }
+}
+
+function removeHydratedTarget(targetPath) {
+  try {
+    const stat = fs.lstatSync(targetPath);
+    if (stat.isSymbolicLink()) fs.unlinkSync(targetPath);
+    else fs.rmSync(targetPath, { recursive: true, force: true });
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+function copyDirectorySafe(srcDir, destDir, repoRealRoot) {
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcChild = path.join(srcDir, entry.name);
+    const destChild = path.join(destDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Hydration blocked: symlink inside copyPaths source '${srcChild}'.`);
+    }
+    if (entry.isDirectory()) {
+      const realChild = fs.realpathSync(srcChild);
+      const rel = path.relative(repoRealRoot, realChild);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new Error(`Hydration blocked: directory escapes repository root '${srcChild}'.`);
+      }
+      copyDirectorySafe(srcChild, destChild, repoRealRoot);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcChild, destChild);
+    }
+  }
+}
+
+export async function hydrateWorktree(repoRoot, worktreePath, config, options = {}) {
+  const symlinkPaths = Array.isArray(config?.symlinkPaths) ? config.symlinkPaths : [];
+  const copyPaths = Array.isArray(config?.copyPaths) ? config.copyPaths : [];
+  if (symlinkPaths.length === 0 && copyPaths.length === 0) {
+    return { hydratedPaths: [], skippedMissing: [] };
+  }
+
+  const repoRealRoot = fs.realpathSync(repoRoot);
+  const { stdout: excludePathRaw } = await runGit(
+    ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'],
+    worktreePath,
+  );
+  const excludePath = excludePathRaw.trim();
+  const hydratedPaths = [];
+  const skippedMissing = [];
+  const createdTargets = [];
+  const excludeEntries = [];
+
+  for (const rawPath of symlinkPaths) {
+    const { norm, srcAbs } = validateRelativeRepoPath(rawPath, repoRoot);
+    if (!fs.existsSync(srcAbs)) {
+      skippedMissing.push(norm);
+      continue;
+    }
+    const destAbs = path.resolve(worktreePath, norm);
+    const isDir = fs.statSync(srcAbs).isDirectory();
+    if (!fs.existsSync(destAbs)) {
+      fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+      const linkType = process.platform === 'win32' && isDir ? 'junction' : isDir ? 'dir' : 'file';
+      fs.symlinkSync(srcAbs, destAbs, linkType);
+      createdTargets.push(destAbs);
+    }
+    hydratedPaths.push(norm);
+    excludeEntries.push(isDir ? `/${norm}/` : `/${norm}`);
+    if (isDir) excludeEntries.push(`/${norm}`);
+  }
+
+  for (const rawPath of copyPaths) {
+    const { norm, srcAbs } = validateRelativeRepoPath(rawPath, repoRoot);
+    if (isSecretPath(norm) && !isSecretCopyTrusted(options.dataDir, repoRoot, norm)) {
+      throw Object.assign(
+        new Error(`Hydration blocked: '${norm}' matches secret denylist. Explicitly trust it before copying.`),
+        { code: 'HYDRATION_SECRET' },
+      );
+    }
+    if (!fs.existsSync(srcAbs)) {
+      skippedMissing.push(norm);
+      continue;
+    }
+    const destAbs = path.resolve(worktreePath, norm);
+    const srcStat = fs.lstatSync(srcAbs);
+    if (srcStat.isSymbolicLink()) {
+      throw new Error(`Hydration blocked: copyPaths entry '${norm}' is a symlink.`);
+    }
+    if (!fs.existsSync(destAbs)) {
+      fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+      if (srcStat.isDirectory()) copyDirectorySafe(srcAbs, destAbs, repoRealRoot);
+      else fs.copyFileSync(srcAbs, destAbs);
+      createdTargets.push(destAbs);
+    }
+    hydratedPaths.push(norm);
+    excludeEntries.push(srcStat.isDirectory() ? `/${norm}/` : `/${norm}`);
+    if (srcStat.isDirectory()) excludeEntries.push(`/${norm}`);
+  }
+
+  if (hydratedPaths.length > 0) {
+    fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+    const existingText = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+    const existingLines = new Set(existingText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean));
+    const toAppend = Array.from(new Set(excludeEntries)).filter((entry) => !existingLines.has(entry));
+    if (toAppend.length > 0) {
+      const prefix = existingText && !existingText.endsWith('\n') ? '\n' : '';
+      fs.appendFileSync(excludePath, `${prefix}${toAppend.join('\n')}\n`, 'utf8');
+    }
+
+    for (const rel of hydratedPaths) {
+      try {
+        await runGit(['check-ignore', '-q', '--', rel], worktreePath);
+      } catch {
+        for (const target of createdTargets) removeHydratedTarget(target);
+        throw new Error(`Hydration blocked: failed to verify git-ignore for '${rel}'.`);
+      }
+    }
+  }
+
+  return { hydratedPaths, skippedMissing };
 }

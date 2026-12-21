@@ -289,6 +289,33 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'zcrew_gc',
+    description: 'Preview or prune stale finalized worktrees, logs, and prompt files without touching active or retained worktrees.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        maxAgeDays: { type: 'number', minimum: 0, maximum: 3650, description: 'Minimum age in days before pruning finalized artifacts (default: 7).' },
+        dryRun: { type: 'boolean', description: 'Preview eligible artifacts without deleting (default: false).' },
+      },
+    },
+  },
+  {
+    name: 'zcrew_wave_note',
+    description: 'Add or list compact structured handoff notes shared across jobs in the same waveId.',
+    inputSchema: {
+      type: 'object',
+      required: ['action', 'waveId'],
+      properties: {
+        action: { type: 'string', enum: ['add', 'list'] },
+        waveId: { type: 'string' },
+        content: { type: 'string', description: 'Required when action is add.' },
+        kind: { type: 'string', description: 'Optional note kind (e.g. note, interface, constraint).' },
+        jobId: { type: 'string' },
+        memberId: { type: 'string' },
+      },
+    },
+  },
 ];
 
 async function callTool(name, args = {}) {
@@ -387,6 +414,23 @@ async function callTool(name, args = {}) {
     case 'zcrew_finalize_job': {
       const { jobId, ...body } = args;
       return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/finalize`, { method: 'POST', body: JSON.stringify(body) });
+    }
+    case 'zcrew_gc':
+      return apiFetch('/api/gc', { method: 'POST', body: JSON.stringify(args) });
+    case 'zcrew_wave_note': {
+      const waveId = encodeURIComponent(args.waveId);
+      if (args.action === 'list') {
+        return apiFetch(`/api/waves/${waveId}/notes`);
+      }
+      return apiFetch(`/api/waves/${waveId}/notes`, {
+        method: 'POST',
+        body: JSON.stringify({
+          content: args.content,
+          kind: args.kind,
+          jobId: args.jobId,
+          memberId: args.memberId,
+        }),
+      });
     }
     default:
       return textResult(`Unknown z-crew tool: ${name}`, true);

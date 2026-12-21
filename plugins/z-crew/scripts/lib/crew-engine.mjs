@@ -5,6 +5,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { getDriver, listDrivers, mergeUsage, normalizeUsage, resolveMemberBinaryName, VALID_DRIVER_IDS } from './drivers.mjs';
 import { classifyFailure } from './error-classifier.mjs';
+import { runArtifactGc } from './gc.mjs';
+import { isCommandTrusted, loadRepoConfig, loadTrustStore, revokeRepoTrust, trustRepoCommands } from './repo-config.mjs';
 import { CrewScheduler, findPathLeaseConflict } from './scheduler.mjs';
 import { advanceTeam, isTeamActive, planTeam } from './team-workflow.mjs';
 import { appendRawLog, writePromptFile } from './db.mjs';
@@ -13,6 +15,7 @@ import {
   createWorktree,
   discardWorktree,
   getWorktreeDiff,
+  hydrateWorktree,
   isGitRepo,
   mergeWorktree,
   snapshotWorktree,
@@ -53,12 +56,42 @@ function isCooldownActive(cooldownUntil, nowMs = Date.now()) {
   return Number.isFinite(until) && until > nowMs;
 }
 
-function buildTaskBrief({ prompt, workingDir, allowedFiles, isResume, priorSummary, systemPrompt, failoverNote }) {
+function buildTaskBrief({
+  prompt,
+  workingDir,
+  allowedFiles,
+  isResume,
+  priorSummary,
+  systemPrompt,
+  failoverNote,
+  workflowMarkdown,
+  promptAppend,
+  waveNotes,
+}) {
   const lines = [];
 
   if (systemPrompt && systemPrompt.trim()) {
     lines.push('Role instructions:');
     lines.push(systemPrompt.trim());
+    lines.push('');
+  }
+
+  if (workflowMarkdown || promptAppend) {
+    lines.push('Repository workflow directives:');
+    if (workflowMarkdown) lines.push(workflowMarkdown.trim());
+    if (promptAppend) lines.push(promptAppend.trim());
+    lines.push('');
+  }
+
+  if (Array.isArray(waveNotes) && waveNotes.length > 0) {
+    lines.push('Wave handoff notes:');
+    let used = 0;
+    for (const note of waveNotes.slice(-5)) {
+      const entry = `- [${note.kind}${note.memberId ? `/${note.memberId}` : ''}] ${note.content}`;
+      if (used + entry.length > 2000) break;
+      lines.push(entry);
+      used += entry.length;
+    }
     lines.push('');
   }
 
@@ -690,11 +723,16 @@ export class CrewEngine extends EventEmitter {
   }
 
   async dispatch(input, internal = {}) {
-    const team = internal.team ?? planTeam(input);
     const repoPath = path.resolve(input.repoPath);
     if (!fs.existsSync(repoPath) || !fs.statSync(repoPath).isDirectory()) {
       throw new Error(`Repository path does not exist or is not a directory: ${repoPath}`);
     }
+    const repoCfg = loadRepoConfig(repoPath);
+    const effectiveVerifyCommand =
+      input.verifyCommand !== undefined
+        ? input.verifyCommand
+        : repoCfg.config?.verifyCommand ?? undefined;
+    const team = internal.team ?? planTeam({ ...input, verifyCommand: effectiveVerifyCommand });
     if (input.allowedFiles != null && (!Array.isArray(input.allowedFiles) || input.allowedFiles.some((file) => typeof file !== 'string'))) {
       throw new Error('Invalid allowedFiles. Expected a list of repository paths.');
     }
@@ -807,7 +845,7 @@ export class CrewEngine extends EventEmitter {
       waveId: team?.kind === 'root' ? jobId : input.waveId?.trim() || null,
       parentTitle: team?.kind === 'root' ? title : input.parentTitle?.trim() || null,
       team,
-      verifyCommand: input.verifyCommand?.trim() || null,
+      verifyCommand: effectiveVerifyCommand?.trim() || null,
       status: 'queued',
       sessionId: null,
       summary: null,
@@ -890,6 +928,66 @@ export class CrewEngine extends EventEmitter {
           });
           this.emitAndStoreEvent(jobId, 'error', `Worktree creation failed: ${msg}`);
           return;
+        }
+
+        // Hydrate worktree and optionally run explicitly trusted setupCommand
+        let repoCfg = null;
+        try {
+          repoCfg = loadRepoConfig(claimedJob.repoPath);
+          if (repoCfg.config) {
+            const hydrated = await hydrateWorktree(claimedJob.repoPath, worktreePath, repoCfg.config, {
+              dataDir: this.db.dataDir,
+            });
+            if (hydrated.hydratedPaths.length > 0) {
+              this.emitAndStoreEvent(
+                jobId,
+                'status',
+                `Hydrated worktree: ${hydrated.hydratedPaths.join(', ')}`,
+                hydrated,
+              );
+            }
+          }
+        } catch (err) {
+          if (this.stopping) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          this.updateAndEmitJob(jobId, {
+            status: 'failed',
+            errorKind: 'hydration_error',
+            errorMessage: msg,
+            ownerPid: null,
+            finishedAt: new Date().toISOString(),
+          });
+          this.emitAndStoreEvent(jobId, 'error', msg);
+          return;
+        }
+
+        const setupCmd = repoCfg?.config?.setupCommand;
+        if (setupCmd && !this.stopping) {
+          if (isCommandTrusted(this.db.dataDir, claimedJob.repoPath, 'setupCommand', setupCmd)) {
+            this.emitAndStoreEvent(jobId, 'status', `Running trusted setupCommand: ${setupCmd}`);
+            const setupEnv = this.buildRuntimeEnv(claimedJob, { id: claimedJob.memberId }, slot);
+            const setupRes = await runShellCommand(setupCmd, worktreePath, 120_000, undefined, setupEnv);
+            if (this.stopping) return;
+            if (setupRes.timedOut || setupRes.exitCode !== 0) {
+              const msg = `setupCommand failed with exit code ${setupRes.exitCode}${setupRes.timedOut ? ' (timed out)' : ''}.`;
+              this.updateAndEmitJob(jobId, {
+                status: 'failed',
+                errorKind: 'setup_failed',
+                errorMessage: msg,
+                verifyOutput: setupRes.output.slice(0, 8000),
+                ownerPid: null,
+                finishedAt: new Date().toISOString(),
+              });
+              this.emitAndStoreEvent(jobId, 'error', msg, { output: setupRes.output.slice(0, 2000) });
+              return;
+            }
+          } else {
+            this.emitAndStoreEvent(
+              jobId,
+              'status',
+              'Skipped untrusted setupCommand from .zcrew.json (explicit trust required via /api/trust).',
+            );
+          }
         }
       } else if (!baseCommit && (await isGitRepo(claimedJob.repoPath))) {
         if (this.stopping) return;
@@ -1041,6 +1139,13 @@ export class CrewEngine extends EventEmitter {
     this.turnCounters.set(jobId, turn);
 
     const allowedFiles = job.allowedFilesJson ? JSON.parse(job.allowedFilesJson) : undefined;
+    let repoCfg = { config: null, workflowMarkdown: null };
+    try {
+      repoCfg = loadRepoConfig(job.repoPath);
+    } catch {
+      // Ignore malformed config during attempt build; dispatch/hydration already surfaced it.
+    }
+    const waveNotes = job.waveId ? this.db.listWaveNotes(job.waveId, 5) : [];
     const useNativeResume = Boolean(isResume && driver.capabilities.resume && job.sessionId && !failoverNote);
     const wrappedPrompt = buildTaskBrief({
       prompt: rawPrompt,
@@ -1050,6 +1155,9 @@ export class CrewEngine extends EventEmitter {
       priorSummary: useNativeResume ? null : job.summary,
       systemPrompt: member.systemPrompt,
       failoverNote,
+      workflowMarkdown: repoCfg.workflowMarkdown,
+      promptAppend: repoCfg.config?.promptAppend,
+      waveNotes,
     });
 
     const promptFilePath = writePromptFile(this.db.dataDir, jobId, turn, wrappedPrompt);
@@ -1324,6 +1432,9 @@ export class CrewEngine extends EventEmitter {
         });
 
         const latestJob = this.db.getJob(jobId);
+        if (latestJob && latestJob.team?.kind !== 'root' && latestJob.permissionMode !== 'read_only') {
+          await this.runTrustedCleanupHook(latestJob, slot);
+        }
         if (latestJob?.verifyCommand && latestJob.team?.kind !== 'root') {
           this.updateAndEmitJob(jobId, {
             status: 'verifying',
@@ -1638,6 +1749,59 @@ export class CrewEngine extends EventEmitter {
       merging ?? undefined,
     );
     return { ...updated, mergedCommit: mergeRes.mergedCommit, strategy };
+  }
+
+  async runTrustedCleanupHook(job, slot) {
+    let cleanupCmd = null;
+    try {
+      cleanupCmd = loadRepoConfig(job.repoPath).config?.cleanupCommand ?? null;
+    } catch {
+      return { ok: true, skipped: true };
+    }
+    if (!cleanupCmd) return { ok: true, skipped: true };
+    if (!isCommandTrusted(this.db.dataDir, job.repoPath, 'cleanupCommand', cleanupCmd)) {
+      this.emitAndStoreEvent(
+        job.id,
+        'status',
+        'Skipped untrusted cleanupCommand from .zcrew.json (explicit trust required via /api/trust).',
+      );
+      return { ok: true, skipped: true };
+    }
+    this.emitAndStoreEvent(job.id, 'status', `Running trusted cleanupCommand: ${cleanupCmd}`);
+    const env = this.buildRuntimeEnv(job, { id: job.memberId }, slot ?? this.allocateWorktreeSlot(job.id));
+    const res = await runShellCommand(cleanupCmd, job.workingDir, 120_000, undefined, env);
+    this.emitAndStoreEvent(
+      job.id,
+      'status',
+      `cleanupCommand exited with code ${res.exitCode}${res.timedOut ? ' (timed out)' : ''}.`,
+    );
+    return { ok: !res.timedOut && res.exitCode === 0, exitCode: res.exitCode, output: res.output };
+  }
+
+  addWaveNote(input) {
+    return this.db.addWaveNote(input);
+  }
+
+  listWaveNotes(waveId, limit = 50) {
+    return this.db.listWaveNotes(waveId, limit);
+  }
+
+  runGc(options = {}) {
+    return runArtifactGc(this.db, options);
+  }
+
+  trustRepo(repoPath, payload = {}) {
+    if (!repoPath || typeof repoPath !== 'string') throw new Error('repoPath is required.');
+    return trustRepoCommands(this.db.dataDir, path.resolve(repoPath), payload);
+  }
+
+  listTrustedRepos() {
+    return loadTrustStore(this.db.dataDir);
+  }
+
+  revokeRepoTrust(repoPath) {
+    if (!repoPath || typeof repoPath !== 'string') throw new Error('repoPath is required.');
+    return revokeRepoTrust(this.db.dataDir, path.resolve(repoPath));
   }
 
   recoverOrphanedJobs() {
