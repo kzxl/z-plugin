@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Z-Crew Tactical HQ</title>
+    <link rel="stylesheet" href="/tokens.css" />
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="brand-mark">
+            <svg class="brand-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"></polygon>
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M12 2v7"></path>
+              <path d="M12 15v7"></path>
+            </svg>
+            <h1 class="brand-title">Z-Crew Tactical HQ</h1>
+          </div>
+          <div class="hud-pills" aria-label="Squad telemetry">
+            <span class="hud-pill is-success"><span>Ready</span><span id="hudReady" class="hud-pill-val">0/0</span></span>
+            <span class="hud-pill is-info"><span>Active</span><span id="hudActive" class="hud-pill-val">0</span></span>
+            <span class="hud-pill is-warning"><span>Merge</span><span id="hudMerge" class="hud-pill-val">0</span></span>
+          </div>
+          <span id="sseBadge" class="badge badge-info">Sync</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="toggleFloorBtn" class="btn btn-ghost is-active" type="button" aria-pressed="true">Floor</button>
+          <button id="toggleRosterViewBtn" class="btn btn-ghost" type="button" aria-pressed="false">Roster</button>
+          <button id="probeAllBtn" class="btn btn-ghost" type="button">Probe</button>
+          <button id="addMemberBtn" class="btn btn-default" type="button">Recruit</button>
+          <button id="themeToggleBtn" class="btn btn-ghost btn-icon" type="button" aria-label="Toggle color theme">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2"></path>
+              <path d="M12 20v2"></path>
+              <path d="m4.93 4.93 1.41 1.41"></path>
+              <path d="m17.66 17.66 1.41 1.41"></path>
+              <path d="M2 12h2"></path>
+              <path d="M20 12h2"></path>
+              <path d="m6.34 17.66-1.41 1.41"></path>
+              <path d="m19.07 4.93-1.41 1.41"></path>
+            </svg>
+          </button>
+          <button id="openDispatchBtn" class="btn btn-primary" type="button">Launch Squad</button>
+        </div>
+      </header>
+
+      <!-- Collapsible Tactical Office Floor -->
+      <section id="tacticalFloor" class="tactical-floor" aria-label="Tactical Office Floor">
+        <div class="floor-header">
+          <div class="floor-title-row">
+            <span class="strip-label">Command Floor</span>
+            <button id="clearMemberFilterBtn" class="filter-indicator" type="button" hidden>
+              <span id="clearMemberFilterLabel">Filter: all</span>
+              <span aria-hidden="true">x</span>
+            </button>
+          </div>
+          <span class="inspector-note">Click operator to filter missions, Assign to dispatch, or Edit loadout</span>
+        </div>
+        <div id="operatorGrid" class="operator-grid"></div>
+      </section>
+
+      <div id="errorBar" class="infobar" role="alert" hidden>
+        <span id="errorBarText">Unable to load Z-Crew HQ state.</span>
+        <button id="retryLoadBtn" class="btn btn-default btn-sm" type="button">Retry</button>
+      </div>
+
+      <!-- Primary Split Combat Inspector View -->
+      <div id="viewJobs" class="view-panel">
+        <main class="workspace">
+          <section class="pane" aria-label="Mission Board">
+            <div class="pane-toolbar">
+              <div class="segmented" role="tablist" aria-label="Filter missions by status">
+                <button class="seg-btn is-active" type="button" data-status="all">All</button>
+                <button class="seg-btn" type="button" data-status="active">Active</button>
+                <button class="seg-btn" type="button" data-status="ready_merge">Merge</button>
+                <button class="seg-btn" type="button" data-status="completed">Done</button>
+                <button class="seg-btn" type="button" data-status="failed">Failed</button>
+              </div>
+              <input
+                id="searchInput"
+                class="input input-compact"
+                type="search"
+                placeholder="Search missions..."
+                aria-label="Filter missions by title or ID"
+              />
+            </div>
+
+            <div id="loadingSkeleton" class="skeleton-list" aria-busy="true">
+              <div class="skeleton-row"></div>
+              <div class="skeleton-row"></div>
+              <div class="skeleton-row"></div>
+              <div class="skeleton-row"></div>
+            </div>
+
+            <div id="emptyState" class="state-panel" hidden>
+              <svg class="state-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                <path d="M7 9h10"></path>
+                <path d="M7 13h6"></path>
+              </svg>
+              <p id="emptyStateText" class="m-0">No missions launched yet.</p>
+              <button id="emptyActionBtn" class="btn btn-default" type="button">Launch Squad</button>
+            </div>
+
+            <div id="jobsTableWrap" class="table-wrap" hidden>
+              <table class="jobs-table">
+                <thead>
+                  <tr>
+                    <th class="table-col-id">ID</th>
+                    <th>Mission</th>
+                    <th class="table-col-member">Operator</th>
+                    <th class="table-col-status">Status</th>
+                    <th class="col-num table-col-num-sm">Files</th>
+                    <th class="col-num table-col-num-md">Time</th>
+                    <th class="col-num table-col-num-md">Updated</th>
+                  </tr>
+                </thead>
+                <tbody id="jobsTbody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="pane" aria-label="Combat Inspector">
+            <div id="inspectorEmpty" class="inspector-empty">
+              <p class="m-0">Select a mission or click an active operator to inspect live logs, failover path, and color-coded diff.</p>
+            </div>
+
+            <div id="inspectorBody" class="inspector-body" hidden>
+              <div class="inspector-header">
+                <div class="min-w-0">
+                  <h2 id="inspTitle" class="inspector-title">Mission Title</h2>
+                  <div id="inspMeta" class="inspector-meta"></div>
+                </div>
+                <div class="inspector-actions">
+                  <button id="cancelJobBtn" class="btn btn-danger btn-sm" type="button" hidden>Abort</button>
+                  <button id="mergeJobBtn" class="btn btn-primary btn-sm" type="button" hidden>Merge Branch</button>
+                  <button id="discardJobBtn" class="btn btn-danger btn-sm" type="button" hidden>Discard</button>
+                </div>
+              </div>
+
+              <div class="tab-strip" role="tablist">
+                <button class="tab-btn is-active" type="button" data-tab="stream">Stream Log</button>
+                <button class="tab-btn" type="button" data-tab="diff">Git Diff</button>
+                <button class="tab-btn" type="button" data-tab="brief">Mission Brief</button>
+              </div>
+
+              <div id="tabStream" class="tab-panel">
+                <div id="inspAttemptsBox" class="failover-chain" hidden></div>
+                <div id="inspSummaryBox" class="summary-box" hidden></div>
+                <div id="eventList" class="event-list"></div>
+              </div>
+
+              <div id="tabDiff" class="tab-panel" hidden>
+                <div class="diff-toolbar">
+                  <span id="diffFilesInfo" class="inspector-note"></span>
+                  <button id="reloadDiffBtn" class="btn btn-default btn-sm" type="button">Reload Diff</button>
+                </div>
+                <div id="diffOutput" class="diff-viewer">
+                  <div class="diff-empty">No diff loaded.</div>
+                </div>
+              </div>
+
+              <div id="tabBrief" class="tab-panel" hidden>
+                <pre id="briefOutput" class="code-block"></pre>
+              </div>
+
+              <form id="resumeForm" class="resume-bar">
+                <textarea
+                  id="resumeInput"
+                  class="textarea flex-1"
+                  rows="2"
+                  placeholder="Send tactical feedback to resume this mission..."
+                  aria-label="Follow-up feedback"
+                ></textarea>
+                <button id="resumeBtn" class="btn btn-primary" type="submit">Resume</button>
+              </form>
+            </div>
+          </section>
+        </main>
+      </div>
+
+      <!-- Dense Roster Management Table View -->
+      <div id="viewRoster" class="view-panel" hidden>
+        <section class="roster-pane" aria-label="Roster Table">
+          <div class="pane-toolbar">
+            <span class="strip-label">Operator Roster Matrix</span>
+            <div class="row-actions">
+              <button id="rosterRefreshBtn" class="btn btn-default btn-sm" type="button">Refresh PATH</button>
+              <button id="rosterAddBtn" class="btn btn-primary btn-sm" type="button">Recruit Operator</button>
+            </div>
+          </div>
+
+          <div id="rosterEmptyState" class="state-panel" hidden>
+            <p class="m-0">No operators configured.</p>
+            <button id="rosterEmptyAddBtn" class="btn btn-default" type="button">Recruit Operator</button>
+          </div>
+
+          <div id="rosterTableWrap" class="table-wrap">
+            <table class="jobs-table">
+              <thead>
+                <tr>
+                  <th class="table-col-id">ID</th>
+                  <th class="table-col-member">Driver</th>
+                  <th>Roles</th>
+                  <th class="table-col-member">Model</th>
+                  <th class="table-col-num-sm col-num">Load</th>
+                  <th class="table-col-num-sm col-num">Prio</th>
+                  <th class="table-col-member">Fallback</th>
+                  <th class="table-col-status">State</th>
+                  <th class="table-col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="rosterTbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Launch Squad / Single Dispatch Modal -->
+    <div id="dispatchModal" class="modal-backdrop" hidden>
+      <div class="modal-dialog is-wide" role="dialog" aria-modal="true" aria-labelledby="dispatchModalTitle">
+        <div class="modal-header">
+          <h2 id="dispatchModalTitle" class="modal-title">Launch Mission</h2>
+          <div class="segmented" role="tablist" aria-label="Dispatch mode">
+            <button id="modeSingleBtn" class="seg-btn is-active" type="button" data-mode="single">Single</button>
+            <button id="modeBatchBtn" class="seg-btn" type="button" data-mode="batch">Squad Batch</button>
+          </div>
+          <button id="closeDispatchBtn" class="btn btn-ghost btn-icon" type="button" aria-label="Close modal">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18"></path>
+              <path d="m6 6 12 12"></path>
+            </svg>
+          </button>
+        </div>
+        <form id="dispatchForm">
+          <div class="modal-body">
+            <div class="form-grid">
+              <label class="form-field form-col-span-2">
+                <span class="form-label">Repository Path</span>
+                <input id="dispRepoPath" class="input" type="text" required placeholder="E:\00.ERP\ERP" />
+              </label>
+              <label class="form-field">
+                <span class="form-label">Isolation</span>
+                <select id="dispIsolation" class="select">
+                  <option value="worktree">Git Worktree (isolated)</option>
+                  <option value="direct">Direct Directory</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span class="form-label">Permission Mode</span>
+                <select id="dispPermission" class="select">
+                  <option value="auto_edit">Auto Edit</option>
+                  <option value="read_only">Read Only</option>
+                  <option value="full">Full Access</option>
+                </select>
+              </label>
+            </div>
+
+            <!-- Single Mode Fields -->
+            <div id="singleModeFields" class="form-grid">
+              <label class="form-field">
+                <span class="form-label">Operator</span>
+                <select id="dispMember" class="select">
+                  <option value="">Auto-route by role</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span class="form-label">Role (auto-routing)</span>
+                <input id="dispRole" class="input" type="text" placeholder="bugfix, test, review, docs" />
+              </label>
+              <label class="form-field">
+                <span class="form-label">Mission Title (optional)</span>
+                <input id="dispTitle" class="input" type="text" placeholder="Short mission title" />
+              </label>
+              <label class="form-field">
+                <span class="form-label">Verify Command (optional)</span>
+                <input id="dispVerify" class="input" type="text" placeholder="npm test" />
+              </label>
+              <label class="form-field form-col-span-2">
+                <span class="form-label">Allowed Files (comma-separated, optional)</span>
+                <input id="dispAllowedFiles" class="input" type="text" placeholder="src/foo.mjs, test/foo.test.mjs" />
+              </label>
+              <label class="form-field form-col-span-2">
+                <span class="form-label">Mission Prompt</span>
+                <textarea id="dispPrompt" class="textarea" rows="4" placeholder="Describe the task clearly..."></textarea>
+              </label>
+            </div>
+
+            <!-- Batch Mode Fields -->
+            <div id="batchModeFields" hidden>
+              <div class="floor-header">
+                <span class="strip-label">Parallel Worktree Slices</span>
+                <button id="addBatchSliceBtn" class="btn btn-default btn-sm" type="button">Add Slice</button>
+              </div>
+              <div id="batchSliceList" class="batch-slice-list"></div>
+            </div>
+
+            <label class="checkbox-row">
+              <input id="dispAllowFallback" type="checkbox" checked />
+              <span>Auto-fallback to backup operator on quota, auth, sandbox, or runtime failure</span>
+            </label>
+            <p id="dispatchError" class="form-error" hidden></p>
+          </div>
+          <div class="modal-footer">
+            <button id="cancelDispatchBtn" class="btn btn-default" type="button">Cancel</button>
+            <div class="footer-right">
+              <button id="submitDispatchBtn" class="btn btn-primary" type="submit">Launch Mission</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Recruit / Edit Operator Modal -->
+    <div id="memberModal" class="modal-backdrop" hidden>
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="memberModalTitle">
+        <div class="modal-header">
+          <h2 id="memberModalTitle" class="modal-title">Recruit Operator</h2>
+          <button id="closeMemberBtn" class="btn btn-ghost btn-icon" type="button" aria-label="Close modal">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18"></path>
+              <path d="m6 6 12 12"></path>
+            </svg>
+          </button>
+        </div>
+        <form id="memberForm">
+          <div class="modal-body">
+            <div class="form-grid">
+              <label class="form-field">
+                <span class="form-label">Operator ID</span>
+                <input id="memId" class="input" type="text" required placeholder="e.g. grok-reviewer" />
+              </label>
+              <label class="form-field">
+                <span class="form-label">Display Name</span>
+                <input id="memDisplayName" class="input" type="text" placeholder="Grok Reviewer" />
+              </label>
+              <label class="form-field">
+                <span class="form-label">Driver</span>
+                <select id="memDriver" class="select"></select>
+              </label>
+              <label class="form-field">
+                <span class="form-label">Model (optional)</span>
+                <input id="memModel" class="input" type="text" placeholder="Default model" />
+              </label>
+              <label class="form-field">
+                <span class="form-label">Binary Override (optional)</span>
+                <input id="memBinary" class="input" type="text" placeholder="Required for generic-cli" />
+              </label>
+              <label class="form-field">
+                <span class="form-label">Default Permission</span>
+                <select id="memPermission" class="select">
+                  <option value="auto_edit">Auto Edit</option>
+                  <option value="read_only">Read Only</option>
+                  <option value="full">Full Access</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span class="form-label">Max Concurrency</span>
+                <input id="memConcurrency" class="input" type="number" min="1" max="16" value="1" />
+              </label>
+              <label class="form-field">
+                <span class="form-label">Priority (lower = first)</span>
+                <input id="memPriority" class="input" type="number" min="1" max="1000" value="50" />
+              </label>
+              <label class="form-field">
+                <span class="form-label">Fallback To</span>
+                <select id="memFallback" class="select">
+                  <option value="">None</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span class="form-label">Roles (comma-separated)</span>
+                <input id="memRoles" class="input" type="text" placeholder="bugfix, test, review" />
+              </label>
+              <label class="form-field form-col-span-2">
+                <span class="form-label">System Prompt (optional)</span>
+                <textarea id="memSystemPrompt" class="textarea" rows="2" placeholder="Role-specific instructions..."></textarea>
+              </label>
+              <label class="form-field form-col-span-2">
+                <span class="form-label">Custom Args JSON (for generic-cli)</span>
+                <input id="memCustomArgs" class="input" type="text" placeholder='["-p", "{prompt}"]' />
+              </label>
+              <label class="checkbox-row form-col-span-2">
+                <input id="memEnabled" type="checkbox" checked />
+                <span>Enabled for routing and dispatch</span>
+              </label>
+            </div>
+            <p id="memberError" class="form-error" hidden></p>
+          </div>
+          <div class="modal-footer">
+            <button id="deleteMemberModalBtn" class="btn btn-danger" type="button" hidden>Dismiss</button>
+            <div class="footer-right">
+              <button id="cancelMemberBtn" class="btn btn-default" type="button">Cancel</button>
+              <button id="submitMemberBtn" class="btn btn-primary" type="submit">Save Operator</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Confirm Modal -->
+    <div id="confirmModal" class="modal-backdrop" hidden>
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+        <div class="modal-header">
+          <h2 id="confirmTitle" class="modal-title">Confirm Action</h2>
+        </div>
+        <div class="modal-body">
+          <p id="confirmMessage" class="m-0"></p>
+        </div>
+        <div class="modal-footer">
+          <div class="footer-right">
+            <button id="confirmCancelBtn" class="btn btn-default" type="button">Cancel</button>
+            <button id="confirmOkBtn" class="btn btn-danger" type="button">Confirm</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+    <script src="/app.js"></script>
+  </body>
+</html>

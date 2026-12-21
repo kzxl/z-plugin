@@ -1,0 +1,53 @@
+{
+  "$schema": "../../schemas/manifest-v2.schema.json",
+  "id": "z-crew",
+  "name": "Z-Crew Dynamic Multi-Agent Orchestrator",
+  "version": "1.19.0",
+  "description": "Zero-dependency local multi-agent CLI orchestrator with dynamic roster, role routing, automatic quota/error fallback, git worktree isolation, MCP server, and live SSE dashboard.",
+  "author": "kzxl",
+  "license": "MIT",
+  "kind": "domain-module",
+  "main": "./scripts/mcp-server.mjs",
+  "runtime": {
+    "node": ">=22.0.0",
+    "aeos": "^2.0.0",
+    "os": [
+      "win32",
+      "linux",
+      "darwin"
+    ]
+  },
+  "capabilities": {
+    "provides": [
+      {
+        "id": "capability:crew-orchestration",
+        "version": "1.0.0",
+        "description": "Dynamic CLI agent roster management, smart role-based routing, automatic failover with cooldowns, git worktree isolation, and live SSE job inspection.",
+        "contract": "scripts/lib/crew-engine.mjs"
+      }
+    ],
+    "requires": []
+  },
+  "mcp": {
+    "server": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/mcp-server.mjs"
+      ],
+      "tools": [
+        "zcrew_roster_list",
+        "zcrew_roster_add",
+        "zcrew_roster_update",
+        "zcrew_roster_remove",
+        "zcrew_roster_health",
+        "zcrew_dispatch",
+        "zcrew_list_jobs",
+        "zcrew_get_job",
+        "zcrew_get_diff",
+        "zcrew_resume_job",
+        "zcrew_cancel_job",
+        "zcrew_finalize_job"
+      ]
+    }
+  }
+}

@@ -136,6 +136,27 @@
         "antigravity",
         "zcode"
       ]
+    },
+    {
+      "name": "z-crew",
+      "source": "./plugins/z-crew",
+      "version": "1.19.0",
+      "displayName": "Z-Crew",
+      "description": "Zero-dependency local multi-agent CLI orchestrator with dynamic roster, role routing, automatic quota/error fallback, git worktree isolation, MCP server, and live SSE dashboard.",
+      "category": "developer-tools",
+      "keywords": [
+        "z-crew",
+        "orchestrator",
+        "multi-agent",
+        "claude",
+        "codex",
+        "grok",
+        "gemini",
+        "worktree",
+        "mcp",
+        "antigravity",
+        "zcode"
+      ]
     }
   ]
 }

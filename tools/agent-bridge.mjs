@@ -17,13 +17,14 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 export const SUPPORTED_AGENTS = ['cursor', 'claude', 'windsurf', 'cline', 'copilot', 'codex', 'qoder', 'antigravity'];
 
-export const ALL_PLUGINS = ['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-craft', 'z-vision', 'z-probe'];
+export const ALL_PLUGINS = ['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-craft', 'z-vision', 'z-probe', 'z-crew'];
 
 export const PLUGIN_PRESETS = Object.freeze({
   core: ['z-token', 'z-brain'],
   quality: ['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-probe'],
   ui: ['z-token', 'z-brain', 'z-craft'],
   desktop: ['z-vision'],
+  crew: ['z-token', 'z-brain', 'z-crew'],
   full: [...ALL_PLUGINS]
 });
 
@@ -34,7 +35,8 @@ const PLUGIN_COMPACT_RULES = Object.freeze({
   'z-gate': '**Quality & Reuse Gate (`z-gate`):** Check `zgate_find_helpers` before writing utilities and run `zgate_review` before committing.',
   'z-craft': '**UI Craftsmanship (`z-craft`):** Enforce design tokens, 4-state UX matrix, and verify UI diffs via `zcraft_lint_ui`.',
   'z-vision': '**Desktop Vision (`z-vision`):** Use `zvision_windows`, `zvision_observe`, and `zvision_act` (`mode: "auto"`) with `confirm_sensitive` safety guards.',
-  'z-probe': '**Risk & Test Matrix (`z-probe`):** Surface structural risks via `zprobe_surface` and compile falsification-first specs via `zprobe_testplan`.'
+  'z-probe': '**Risk & Test Matrix (`z-probe`):** Surface structural risks via `zprobe_surface` and compile falsification-first specs via `zprobe_testplan`.',
+  'z-crew': '**Crew (`z-crew`):** Delegate parallel tasks via `zcrew_dispatch` with worktrees and dynamic roster.'
 });
 
 function normalizePluginName(raw) {

@@ -40,6 +40,7 @@ async function runTests() {
   testAssert(mcp['z-craft'] && mcp['z-craft'].command, 'z-craft MCP entry generated');
   testAssert(mcp['z-vision'] && mcp['z-vision'].command, 'z-vision MCP entry generated');
   testAssert(mcp['z-probe'] && mcp['z-probe'].command, 'z-probe MCP entry generated');
+  testAssert(mcp['z-crew'] && mcp['z-crew'].command, 'z-crew MCP entry generated');
 
   // 2. Universal Rules Generation (Compact Diet & Full Unabridged)
   const compactRules = generateUniversalRules('compact');
@@ -159,7 +160,7 @@ async function runTests() {
   );
   testAssert(
     JSON.stringify(resolvePluginSelection({ preset: 'all' })) === JSON.stringify(ALL_PLUGINS),
-    'preset=all resolves to all 7 plugins'
+    'preset=all resolves to all 8 plugins'
   );
   testAssert(
     JSON.stringify(resolvePluginSelection({ only: 'token,vision' })) === JSON.stringify(['z-token', 'z-vision']),

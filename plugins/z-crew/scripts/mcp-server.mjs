@@ -1,0 +1,348 @@
+#!/usr/bin/env node
+/**
+ * Z-Crew MCP Server (zero-dependency JSON-RPC 2.0 over stdio).
+ * Auto-boots an embedded HTTP SSE dashboard on 127.0.0.1:4789 (or attaches to an existing daemon).
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CrewDb, resolveDefaultDataDir } from './lib/db.mjs';
+import { CrewEngine } from './lib/crew-engine.mjs';
+import { VALID_DRIVER_IDS } from './lib/drivers.mjs';
+import { startHttpServer } from './lib/http-server.mjs';
+import { startMcpServer, textResult } from './lib/mcp-stdio.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+let pluginMeta = { name: 'z-crew', version: '1.19.0' };
+try {
+  const metaPath = path.resolve(__dirname, '..', 'plugin.json');
+  if (fs.existsSync(metaPath)) {
+    pluginMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  }
+} catch {
+  // use fallback metadata
+}
+
+const port = Number(process.env.ZCREW_PORT) || 4789;
+const baseUrl = `http://127.0.0.1:${port}`;
+let ownedDb = null;
+let ownedEngine = null;
+let ownedServer = null;
+
+async function isDaemonHealthy(url) {
+  try {
+    const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1200) });
+    if (!res.ok) return false;
+    const body = await res.json();
+    return body?.service === 'z-crew' || body?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+async function apiFetch(route, init) {
+  const res = await fetch(`${baseUrl}${route}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const body = await res.json();
+  if (!res.ok) {
+    throw new Error(typeof body.error === 'string' ? body.error : `HTTP ${res.status}`);
+  }
+  return body;
+}
+
+if (!(await isDaemonHealthy(baseUrl))) {
+  ownedDb = new CrewDb(resolveDefaultDataDir());
+  ownedEngine = new CrewEngine(ownedDb);
+  try {
+    ownedServer = await startHttpServer(ownedEngine, { port });
+    process.stderr.write(`[z-crew] Embedded dashboard running at ${ownedServer.url}\n`);
+  } catch (err) {
+    if (err?.code !== 'EADDRINUSE') {
+      throw err;
+    }
+    ownedDb.close();
+    ownedDb = null;
+    ownedEngine = null;
+    process.stderr.write(`[z-crew] Attaching to existing daemon at ${baseUrl}\n`);
+  }
+} else {
+  process.stderr.write(`[z-crew] Connected to running daemon at ${baseUrl}\n`);
+}
+
+const TOOLS = [
+  {
+    name: 'zcrew_roster_list',
+    description: 'List all crew members with driver, roles, availability, active job counts, cooldown state, and fallback targets.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        refresh: { type: 'boolean', description: 'Re-probe PATH binaries instead of using cached paths.' },
+      },
+    },
+  },
+  {
+    name: 'zcrew_roster_add',
+    description: 'Dynamically add a new crew member backed by a protocol driver (no code edits required).',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'driver'],
+      properties: {
+        id: { type: 'string', description: 'Unique slug matching ^[a-z0-9][a-z0-9_-]{1,39}$.' },
+        displayName: { type: 'string' },
+        driver: { type: 'string', enum: [...VALID_DRIVER_IDS] },
+        binaryOverride: { type: 'string', description: 'Custom CLI binary name or path (required for generic-cli).' },
+        model: { type: 'string' },
+        roles: { type: 'array', items: { type: 'string' }, description: 'Capability roles for auto-routing (e.g. ["bugfix", "test"]).' },
+        systemPrompt: { type: 'string' },
+        defaultPermission: { type: 'string', enum: ['read_only', 'auto_edit', 'full'] },
+        maxConcurrency: { type: 'integer', minimum: 1, maximum: 16 },
+        priority: { type: 'integer', minimum: 1, maximum: 1000, description: 'Lower value means higher routing priority.' },
+        fallbackTo: { type: 'string', description: 'Member ID to fail over to on quota/auth/sandbox/runtime failure.' },
+        customArgs: { type: 'array', items: { type: 'string' }, description: 'Arg template for generic-cli ({prompt}, {promptFile}, {model}, {cwd}, {permission}).' },
+        enabled: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'zcrew_roster_update',
+    description: 'Update an existing crew member profile, toggle enabled state, tune priority/fallback, or clear cooldown.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: { type: 'string' },
+        displayName: { type: 'string' },
+        driver: { type: 'string', enum: [...VALID_DRIVER_IDS] },
+        binaryOverride: { type: ['string', 'null'] },
+        model: { type: ['string', 'null'] },
+        roles: { type: 'array', items: { type: 'string' } },
+        systemPrompt: { type: ['string', 'null'] },
+        defaultPermission: { type: 'string', enum: ['read_only', 'auto_edit', 'full'] },
+        maxConcurrency: { type: 'integer', minimum: 1, maximum: 16 },
+        priority: { type: 'integer', minimum: 1, maximum: 1000 },
+        fallbackTo: { type: ['string', 'null'] },
+        customArgs: { type: 'array', items: { type: 'string' } },
+        enabled: { type: 'boolean' },
+        clearCooldown: { type: 'boolean', description: 'Clear active error/rate-limit cooldown immediately.' },
+      },
+    },
+  },
+  {
+    name: 'zcrew_roster_remove',
+    description: 'Remove an idle crew member and clear dangling fallbackTo references.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'zcrew_roster_health',
+    description: 'Probe CLI binary resolution and versions for all crew members (or a single member).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        memberId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'zcrew_dispatch',
+    description: 'Dispatch a task asynchronously to a specific crew member or auto-route by role with git worktree isolation and automatic fallback.',
+    inputSchema: {
+      type: 'object',
+      required: ['repoPath', 'prompt'],
+      properties: {
+        memberId: { type: 'string', description: 'Specific crew member ID. Omit when routing by role.' },
+        role: { type: 'string', description: 'Auto-route to the highest-priority healthy member with this role.' },
+        repoPath: { type: 'string', description: 'Absolute path to target repository or directory.' },
+        prompt: { type: 'string', description: 'Task specification for the worker.' },
+        title: { type: 'string' },
+        baseBranch: { type: 'string' },
+        model: { type: 'string' },
+        permissionMode: { type: 'string', enum: ['read_only', 'auto_edit', 'full'] },
+        isolation: { type: 'string', enum: ['worktree', 'direct'] },
+        allowedFiles: { type: 'array', items: { type: 'string' } },
+        verifyCommand: { type: 'string' },
+        allowFallback: { type: 'boolean', description: 'Automatically fail over on quota/auth/sandbox/runtime errors (default: true).' },
+        timeoutSec: { type: 'integer', minimum: 10, maximum: 3600 },
+      },
+    },
+  },
+  {
+    name: 'zcrew_list_jobs',
+    description: 'List orchestration jobs filtered by status or memberId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string' },
+        memberId: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+    },
+  },
+  {
+    name: 'zcrew_get_job',
+    description: 'Inspect compact job status, attempts/failover history, verification output, and recent events.',
+    inputSchema: {
+      type: 'object',
+      required: ['jobId'],
+      properties: {
+        jobId: { type: 'string' },
+        tailLines: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+    },
+  },
+  {
+    name: 'zcrew_get_diff',
+    description: 'Inspect git status and unified diff inside a job worktree before merging or requesting fixes.',
+    inputSchema: {
+      type: 'object',
+      required: ['jobId'],
+      properties: {
+        jobId: { type: 'string' },
+        maxChars: { type: 'integer', minimum: 500, maximum: 200000 },
+      },
+    },
+  },
+  {
+    name: 'zcrew_resume_job',
+    description: 'Send review feedback to continue an existing job session/worktree.',
+    inputSchema: {
+      type: 'object',
+      required: ['jobId', 'feedback'],
+      properties: {
+        jobId: { type: 'string' },
+        feedback: { type: 'string' },
+        verifyCommand: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'zcrew_cancel_job',
+    description: 'Terminate an active worker process tree cleanly.',
+    inputSchema: {
+      type: 'object',
+      required: ['jobId'],
+      properties: {
+        jobId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'zcrew_finalize_job',
+    description: 'Merge a completed worktree branch back into the base branch or discard the worktree.',
+    inputSchema: {
+      type: 'object',
+      required: ['jobId', 'action'],
+      properties: {
+        jobId: { type: 'string' },
+        action: { type: 'string', enum: ['merge', 'discard'] },
+        commitMessage: { type: 'string' },
+      },
+    },
+  },
+];
+
+async function callTool(name, args = {}) {
+  switch (name) {
+    case 'zcrew_roster_list':
+      return apiFetch(`/api/roster${args.refresh ? '?refresh=1' : ''}`);
+    case 'zcrew_roster_add':
+      return apiFetch('/api/roster', { method: 'POST', body: JSON.stringify(args) });
+    case 'zcrew_roster_update': {
+      const { id, ...patch } = args;
+      return apiFetch(`/api/roster/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+    }
+    case 'zcrew_roster_remove':
+      return apiFetch(`/api/roster/${encodeURIComponent(args.id)}`, { method: 'DELETE' });
+    case 'zcrew_roster_health':
+      if (args.memberId) {
+        return apiFetch(`/api/roster/${encodeURIComponent(args.memberId)}/health`, { method: 'POST', body: '{}' });
+      }
+      return apiFetch('/api/roster/health', { method: 'POST', body: '{}' });
+    case 'zcrew_dispatch': {
+      const job = await apiFetch('/api/jobs', { method: 'POST', body: JSON.stringify(args) });
+      return {
+        jobId: job.id,
+        status: job.status,
+        memberId: job.memberId,
+        driver: job.driver,
+        requestedRole: job.requestedRole,
+        isolation: job.isolation,
+        branchName: job.branchName,
+        workingDir: job.workingDir,
+        dashboardUrl: `${baseUrl}/?job=${job.id}`,
+      };
+    }
+    case 'zcrew_list_jobs': {
+      const qs = new URLSearchParams();
+      if (args.status) qs.set('status', args.status);
+      if (args.memberId) qs.set('memberId', args.memberId);
+      if (args.limit) qs.set('limit', String(args.limit));
+      return apiFetch(`/api/jobs${qs.toString() ? `?${qs}` : ''}`);
+    }
+    case 'zcrew_get_job': {
+      const tail = args.tailLines ?? 40;
+      const data = await apiFetch(`/api/jobs/${encodeURIComponent(args.jobId)}?tail=${tail}`);
+      return {
+        id: data.job.id,
+        title: data.job.title,
+        memberId: data.job.memberId,
+        driver: data.job.driver,
+        requestedRole: data.job.requestedRole,
+        status: data.job.status,
+        branchName: data.job.branchName,
+        workingDir: data.job.workingDir,
+        sessionId: data.job.sessionId,
+        changedFilesCount: data.job.changedFilesCount,
+        exitCode: data.job.exitCode,
+        errorKind: data.job.errorKind,
+        errorMessage: data.job.errorMessage,
+        verifyExitCode: data.job.verifyExitCode,
+        verifyOutput: data.job.verifyOutput,
+        attempts: data.job.attempts,
+        summary: data.job.summary,
+        dashboardUrl: `${baseUrl}/?job=${args.jobId}`,
+        recentEvents: data.events,
+      };
+    }
+    case 'zcrew_get_diff': {
+      const qs = args.maxChars ? `?maxChars=${args.maxChars}` : '';
+      return apiFetch(`/api/jobs/${encodeURIComponent(args.jobId)}/diff${qs}`);
+    }
+    case 'zcrew_resume_job': {
+      const { jobId, ...body } = args;
+      return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/resume`, { method: 'POST', body: JSON.stringify(body) });
+    }
+    case 'zcrew_cancel_job':
+      return apiFetch(`/api/jobs/${encodeURIComponent(args.jobId)}/cancel`, { method: 'POST', body: '{}' });
+    case 'zcrew_finalize_job': {
+      const { jobId, ...body } = args;
+      return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/finalize`, { method: 'POST', body: JSON.stringify(body) });
+    }
+    default:
+      return textResult(`Unknown z-crew tool: ${name}`, true);
+  }
+}
+
+startMcpServer({
+  name: pluginMeta.name || 'z-crew',
+  version: pluginMeta.version || '1.19.0',
+  tools: TOOLS,
+  callTool,
+  errorPrefix: 'z-crew error: ',
+  onShutdown: async () => {
+    if (ownedEngine) await ownedEngine.shutdown();
+    if (ownedServer) await ownedServer.close();
+    if (ownedDb) ownedDb.close();
+  },
+});

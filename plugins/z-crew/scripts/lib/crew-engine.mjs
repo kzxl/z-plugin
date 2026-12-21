@@ -1,0 +1,1059 @@
+import { EventEmitter } from 'node:events';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { getDriver, listDrivers, resolveMemberBinaryName, VALID_DRIVER_IDS } from './drivers.mjs';
+import { classifyFailure } from './error-classifier.mjs';
+import { appendRawLog, writePromptFile } from './db.mjs';
+import {
+  assertGitRepo,
+  createWorktree,
+  discardWorktree,
+  getWorktreeDiff,
+  isGitRepo,
+  mergeWorktree,
+} from './git-worktree.mjs';
+import {
+  getFreshWindowsPath,
+  killProcessTree,
+  probeBinaryVersion,
+  resolveBinary,
+  runShellCommand,
+  spawnCli,
+} from './process-utils.mjs';
+
+const MEMBER_ID_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
+const VALID_PERMISSIONS = new Set(['read_only', 'auto_edit', 'full']);
+const MAX_FALLBACK_HOPS = 3;
+
+function makeJobId() {
+  return `job-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+}
+
+function normalizeRoles(roles) {
+  if (!Array.isArray(roles)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const r of roles) {
+    const clean = String(r || '').trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function isCooldownActive(cooldownUntil, nowMs = Date.now()) {
+  if (!cooldownUntil) return false;
+  const until = Date.parse(cooldownUntil);
+  return Number.isFinite(until) && until > nowMs;
+}
+
+function buildTaskBrief({ prompt, workingDir, allowedFiles, isResume, priorSummary, systemPrompt, failoverNote }) {
+  const lines = [];
+
+  if (systemPrompt && systemPrompt.trim()) {
+    lines.push('Role instructions:');
+    lines.push(systemPrompt.trim());
+    lines.push('');
+  }
+
+  if (failoverNote) {
+    lines.push(`Failover context: ${failoverNote}`);
+    lines.push('');
+  }
+
+  if (isResume) {
+    lines.push('Continue the existing task in this workspace.');
+    if (priorSummary) {
+      lines.push(`Prior summary: ${priorSummary}`);
+    }
+    lines.push('');
+    lines.push('Follow-up feedback from orchestrator:');
+    lines.push(prompt.trim());
+  } else {
+    lines.push('Execution constraints:');
+    lines.push(`- Working directory: ${workingDir}`);
+    if (allowedFiles && allowedFiles.length > 0) {
+      lines.push(`- Restrict edits to these paths unless strictly required: ${allowedFiles.join(', ')}`);
+    }
+    lines.push('- End your response with a concise summary of changes and checks run.');
+    lines.push('');
+    lines.push('Task:');
+    lines.push(prompt.trim());
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
+export class CrewEngine extends EventEmitter {
+  constructor(db) {
+    super();
+    this.db = db;
+    this.active = new Map();
+    this.turnCounters = new Map();
+    this.resolvedPathCache = new Map();
+    this.pendingCounts = new Map();
+  }
+
+  listDrivers() {
+    return listDrivers();
+  }
+
+  getLiveActiveCount(memberId, dbCounts) {
+    return (dbCounts[memberId] ?? 0) + (this.pendingCounts.get(memberId) ?? 0);
+  }
+
+  async resolveMemberCommand(member, refresh = false, freshWinPath) {
+    const driver = getDriver(member.driver);
+    if (driver.kind === 'builtin') {
+      return driver.defaultBinary;
+    }
+    const binaryName = resolveMemberBinaryName(member);
+    if (!binaryName) return null;
+
+    if (!refresh && this.resolvedPathCache.has(binaryName)) {
+      return this.resolvedPathCache.get(binaryName);
+    }
+    const resolved = await resolveBinary(binaryName, freshWinPath);
+    this.resolvedPathCache.set(binaryName, resolved);
+    return resolved;
+  }
+
+  async listRoster(refresh = false) {
+    if (refresh) this.resolvedPathCache.clear();
+    const members = this.db.listMembers();
+    const dbCounts = this.db.getActiveJobCounts();
+    const freshWinPath = process.platform === 'win32' ? await getFreshWindowsPath() : undefined;
+    const nowMs = Date.now();
+
+    return Promise.all(
+      members.map(async (member) => {
+        const driver = getDriver(member.driver);
+        const binary = resolveMemberBinaryName(member);
+        const resolvedPath = await this.resolveMemberCommand(member, false, freshWinPath);
+        const activeJobs = this.getLiveActiveCount(member.id, dbCounts);
+        return {
+          ...member,
+          binary,
+          resolvedPath,
+          available: Boolean(resolvedPath),
+          activeJobs,
+          cooldownActive: isCooldownActive(member.cooldownUntil, nowMs),
+          capabilities: driver.capabilities,
+        };
+      }),
+    );
+  }
+
+  validateMemberInput(input, isUpdate = false) {
+    if (!isUpdate) {
+      if (!input.id || !MEMBER_ID_RE.test(input.id)) {
+        throw new Error(
+          `Invalid member id '${input.id}'. Must match ^[a-z0-9][a-z0-9_-]{1,39}$.`,
+        );
+      }
+      if (!input.driver || !VALID_DRIVER_IDS.includes(input.driver)) {
+        throw new Error(`Invalid driver '${input.driver}'. Valid: ${VALID_DRIVER_IDS.join(', ')}`);
+      }
+      if (input.driver === 'generic-cli' && (!input.binaryOverride || !String(input.binaryOverride).trim())) {
+        throw new Error("Driver 'generic-cli' requires binaryOverride.");
+      }
+    } else if (input.driver !== undefined && !VALID_DRIVER_IDS.includes(input.driver)) {
+      throw new Error(`Invalid driver '${input.driver}'. Valid: ${VALID_DRIVER_IDS.join(', ')}`);
+    }
+
+    if (input.defaultPermission !== undefined && !VALID_PERMISSIONS.has(input.defaultPermission)) {
+      throw new Error(`Invalid defaultPermission '${input.defaultPermission}'.`);
+    }
+
+    if (input.maxConcurrency !== undefined) {
+      const mc = Number(input.maxConcurrency);
+      if (!Number.isInteger(mc) || mc < 1 || mc > 16) {
+        throw new Error('maxConcurrency must be an integer between 1 and 16.');
+      }
+    }
+
+    if (input.priority !== undefined) {
+      const pr = Number(input.priority);
+      if (!Number.isInteger(pr) || pr < 1 || pr > 1000) {
+        throw new Error('priority must be an integer between 1 and 1000.');
+      }
+    }
+
+    if (input.customArgs !== undefined && !Array.isArray(input.customArgs)) {
+      throw new Error('customArgs must be an array of strings.');
+    }
+  }
+
+  async addMember(input) {
+    this.validateMemberInput(input, false);
+    if (this.db.getMember(input.id)) {
+      throw new Error(`Crew member '${input.id}' already exists.`);
+    }
+    const created = this.db.createMember({
+      id: input.id,
+      displayName: input.displayName?.trim() || input.id,
+      driver: input.driver,
+      binaryOverride: input.binaryOverride?.trim() || null,
+      model: input.model?.trim() || null,
+      roles: normalizeRoles(input.roles),
+      systemPrompt: input.systemPrompt?.trim() || null,
+      defaultPermission: input.defaultPermission || 'auto_edit',
+      maxConcurrency: input.maxConcurrency ?? 1,
+      priority: input.priority ?? 50,
+      fallbackTo: input.fallbackTo?.trim() || null,
+      customArgs: Array.isArray(input.customArgs) ? input.customArgs.map(String) : [],
+      env: input.env && typeof input.env === 'object' ? input.env : {},
+      enabled: input.enabled !== false,
+    });
+    const roster = await this.listRoster(false);
+    this.emit('roster_updated', roster);
+    return roster.find((m) => m.id === created.id) ?? created;
+  }
+
+  async updateMember(id, patch) {
+    const existing = this.db.getMember(id);
+    if (!existing) {
+      throw new Error(`Crew member not found: ${id}`);
+    }
+    this.validateMemberInput(patch, true);
+    const nextDriver = patch.driver ?? existing.driver;
+    const nextBinary =
+      'binaryOverride' in patch ? (patch.binaryOverride?.trim() || null) : existing.binaryOverride;
+    if (nextDriver === 'generic-cli' && !nextBinary) {
+      throw new Error("Driver 'generic-cli' requires binaryOverride.");
+    }
+
+    const dbPatch = {};
+    if (patch.displayName !== undefined) dbPatch.displayName = patch.displayName.trim() || id;
+    if (patch.driver !== undefined) dbPatch.driver = patch.driver;
+    if ('binaryOverride' in patch) dbPatch.binaryOverride = nextBinary;
+    if ('model' in patch) dbPatch.model = patch.model?.trim() || null;
+    if (patch.roles !== undefined) dbPatch.roles = normalizeRoles(patch.roles);
+    if ('systemPrompt' in patch) dbPatch.systemPrompt = patch.systemPrompt?.trim() || null;
+    if (patch.defaultPermission !== undefined) dbPatch.defaultPermission = patch.defaultPermission;
+    if (patch.maxConcurrency !== undefined) dbPatch.maxConcurrency = Number(patch.maxConcurrency);
+    if (patch.priority !== undefined) dbPatch.priority = Number(patch.priority);
+    if ('fallbackTo' in patch) dbPatch.fallbackTo = patch.fallbackTo?.trim() || null;
+    if (patch.customArgs !== undefined) dbPatch.customArgs = patch.customArgs.map(String);
+    if (patch.env !== undefined && typeof patch.env === 'object') dbPatch.env = patch.env;
+    if (patch.enabled !== undefined) dbPatch.enabled = Boolean(patch.enabled);
+    if (patch.clearCooldown) {
+      dbPatch.cooldownUntil = null;
+      dbPatch.lastError = null;
+    }
+
+    this.db.updateMember(id, dbPatch);
+    const roster = await this.listRoster(Boolean(patch.driver || 'binaryOverride' in patch));
+    this.emit('roster_updated', roster);
+    return roster.find((m) => m.id === id);
+  }
+
+  async removeMember(id) {
+    const existing = this.db.getMember(id);
+    if (!existing) {
+      throw new Error(`Crew member not found: ${id}`);
+    }
+    const activeCount = this.db.countActiveJobsByMember(id);
+    if (activeCount > 0) {
+      throw new Error(`Cannot remove '${id}' while it has ${activeCount} active job(s).`);
+    }
+    this.db.deleteMember(id);
+    const roster = await this.listRoster(false);
+    this.emit('roster_updated', roster);
+    return { removed: id };
+  }
+
+  async probeHealth(memberId) {
+    const roster = await this.listRoster(true);
+    const targets = memberId ? roster.filter((m) => m.id === memberId) : roster;
+    if (memberId && targets.length === 0) {
+      throw new Error(`Crew member not found: ${memberId}`);
+    }
+
+    return Promise.all(
+      targets.map(async (m) => {
+        const version =
+          m.driver === 'mock'
+            ? 'builtin-mock'
+            : m.available
+              ? await probeBinaryVersion(m.resolvedPath)
+              : null;
+        return {
+          id: m.id,
+          displayName: m.displayName,
+          driver: m.driver,
+          binary: m.binary,
+          resolvedPath: m.resolvedPath,
+          available: m.available,
+          version,
+          enabled: m.enabled,
+          cooldownActive: m.cooldownActive,
+          cooldownUntil: m.cooldownUntil,
+          lastError: m.lastError,
+          activeJobs: m.activeJobs,
+          maxConcurrency: m.maxConcurrency,
+        };
+      }),
+    );
+  }
+
+  async selectCandidate({ memberId, role, allowFallback = true, excludeIds = new Set() }) {
+    const roster = await this.listRoster(false);
+    const byId = new Map(roster.map((m) => [m.id, m]));
+
+    const isEligible = (m) => {
+      if (!m) return { ok: false, reason: 'not found' };
+      if (excludeIds.has(m.id)) return { ok: false, reason: 'already attempted' };
+      if (!m.enabled) return { ok: false, reason: 'disabled' };
+      if (!m.available) return { ok: false, reason: `binary '${m.binary}' missing` };
+      if (m.cooldownActive) return { ok: false, reason: `cooldown until ${m.cooldownUntil}` };
+      if (m.activeJobs >= m.maxConcurrency) {
+        return { ok: false, reason: `busy (${m.activeJobs}/${m.maxConcurrency})` };
+      }
+      return { ok: true };
+    };
+
+    if (memberId) {
+      const primary = byId.get(memberId);
+      if (!primary) {
+        throw new Error(`Crew member '${memberId}' does not exist.`);
+      }
+      const check = isEligible(primary);
+      if (check.ok) {
+        return { member: primary, reroutedFrom: null, rerouteReason: null };
+      }
+      if (!allowFallback) {
+        throw new Error(`Crew member '${memberId}' unavailable: ${check.reason}.`);
+      }
+
+      // Walk fallbackTo chain
+      const seen = new Set([primary.id, ...excludeIds]);
+      let cursor = primary;
+      while (cursor.fallbackTo && !seen.has(cursor.fallbackTo)) {
+        seen.add(cursor.fallbackTo);
+        const next = byId.get(cursor.fallbackTo);
+        if (!next) break;
+        if (isEligible(next).ok) {
+          return {
+            member: next,
+            reroutedFrom: primary.id,
+            rerouteReason: `${primary.id} unavailable (${check.reason})`,
+          };
+        }
+        cursor = next;
+      }
+
+      throw new Error(
+        `Crew member '${memberId}' unavailable (${check.reason}) and no healthy fallback candidate found.`,
+      );
+    }
+
+    if (role) {
+      const targetRole = String(role).trim().toLowerCase();
+      const matching = roster.filter((m) =>
+        Array.isArray(m.roles) && m.roles.some((r) => String(r).toLowerCase() === targetRole),
+      );
+      if (matching.length === 0) {
+        throw new Error(`No crew member has role '${targetRole}'.`);
+      }
+
+      const skipped = [];
+      const eligible = [];
+      for (const m of matching) {
+        const check = isEligible(m);
+        if (check.ok) eligible.push(m);
+        else skipped.push(`${m.id}: ${check.reason}`);
+      }
+
+      if (eligible.length > 0) {
+        eligible.sort((a, b) => a.priority - b.priority || a.activeJobs - b.activeJobs || a.id.localeCompare(b.id));
+        return { member: eligible[0], reroutedFrom: null, rerouteReason: null };
+      }
+
+      throw new Error(`No healthy crew member available for role '${targetRole}' (${skipped.join('; ')}).`);
+    }
+
+    throw new Error('Either memberId or role is required to dispatch a job.');
+  }
+
+  async findNextFallbackMember(currentMember, requestedRole, excludeIds) {
+    const roster = await this.listRoster(false);
+    const byId = new Map(roster.map((m) => [m.id, m]));
+
+    const isReady = (m) =>
+      m &&
+      !excludeIds.has(m.id) &&
+      m.enabled &&
+      m.available &&
+      !m.cooldownActive &&
+      m.activeJobs < m.maxConcurrency;
+
+    // 1. Walk explicit fallbackTo chain from currentMember
+    const seen = new Set(excludeIds);
+    let cursor = byId.get(currentMember.id) ?? currentMember;
+    while (cursor?.fallbackTo && !seen.has(cursor.fallbackTo)) {
+      seen.add(cursor.fallbackTo);
+      const next = byId.get(cursor.fallbackTo);
+      if (isReady(next)) return next;
+      cursor = next;
+    }
+
+    // 2. Otherwise pick next healthy sibling sharing requestedRole
+    if (requestedRole) {
+      const targetRole = requestedRole.toLowerCase();
+      const siblings = roster
+        .filter(
+          (m) =>
+            isReady(m) &&
+            Array.isArray(m.roles) &&
+            m.roles.some((r) => String(r).toLowerCase() === targetRole),
+        )
+        .sort((a, b) => a.priority - b.priority || a.activeJobs - b.activeJobs || a.id.localeCompare(b.id));
+      if (siblings.length > 0) return siblings[0];
+    }
+
+    return null;
+  }
+
+  listJobs(filter) {
+    return this.db.listJobs(filter);
+  }
+
+  getJob(jobId) {
+    return this.db.getJob(jobId);
+  }
+
+  getEvents(jobId, afterId = 0, limit = 200) {
+    return this.db.getEvents(jobId, afterId, limit);
+  }
+
+  emitAndStoreEvent(jobId, kind, text, data) {
+    const stored = this.db.appendEvent({
+      jobId,
+      ts: new Date().toISOString(),
+      kind,
+      text,
+      data,
+    });
+    this.emit('job_event', stored);
+    return stored;
+  }
+
+  updateAndEmitJob(jobId, patch) {
+    const updated = this.db.updateJob(jobId, patch);
+    this.emit('job_updated', updated);
+    return updated;
+  }
+
+  async applyMemberCooldown(memberId, cooldownSec, reason) {
+    if (!cooldownSec || cooldownSec <= 0) return;
+    const until = new Date(Date.now() + cooldownSec * 1000).toISOString();
+    this.db.updateMember(memberId, {
+      cooldownUntil: until,
+      lastError: reason ? String(reason).slice(0, 300) : null,
+    });
+    this.emit('roster_updated', await this.listRoster(false));
+  }
+
+  async dispatch(input) {
+    const repoPath = path.resolve(input.repoPath);
+    if (!fs.existsSync(repoPath) || !fs.statSync(repoPath).isDirectory()) {
+      throw new Error(`Repository path does not exist or is not a directory: ${repoPath}`);
+    }
+
+    const allowFallback = input.allowFallback !== false;
+    const memberIdInput = input.memberId || input.agent || undefined;
+    const { member, reroutedFrom, rerouteReason } = await this.selectCandidate({
+      memberId: memberIdInput,
+      role: input.role,
+      allowFallback,
+    });
+
+    const gitAvailable = await isGitRepo(repoPath);
+    const requestedIsolation = input.isolation ?? (gitAvailable ? 'worktree' : 'direct');
+    if (requestedIsolation === 'worktree' && !gitAvailable) {
+      throw new Error(`Worktree isolation requested, but '${repoPath}' is not a git repository with a HEAD commit.`);
+    }
+
+    const jobId = makeJobId();
+    const now = new Date().toISOString();
+    const title =
+      input.title?.trim() ||
+      input.prompt.trim().split(/\r?\n/)[0].slice(0, 72) ||
+      `${member.displayName} task`;
+
+    let workingDir = repoPath;
+    let worktreePath = null;
+    let branchName = null;
+    let baseBranch = input.baseBranch ?? null;
+
+    if (requestedIsolation === 'worktree') {
+      const wt = await createWorktree(repoPath, this.db.dataDir, jobId, input.baseBranch);
+      workingDir = wt.worktreePath;
+      worktreePath = wt.worktreePath;
+      branchName = wt.branchName;
+      baseBranch = wt.baseBranch;
+    } else if (gitAvailable) {
+      const info = await assertGitRepo(repoPath);
+      baseBranch = info.currentBranch;
+    }
+
+    const permissionMode = input.permissionMode ?? member.defaultPermission ?? 'auto_edit';
+    const job = this.db.createJob({
+      id: jobId,
+      title,
+      memberId: member.id,
+      driver: member.driver,
+      requestedRole: input.role ? String(input.role).trim().toLowerCase() : null,
+      allowFallback,
+      attempts: [],
+      errorKind: null,
+      repoPath,
+      workingDir,
+      worktreePath,
+      branchName,
+      baseBranch,
+      isolation: requestedIsolation,
+      permissionMode,
+      model: input.model?.trim() || member.model || null,
+      prompt: input.prompt,
+      allowedFilesJson: input.allowedFiles ? JSON.stringify(input.allowedFiles) : null,
+      verifyCommand: input.verifyCommand?.trim() || null,
+      status: 'queued',
+      sessionId: null,
+      summary: null,
+      errorMessage: null,
+      exitCode: null,
+      verifyExitCode: null,
+      verifyOutput: null,
+      changedFilesCount: 0,
+      createdAt: now,
+      startedAt: null,
+      finishedAt: null,
+      updatedAt: now,
+    });
+
+    this.emit('job_updated', job);
+    if (reroutedFrom) {
+      this.emitAndStoreEvent(
+        jobId,
+        'fallback',
+        `Pre-flight reroute: ${rerouteReason} -> ${member.id} (${member.driver})`,
+      );
+    }
+    this.emitAndStoreEvent(jobId, 'status', `Queued ${member.displayName} [${member.driver}] (${requestedIsolation})`, {
+      workingDir,
+      branchName,
+      memberId: member.id,
+      role: job.requestedRole,
+    });
+
+    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
+    void this.runTurnWithFallback(jobId, input.prompt, false, timeoutSec, input.model?.trim() || null);
+
+    return job;
+  }
+
+  async resume(jobId, input) {
+    const job = this.db.getJob(jobId);
+    if (!job) throw new Error(`Job not found: ${jobId}`);
+    if (job.status === 'queued' || job.status === 'running' || job.status === 'verifying') {
+      throw new Error(`Cannot resume job ${jobId} while status is '${job.status}'.`);
+    }
+    if (job.status === 'merged' || job.status === 'discarded') {
+      throw new Error(`Cannot resume finalized job ${jobId} (status '${job.status}').`);
+    }
+    if (!fs.existsSync(job.workingDir)) {
+      throw new Error(`Working directory no longer exists: ${job.workingDir}`);
+    }
+
+    const patch = {
+      status: 'queued',
+      errorMessage: null,
+      errorKind: null,
+      exitCode: null,
+      finishedAt: null,
+    };
+    if (input.verifyCommand !== undefined) {
+      patch.verifyCommand = input.verifyCommand.trim() || null;
+    }
+
+    const updated = this.updateAndEmitJob(jobId, patch);
+    this.emitAndStoreEvent(jobId, 'status', 'Resuming job with follow-up feedback');
+
+    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
+    void this.runTurnWithFallback(jobId, input.feedback, true, timeoutSec, null);
+
+    return updated;
+  }
+
+  async executeSingleAttempt(jobId, member, rawPrompt, isResume, timeoutSec, modelOverride, failoverNote) {
+    const job = this.db.getJob(jobId);
+    if (!job) return { cancelled: true };
+
+    const driver = getDriver(member.driver);
+    const resolvedCmd = await this.resolveMemberCommand(member, false);
+    if (!resolvedCmd) {
+      return {
+        exitCode: 127,
+        timedOut: false,
+        cancelled: false,
+        stderrTail: `Binary '${resolveMemberBinaryName(member)}' is not available on PATH.`,
+        stdoutTail: '',
+        errorMessage: `Binary '${resolveMemberBinaryName(member)}' is not available on PATH.`,
+        summary: null,
+        durationMs: 0,
+      };
+    }
+
+    const turn = (this.turnCounters.get(jobId) ?? 0) + 1;
+    this.turnCounters.set(jobId, turn);
+
+    const allowedFiles = job.allowedFilesJson ? JSON.parse(job.allowedFilesJson) : undefined;
+    const useNativeResume = Boolean(isResume && driver.capabilities.resume && job.sessionId && !failoverNote);
+    const wrappedPrompt = buildTaskBrief({
+      prompt: rawPrompt,
+      workingDir: job.workingDir,
+      allowedFiles,
+      isResume,
+      priorSummary: useNativeResume ? null : job.summary,
+      systemPrompt: member.systemPrompt,
+      failoverNote,
+    });
+
+    const promptFilePath = writePromptFile(this.db.dataDir, jobId, turn, wrappedPrompt);
+    const effectiveModel = modelOverride || member.model || job.model || undefined;
+
+    let invocation;
+    try {
+      invocation = driver.buildInvocation(
+        {
+          prompt: wrappedPrompt,
+          promptFilePath,
+          cwd: job.workingDir,
+          permissionMode: job.permissionMode,
+          model: effectiveModel,
+          sessionId: useNativeResume ? job.sessionId : undefined,
+        },
+        resolvedCmd,
+        member,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        exitCode: 1,
+        timedOut: false,
+        cancelled: false,
+        stderrTail: msg,
+        stdoutTail: '',
+        errorMessage: msg,
+        summary: null,
+        durationMs: 0,
+      };
+    }
+
+    this.updateAndEmitJob(jobId, {
+      memberId: member.id,
+      driver: member.driver,
+      model: effectiveModel ?? null,
+      status: 'running',
+      startedAt: job.startedAt ?? new Date().toISOString(),
+      errorMessage: null,
+      errorKind: null,
+      ...(failoverNote ? { sessionId: null } : {}),
+    });
+    this.emitAndStoreEvent(jobId, 'status', `Running turn ${turn} on ${member.id} (${member.driver})`);
+
+    const startMs = Date.now();
+    const child = spawnCli(invocation.command, invocation.args, {
+      cwd: job.workingDir,
+      env: { ...member.env, ...invocation.env },
+      stdinText: invocation.stdinText,
+    });
+
+    const execState = { child, cancelled: false, timedOut: false, timer: null };
+    this.active.set(jobId, execState);
+
+    execState.timer = setTimeout(() => {
+      execState.timedOut = true;
+      this.emitAndStoreEvent(jobId, 'error', `Timed out after ${timeoutSec}s; terminating worker process.`);
+      void killProcessTree(child.pid);
+    }, timeoutSec * 1000);
+
+    let latestSessionId = failoverNote ? null : job.sessionId;
+    let lastMessageText = '';
+    let finalResultText = '';
+    let spawnErrorMsg = '';
+    const stderrLines = [];
+    const stdoutLines = [];
+
+    const pushTail = (arr, line) => {
+      arr.push(line);
+      if (arr.length > 40) arr.shift();
+    };
+
+    const handleLine = (line, isStderr) => {
+      appendRawLog(this.db.dataDir, jobId, `${isStderr ? '[stderr] ' : ''}${line}\n`);
+      if (isStderr) {
+        const trimmed = line.trim();
+        if (trimmed) {
+          pushTail(stderrLines, trimmed);
+          this.emitAndStoreEvent(jobId, 'stderr', trimmed);
+        }
+        return;
+      }
+
+      const trimmed = line.trim();
+      if (trimmed) pushTail(stdoutLines, trimmed);
+
+      const parsed = driver.parseOutputLine(line);
+      if (parsed.sessionId && parsed.sessionId !== latestSessionId) {
+        latestSessionId = parsed.sessionId;
+        this.updateAndEmitJob(jobId, { sessionId: latestSessionId });
+      }
+      if (parsed.finalText) {
+        finalResultText = parsed.finalText;
+      }
+      for (const evt of parsed.events) {
+        if (evt.kind === 'message' && evt.text) {
+          lastMessageText = evt.text;
+        }
+        this.emitAndStoreEvent(jobId, evt.kind, evt.text, evt.data);
+      }
+    };
+
+    const stdoutDone = new Promise((resolve) => {
+      if (!child.stdout) return resolve();
+      const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+      rl.on('line', (line) => handleLine(line, false));
+      rl.on('close', () => resolve());
+    });
+
+    const stderrDone = new Promise((resolve) => {
+      if (!child.stderr) return resolve();
+      const rl = readline.createInterface({ input: child.stderr, crlfDelay: Infinity });
+      rl.on('line', (line) => handleLine(line, true));
+      rl.on('close', () => resolve());
+    });
+
+    const exitCode = await new Promise((resolve) => {
+      child.on('error', (err) => {
+        spawnErrorMsg = err.message;
+        this.emitAndStoreEvent(jobId, 'error', `Spawn error: ${err.message}`);
+        resolve(1);
+      });
+      child.on('close', (code) => {
+        resolve(code ?? 1);
+      });
+    });
+
+    await Promise.all([stdoutDone, stderrDone]);
+    if (execState.timer) clearTimeout(execState.timer);
+    this.active.delete(jobId);
+
+    const rawSummary = (finalResultText || lastMessageText || '').trim();
+    return {
+      exitCode,
+      timedOut: execState.timedOut,
+      cancelled: execState.cancelled,
+      stderrTail: stderrLines.join('\n'),
+      stdoutTail: stdoutLines.join('\n'),
+      errorMessage:
+        spawnErrorMsg ||
+        (execState.timedOut ? `Worker exceeded timeout (${timeoutSec}s).` : exitCode !== 0 ? `Worker exited with code ${exitCode}.` : ''),
+      summary: rawSummary ? rawSummary.slice(0, 2000) : null,
+      durationMs: Date.now() - startMs,
+    };
+  }
+
+  async runTurnWithFallback(jobId, rawPrompt, isResume, timeoutSec, modelOverride) {
+    const job = this.db.getJob(jobId);
+    if (!job) return;
+
+    let currentMember = this.db.getMember(job.memberId);
+    if (!currentMember) {
+      this.updateAndEmitJob(jobId, {
+        status: 'failed',
+        errorKind: 'binary_missing',
+        errorMessage: `Crew member '${job.memberId}' no longer exists.`,
+        finishedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    const visited = new Set([currentMember.id]);
+    const attempts = Array.isArray(job.attempts) ? [...job.attempts] : [];
+    let failoverNote = null;
+    let effectiveModelOverride = modelOverride;
+
+    for (let hop = 0; hop <= MAX_FALLBACK_HOPS; hop++) {
+      const attemptNum = attempts.length + 1;
+      const result = await this.executeSingleAttempt(
+        jobId,
+        currentMember,
+        rawPrompt,
+        isResume && hop === 0,
+        timeoutSec,
+        effectiveModelOverride,
+        failoverNote,
+      );
+
+      if (result.cancelled) {
+        await this.refreshChangedFilesCount(jobId, job.workingDir);
+        this.updateAndEmitJob(jobId, {
+          status: 'cancelled',
+          exitCode: result.exitCode ?? null,
+          errorKind: 'cancelled',
+          summary: result.summary ?? null,
+          attempts,
+          finishedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      if (result.exitCode === 0 && !result.timedOut) {
+        attempts.push({
+          attempt: attemptNum,
+          memberId: currentMember.id,
+          driver: currentMember.driver,
+          model: effectiveModelOverride || currentMember.model || null,
+          exitCode: 0,
+          errorKind: null,
+          durationMs: result.durationMs,
+        });
+
+        const latestJob = this.db.getJob(jobId);
+        if (latestJob?.verifyCommand) {
+          this.updateAndEmitJob(jobId, {
+            status: 'verifying',
+            exitCode: 0,
+            summary: result.summary,
+            attempts,
+          });
+          this.emitAndStoreEvent(jobId, 'verify', `Running verification: ${latestJob.verifyCommand}`);
+
+          const verifyRes = await runShellCommand(latestJob.verifyCommand, latestJob.workingDir, 180_000);
+          this.emitAndStoreEvent(
+            jobId,
+            'verify',
+            `Verification exited with code ${verifyRes.exitCode}${verifyRes.timedOut ? ' (timed out)' : ''}`,
+            { exitCode: verifyRes.exitCode, output: verifyRes.output },
+          );
+
+          await this.refreshChangedFilesCount(jobId, latestJob.workingDir);
+          const passed = verifyRes.exitCode === 0 && !verifyRes.timedOut;
+          this.updateAndEmitJob(jobId, {
+            status: passed ? 'completed' : 'failed',
+            verifyExitCode: verifyRes.exitCode,
+            verifyOutput: verifyRes.output.slice(0, 8000),
+            errorKind: passed ? null : 'verification_failed',
+            errorMessage: passed ? null : `Verification command failed with exit code ${verifyRes.exitCode}.`,
+            attempts,
+            finishedAt: new Date().toISOString(),
+          });
+          return;
+        }
+
+        await this.refreshChangedFilesCount(jobId, job.workingDir);
+        this.updateAndEmitJob(jobId, {
+          status: 'completed',
+          exitCode: 0,
+          summary: result.summary,
+          attempts,
+          finishedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      // Failure classification & optional fallback
+      const classification = classifyFailure({
+        exitCode: result.exitCode,
+        stderrTail: result.stderrTail,
+        stdoutTail: result.stdoutTail,
+        errorMessage: result.errorMessage,
+        timedOut: result.timedOut,
+      });
+
+      attempts.push({
+        attempt: attemptNum,
+        memberId: currentMember.id,
+        driver: currentMember.driver,
+        model: effectiveModelOverride || currentMember.model || null,
+        exitCode: result.exitCode,
+        errorKind: classification.kind,
+        errorMessage: result.errorMessage || classification.reason,
+        durationMs: result.durationMs,
+      });
+
+      if (classification.cooldownSec > 0) {
+        await this.applyMemberCooldown(
+          currentMember.id,
+          classification.cooldownSec,
+          `${classification.kind}: ${result.errorMessage || classification.reason}`,
+        );
+      }
+
+      const freshJob = this.db.getJob(jobId);
+      const canFallback =
+        freshJob?.allowFallback !== false &&
+        classification.retryable &&
+        hop < MAX_FALLBACK_HOPS;
+
+      if (canFallback) {
+        const nextMember = await this.findNextFallbackMember(
+          currentMember,
+          freshJob?.requestedRole,
+          visited,
+        );
+        if (nextMember) {
+          this.emitAndStoreEvent(
+            jobId,
+            'fallback',
+            `Switching from ${currentMember.id} (${classification.kind}) -> ${nextMember.id} (${nextMember.driver})`,
+            {
+              from: currentMember.id,
+              to: nextMember.id,
+              errorKind: classification.kind,
+              reason: classification.reason,
+            },
+          );
+          visited.add(nextMember.id);
+          failoverNote = `Previous worker '${currentMember.id}' failed (${classification.kind}: ${classification.reason}). Take over and complete the task cleanly in this workspace.`;
+          currentMember = nextMember;
+          effectiveModelOverride = null; // use fallback member's own model
+          this.updateAndEmitJob(jobId, { attempts });
+          continue;
+        }
+      }
+
+      await this.refreshChangedFilesCount(jobId, job.workingDir);
+      this.updateAndEmitJob(jobId, {
+        status: 'failed',
+        exitCode: result.exitCode,
+        errorKind: classification.kind,
+        errorMessage: result.errorMessage || classification.reason,
+        summary: result.summary,
+        attempts,
+        finishedAt: new Date().toISOString(),
+      });
+      return;
+    }
+  }
+
+  async refreshChangedFilesCount(jobId, workingDir) {
+    try {
+      const git = await isGitRepo(workingDir);
+      if (!git) return;
+      const diff = await getWorktreeDiff(workingDir, 4096);
+      this.updateAndEmitJob(jobId, { changedFilesCount: diff.changedFiles.length });
+    } catch {
+      // Ignore diff count error during cleanup
+    }
+  }
+
+  async cancel(jobId) {
+    const job = this.db.getJob(jobId);
+    if (!job) throw new Error(`Job not found: ${jobId}`);
+
+    const execState = this.active.get(jobId);
+    if (!execState) {
+      if (job.status === 'queued' || job.status === 'running') {
+        return this.updateAndEmitJob(jobId, {
+          status: 'cancelled',
+          errorKind: 'cancelled',
+          finishedAt: new Date().toISOString(),
+        });
+      }
+      throw new Error(`Job ${jobId} is not actively running (status: '${job.status}').`);
+    }
+
+    execState.cancelled = true;
+    this.emitAndStoreEvent(jobId, 'status', 'Cancellation requested by operator');
+    await killProcessTree(execState.child.pid);
+    return this.db.getJob(jobId) ?? job;
+  }
+
+  async getDiff(jobId, maxChars = 40_000) {
+    const job = this.db.getJob(jobId);
+    if (!job) throw new Error(`Job not found: ${jobId}`);
+    if (!fs.existsSync(job.workingDir)) {
+      return {
+        changedFiles: [],
+        statusText: '',
+        diffText: `[Working directory removed after status '${job.status}']`,
+        truncated: false,
+      };
+    }
+    const git = await isGitRepo(job.workingDir);
+    if (!git) {
+      return {
+        changedFiles: [],
+        statusText: '',
+        diffText: '[Working directory is not a git repository]',
+        truncated: false,
+      };
+    }
+    return getWorktreeDiff(job.workingDir, maxChars);
+  }
+
+  async finalize(jobId, input) {
+    const job = this.db.getJob(jobId);
+    if (!job) throw new Error(`Job not found: ${jobId}`);
+    if (job.status === 'queued' || job.status === 'running' || job.status === 'verifying') {
+      throw new Error(`Cannot finalize active job ${jobId} (status: '${job.status}').`);
+    }
+    if (job.isolation !== 'worktree' || !job.worktreePath || !job.branchName) {
+      throw new Error(`Job ${jobId} was not run in worktree isolation; nothing to merge or discard.`);
+    }
+    if (job.status === 'merged' || job.status === 'discarded') {
+      throw new Error(`Job ${jobId} is already finalized ('${job.status}').`);
+    }
+
+    if (input.action === 'discard') {
+      await discardWorktree(job.repoPath, job.worktreePath, job.branchName, true);
+      this.emitAndStoreEvent(jobId, 'status', `Discarded worktree and branch ${job.branchName}`);
+      return this.updateAndEmitJob(jobId, {
+        status: 'discarded',
+        finishedAt: job.finishedAt ?? new Date().toISOString(),
+      });
+    }
+
+    const targetBranch = job.baseBranch || 'HEAD';
+    const commitMessage = input.commitMessage?.trim() || `feat(z-crew): ${job.title} (${job.id})`;
+    const mergeRes = await mergeWorktree(
+      job.repoPath,
+      job.worktreePath,
+      job.branchName,
+      targetBranch,
+      commitMessage,
+    );
+
+    this.emitAndStoreEvent(
+      jobId,
+      'status',
+      `Merged ${job.branchName} into ${targetBranch} (${mergeRes.mergedCommit.slice(0, 8)})`,
+    );
+    const updated = this.updateAndEmitJob(jobId, {
+      status: 'merged',
+      finishedAt: job.finishedAt ?? new Date().toISOString(),
+    });
+    return { ...updated, mergedCommit: mergeRes.mergedCommit };
+  }
+
+  async shutdown() {
+    const ids = Array.from(this.active.keys());
+    await Promise.all(
+      ids.map(async (id) => {
+        const execState = this.active.get(id);
+        if (!execState) return;
+        execState.cancelled = true;
+        if (execState.timer) clearTimeout(execState.timer);
+        await killProcessTree(execState.child.pid);
+      }),
+    );
+    this.active.clear();
+  }
+}
