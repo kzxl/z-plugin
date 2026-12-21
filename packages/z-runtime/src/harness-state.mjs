@@ -56,16 +56,55 @@ export function emptyContract() {
 
 const MAX_TOUCHED = 60;
 
+export function fileMatchesAcceptancePaths(file, paths) {
+  if (!Array.isArray(paths) || paths.length === 0) return true;
+  const ci = process.platform === 'win32';
+  const norm = (value) => {
+    const clean = String(value || '').trim().replaceAll('\\', '/').replace(/^(\.\/)+/, '');
+    return ci ? clean.toLowerCase() : clean;
+  };
+  const target = norm(file);
+  if (!target) return false;
+  return paths.some((rawPat) => {
+    const pat = norm(rawPat);
+    if (!pat) return false;
+    if (pat.endsWith('/**')) return target.startsWith(pat.slice(0, -2));
+    if (pat.endsWith('/')) return target.startsWith(pat);
+    if (pat.includes('*')) {
+      const escaped = pat
+        .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+        .replace(/\*\*/g, '\0GLOBSTAR\0')
+        .replace(/\*/g, '[^/]*')
+        .replace(/\0GLOBSTAR\0/g, '.*');
+      return new RegExp(`^${escaped}$`).test(target);
+    }
+    return target === pat;
+  });
+}
+
+function normalizeAcceptancePaths(paths) {
+  if (!Array.isArray(paths)) return undefined;
+  const cleaned = paths
+    .filter((p) => typeof p === 'string' && p.trim())
+    .map((p) => p.trim().replaceAll('\\', '/').replace(/^(\.\/)+/, ''))
+    .slice(0, 16);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function normalizeContract(raw) {
   const base = emptyContract();
   if (!raw || typeof raw !== 'object') return base;
   base.scope = Array.isArray(raw.scope) ? raw.scope.map((f) => String(f)).slice(0, MAX_DIRTY_FILES) : [];
   base.acceptance = Array.isArray(raw.acceptance)
     ? raw.acceptance
-        .map((item) => ({
-          id: String(item?.id || 'tests').slice(0, 40),
-          cmd: String(item?.cmd || item?.command || '').trim().slice(0, 180),
-        }))
+        .map((item) => {
+          const paths = normalizeAcceptancePaths(item?.paths);
+          return {
+            id: String(item?.id || 'tests').slice(0, 40),
+            cmd: String(item?.cmd || item?.command || '').trim().slice(0, 180),
+            ...(paths ? { paths } : {}),
+          };
+        })
         .filter((item) => item.cmd)
         .slice(0, 8)
     : [];
@@ -77,6 +116,7 @@ function normalizeContract(raw) {
           passed: Boolean(item?.passed),
           at: Number(item?.at) || 0,
           source: item?.source === 'verifier' ? 'verifier' : 'observed_shell',
+          ...(item?.treeHash ? { treeHash: String(item.treeHash).slice(0, 64) } : {}),
         }))
         .slice(-20)
     : [];
@@ -112,7 +152,10 @@ export function mergeAcceptance(state, configured = []) {
     const cmd = String(item?.cmd || item?.command || '').trim().slice(0, 180);
     if (!cmd) continue;
     const id = String(item?.id || 'tests').slice(0, 40);
-    if (!fresh.some((entry) => entry.id === id && entry.cmd === cmd) && fresh.length < 8) fresh.push({ id, cmd });
+    const paths = normalizeAcceptancePaths(item?.paths);
+    if (!fresh.some((entry) => entry.id === id && entry.cmd === cmd) && fresh.length < 8) {
+      fresh.push({ id, cmd, ...(paths ? { paths } : {}) });
+    }
   }
   if (fresh.length) next.contract.acceptance = fresh;
   return next;
@@ -286,7 +329,15 @@ export function recordTestEvent(state, testOutcome = {}) {
   const acceptanceId = String(testOutcome.acceptanceId || matchAcceptance(command, next.contract.acceptance) || '');
   const source = testOutcome.source === 'verifier' ? 'verifier' : 'observed_shell';
   const conclusive = testOutcome.conclusive !== false;
-  next.contract.evidence.push({ acceptanceId, command, passed: passed && conclusive, at: now, source });
+  const treeHash = testOutcome.treeHash ? String(testOutcome.treeHash).slice(0, 64) : '';
+  next.contract.evidence.push({
+    acceptanceId,
+    command,
+    passed: passed && conclusive,
+    at: now,
+    source,
+    ...(treeHash ? { treeHash } : {}),
+  });
   if (next.contract.evidence.length > 20) {
     next.contract.evidence.splice(0, next.contract.evidence.length - 20);
   }
@@ -299,10 +350,11 @@ export function recordTestEvent(state, testOutcome = {}) {
   }
 
   if (passed && acceptanceId) {
+    const matched = (next.contract.acceptance || []).find((entry) => entry?.id === acceptanceId);
     const scope = next.contract.scope.length ? next.contract.scope : Object.keys(next.dirtyFiles);
     for (const file of scope) {
       const meta = next.dirtyFiles[file];
-      if (meta && (meta.lastEditAt || 0) <= now) {
+      if (meta && (meta.lastEditAt || 0) <= now && fileMatchesAcceptancePaths(file, matched?.paths)) {
         delete next.dirtyFiles[file];
         delete next.editFailCycles[file];
         delete next.thrashWarned[file];
@@ -391,6 +443,8 @@ export function writeWorkspaceHandover(cwd, payload = {}, opts = {}) {
     summary: String(payload.summary || '').slice(0, 180),
     pendingFiles: Array.isArray(payload.pendingFiles) ? payload.pendingFiles.slice(0, 20) : [],
     issues: Array.isArray(payload.issues) ? payload.issues : [],
+    ...(payload.lastVerifiedTree ? { lastVerifiedTree: String(payload.lastVerifiedTree).slice(0, 64) } : {}),
+    ...(payload.lastVerifiedCmd ? { lastVerifiedCmd: String(payload.lastVerifiedCmd).slice(0, 180) } : {}),
     updatedAt: Date.now(),
   };
   writeJsonAtomic(file, record);

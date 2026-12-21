@@ -7,6 +7,28 @@
     },
     "acceptance": [
       {
+        "id": "z-crew-tests",
+        "cmd": "node --test plugins/z-crew/test/*.mjs",
+        "paths": [
+          "plugins/z-crew/**"
+        ]
+      },
+      {
+        "id": "z-craft-tests",
+        "cmd": "node test/craft-test.mjs",
+        "paths": [
+          "plugins/z-craft/**"
+        ]
+      },
+      {
+        "id": "z-runtime-tests",
+        "cmd": "node tools/run-tests.mjs harness harness-hook-runner coupling shared-runtime",
+        "paths": [
+          "packages/z-runtime/**",
+          "plugins/z-token/**"
+        ]
+      },
+      {
         "id": "upgrade-gate",
         "cmd": "node tools/run-tests.mjs harness dlc-web visual-regression calibrate coupling shared-runtime && npm run measure:vector"
       }

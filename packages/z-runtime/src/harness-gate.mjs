@@ -3,10 +3,12 @@
  * Pure decision functions shared between unified-hook.mjs and eval-harness.mjs.
  */
 
-import { buildHandoverSummary } from './harness-state.mjs';
+import { buildHandoverSummary, fileMatchesAcceptancePaths } from './harness-state.mjs';
+
+export { fileMatchesAcceptancePaths };
 
 export const TEST_COMMAND_REGEX =
-  /\b(dotnet\s+test|npm\s+(test|run\s+test)|pnpm\s+test|yarn\s+test|vitest|jest|pytest|cargo\s+test|go\s+test|mvn\s+test)\b/i;
+  /\b(node\s+--test|dotnet\s+test|npm\s+(test|run\s+test)|pnpm\s+test|yarn\s+test|vitest|jest|pytest|cargo\s+test|go\s+test|mvn\s+test)\b/i;
 
 export function isTestCommand(command) {
   return TEST_COMMAND_REGEX.test(String(command || ''));
@@ -127,10 +129,17 @@ export function evaluateStopGate(state, cfg = {}, context = {}) {
   const details = [];
 
   const evidence = state?.contract?.evidence || [];
+  const acceptanceById = new Map((state?.contract?.acceptance || []).map((a) => [a.id, a]));
   const untestedFiles = [];
   for (const [file, meta] of Object.entries(state?.dirtyFiles || {})) {
     const editedAt = meta?.lastEditAt || 0;
-    const proved = evidence.some((entry) => entry?.passed && entry.acceptanceId && (entry.at || 0) >= editedAt);
+    const proved = evidence.some(
+      (entry) =>
+        entry?.passed &&
+        entry.acceptanceId &&
+        (entry.at || 0) >= editedAt &&
+        fileMatchesAcceptancePaths(file, acceptanceById.get(entry.acceptanceId)?.paths),
+    );
     if (!proved) untestedFiles.push(file);
   }
 

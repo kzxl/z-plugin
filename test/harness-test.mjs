@@ -412,6 +412,62 @@ try {
     assert.deepEqual(other.dirtyFiles, {}, "a second conversation must not see the first conversation's edits");
   }
 
+  console.log("5. Path-scoped acceptance & git clean dirtyFiles pruning");
+  {
+    let scoped = stateMod.createEmptyState("conv-path-scope", workDir);
+    stateMod.mergeAcceptance(scoped, [
+      { id: "crew", cmd: "node --test plugins/z-crew/test/*.mjs", paths: ["plugins/z-crew/**"] },
+      { id: "craft", cmd: "node test/craft-test.mjs", paths: ["plugins/z-craft/**"] },
+    ]);
+    scoped = stateMod.recordEditEvent(scoped, "plugins/z-crew/a.mjs", workDir, 100);
+    scoped = stateMod.recordEditEvent(scoped, "plugins/z-craft/b.mjs", workDir, 120);
+    scoped = stateMod.recordTestEvent(scoped, {
+      command: "node --test plugins/z-crew/test/*.mjs",
+      passed: true,
+      exitCode: 0,
+      at: 200,
+      treeHash: "abc1234",
+    });
+    assert.equal(scoped.contract.evidence.at(-1).treeHash, "abc1234");
+    assert.equal(scoped.dirtyFiles["plugins/z-crew/a.mjs"], undefined, "matching scoped acceptance clears crew edit");
+    assert.ok(scoped.dirtyFiles["plugins/z-craft/b.mjs"], "unrelated craft edit must stay dirty");
+
+    const gitDir = path.join(tmp, "git-prune-repo");
+    fs.mkdirSync(gitDir, { recursive: true });
+    const git = (...args) => spawnSync("git", args, { cwd: gitDir, encoding: "utf8", windowsHide: true });
+    git("init", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@local");
+    fs.writeFileSync(path.join(gitDir, "committed.js"), "export const a = 1;\n");
+    fs.writeFileSync(path.join(gitDir, "dirty.js"), "export const b = 1;\n");
+    git("add", ".");
+    git("commit", "-m", "init");
+    fs.writeFileSync(path.join(gitDir, "dirty.js"), "export const b = 2;\n");
+
+    let gitState = stateMod.createEmptyState("conv-git-prune", gitDir);
+    gitState = stateMod.recordEditEvent(gitState, "committed.js", gitDir, 100);
+    gitState = stateMod.recordEditEvent(gitState, "dirty.js", gitDir, 100);
+    stateMod.saveHarnessState(gitState, { harnessDir });
+
+    const runnerMod = await import(pathToFileURL(path.join(root, "packages", "z-runtime", "src", "harness-hook-runner.mjs")).href);
+    const gate = runnerMod.runHarnessStop(
+      {
+        ...stateMod,
+        ...gateMod,
+        loadHarnessState: (id, c) => stateMod.loadHarnessState(id, c, { harnessDir }),
+        saveHarnessState: (s) => stateMod.saveHarnessState(s, { harnessDir }),
+        writeWorkspaceHandover: (c, p) => stateMod.writeWorkspaceHandover(c, p, { harnessDir }),
+        clearWorkspaceHandover: (c) => stateMod.clearWorkspaceHandover(c, { harnessDir }),
+        appendHarnessTrace: () => {},
+        openProposals: () => [],
+        evaluateProposals: () => null,
+      },
+      { harness: { stopGate: { mode: "warn" }, trace: { enabled: false } } },
+      { sessionId: "conv-git-prune", cwd: gitDir }
+    );
+    assert.deepEqual(gate.untestedFiles, ["dirty.js"], "committed file must be pruned while uncommitted dirty.js remains");
+  }
+
   console.log("PASS: all harness-test assertions succeeded.");
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

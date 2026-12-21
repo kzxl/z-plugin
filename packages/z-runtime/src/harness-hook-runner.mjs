@@ -3,12 +3,66 @@
  * Keeps edit/shell/proposal/stop decisions in one place; hosts only render dialects.
  */
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { TEST_COMMAND_REGEX, isTestCommand } from './harness-gate.mjs';
 
 export { TEST_COMMAND_REGEX, isTestCommand };
+
+export function pruneCleanGitDirtyFiles(state, cwd) {
+  const dirtyKeys = Object.keys(state?.dirtyFiles || {});
+  if (dirtyKeys.length === 0 || !cwd) return state;
+  const topRes = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+    cwd,
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 5000,
+  });
+  if (topRes.error || topRes.status !== 0) return state;
+  const topLevel = topRes.stdout.trim();
+  if (!topLevel) return state;
+
+  const statusRes = spawnSync('git', ['-c', 'core.quotepath=off', 'status', '--porcelain', '-uall'], {
+    cwd: topLevel,
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 5000,
+  });
+  if (statusRes.error || statusRes.status !== 0) return state;
+
+  const ci = process.platform === 'win32';
+  const normKey = (p) => {
+    const clean = String(p || '').replaceAll('\\', '/').replace(/^(\.\/)+/, '');
+    return ci ? clean.toLowerCase() : clean;
+  };
+  const absCwd = path.resolve(cwd);
+  const gitDirty = new Set();
+  for (const rawLine of statusRes.stdout.split(/\r?\n/)) {
+    if (rawLine.length < 4) continue;
+    let entry = rawLine.slice(3);
+    const arrow = entry.indexOf(' -> ');
+    if (arrow >= 0) entry = entry.slice(arrow + 4);
+    entry = entry.replace(/^"(.*)"$/, '$1');
+    const absFile = path.resolve(topLevel, entry);
+    const rel = path.relative(absCwd, absFile).replaceAll('\\', '/');
+    const normalized = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : absFile.replaceAll('\\', '/');
+    gitDirty.add(normKey(normalized));
+  }
+
+  for (const file of dirtyKeys) {
+    if (!gitDirty.has(normKey(file))) {
+      delete state.dirtyFiles[file];
+      if (state.editFailCycles) delete state.editFailCycles[file];
+      if (state.thrashWarned) delete state.thrashWarned[file];
+    }
+  }
+  if (state.contract) {
+    state.contract.scope = Object.keys(state.dirtyFiles);
+  }
+  return state;
+}
 
 /**
  * After a green test suite, nudge the agent once per 10 minutes to harvest a lesson.
@@ -109,16 +163,24 @@ export function updateHarnessPost(h, cfg, { sessionId, cwd, tool, input, toolRes
     h.openProposals(cwd).some((p) => p.verify && h.matchAcceptance(command, [{ id: p.id, cmd: p.verify }]));
 
   let outcome = null;
+  let hasTextTestSignal = false;
   if (toolResult !== undefined && toolResult !== null) {
     outcome = h.parseTestOutcome(toolResult);
+    if (typeof toolResult === 'string') {
+      hasTextTestSignal = Boolean(outcome?.conclusive);
+    } else {
+      const text = String(toolResult?.output || toolResult?.stdout || toolResult?.stderr || '');
+      hasTextTestSignal = text.trim().length > 0 && Boolean(h.parseTestOutcome(text)?.conclusive);
+    }
   } else if (typeof error === 'string' && error.trim().length > 0) {
     const m = error.match(/\b(\d+)\b/);
     outcome = { passed: false, exitCode: m ? Number(m[1]) || 1 : 1, conclusive: true };
   }
 
   const knownTest = h.isTestCommand(command) || Boolean(acceptanceId) || proposalVerify;
-  // Cursor: require conclusive stdout when no exit code; Claude/AG: known test cmds alone are enough.
-  if (!knownTest && !(outcome && outcome.conclusive)) return;
+  // Require either a recognized test/acceptance command or explicit test-runner output text
+  // so arbitrary shell commands returning { exitCode: 0 } never pollute contract.evidence.
+  if (!knownTest && !hasTextTestSignal) return;
   if (outcome == null) outcome = { passed: true, exitCode: 0, conclusive: true };
   if (!knownTest && !outcome.conclusive) return;
 
@@ -159,6 +221,7 @@ export function runHarnessStop(h, cfg, { sessionId, cwd, proposals, diffFindings
   }
 
   const state = h.loadHarnessState(sessionId, cwd);
+  pruneCleanGitDirtyFiles(state, cwd);
   const evaluated =
     proposals ||
     (typeof h.evaluateProposals === 'function' ? h.evaluateProposals(state, h.openProposals(cwd), { sessionId }) : null);
