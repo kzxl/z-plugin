@@ -139,6 +139,7 @@ try {
         idleTimeoutSec: flags['idle-timeout'] !== undefined ? Number(flags['idle-timeout']) : undefined,
         failoverOnIdle: Boolean(flags['failover-on-idle']),
         allowOverlap: Boolean(flags['allow-overlap']),
+        enrichBrief: Boolean(flags['enrich-brief']),
         timeoutSec: flags.timeout ? Number(flags.timeout) : undefined,
       };
 
@@ -259,7 +260,7 @@ try {
         'Z-Crew CLI',
         '  serve [--port 4789]',
         '  roster [list|health] [--member <id>] [--standalone]',
-        '  dispatch (--member <id> | --role <role>) --repo <path> --prompt <text> [--isolation direct|worktree] [--permission read_only|auto_edit|full] [--wait] [--no-queue] [--idle-timeout <sec>] [--failover-on-idle] [--allow-overlap] [--standalone]',
+        '  dispatch (--member <id> | --role <role>) --repo <path> --prompt <text> [--isolation direct|worktree] [--permission read_only|auto_edit|full] [--wait] [--no-queue] [--idle-timeout <sec>] [--failover-on-idle] [--allow-overlap] [--enrich-brief] [--standalone]',
         '    --team --verify <command> [--reviewer <id>]  Run the edit, review, and test handoffs and wait for the result.',
         '  wait (--job <id[,id2]> | --wave <id>) [--mode all|any] [--timeout <sec>] [--standalone]',
         '  status <jobId> [--standalone]',

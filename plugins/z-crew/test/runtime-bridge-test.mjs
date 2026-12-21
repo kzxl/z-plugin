@@ -6,10 +6,10 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { CrewDb } from '../scripts/lib/db.mjs';
-import { CrewEngine } from '../scripts/lib/crew-engine.mjs';
+import { CrewEngine, buildTaskBrief } from '../scripts/lib/crew-engine.mjs';
 import { loadRepoConfig } from '../scripts/lib/repo-config.mjs';
 import { startHttpServer } from '../scripts/lib/http-server.mjs';
-import { validateGatesList } from '../scripts/lib/runtime-bridge.mjs';
+import { buildEnrichedContext, validateGatesList } from '../scripts/lib/runtime-bridge.mjs';
 
 const execGit = promisify(execFile);
 
@@ -142,4 +142,42 @@ test('z-craft pre-review gate skips non-UI diffs, catches sloppy untracked UI fi
   const wt = engine.getJob(goodUi.id).workingDir;
   await fs.writeFile(path.join(wt, 'good.css'), '.tampered { background: linear-gradient(red, blue); }\n', 'utf8');
   await assert.rejects(() => engine.finalize(goodUi.id, { action: 'merge' }), /changed after review|stale|gate/i);
+});
+
+test('enrichBrief reuses z-runtime orchestrateTask with hard cap and injects on initial turn only', async (t) => {
+  const { repoPath, engine } = await initFixture(t, async () => 'done');
+  const enriched = await buildEnrichedContext({
+    repoPath,
+    prompt: 'Fix SQL injection bug in order query',
+    allowedFiles: ['query.js'],
+    maxChars: 600,
+  });
+  assert.ok(enriched === null || enriched.length <= 600, 'enriched brief must respect maxChars cap');
+
+  const initial = buildTaskBrief({
+    prompt: 'Fix bug',
+    workingDir: repoPath,
+    isResume: false,
+    enrichedBrief: '# Brief\n- R_DB: parameterized queries',
+  });
+  assert.ok(initial.includes('Repository intelligence brief (auto-enriched, capped):'));
+  assert.ok(initial.includes('R_DB: parameterized queries'));
+
+  const resumed = buildTaskBrief({
+    prompt: 'Retry',
+    workingDir: repoPath,
+    isResume: true,
+    enrichedBrief: '# Brief\n- R_DB: parameterized queries',
+  });
+  assert.ok(!resumed.includes('Repository intelligence brief'), 'resume turns must omit enrichedBrief');
+
+  const dispatched = await engine.dispatch({
+    memberId: 'editor',
+    repoPath,
+    isolation: 'direct',
+    enrichBrief: true,
+    prompt: 'Inspect repo',
+  });
+  assert.equal(engine.getJob(dispatched.id).dispatchOpts?.enrichBrief, true);
+  await engine.waitForJobs({ jobIds: [dispatched.id], timeoutMs: 10_000 });
 });

@@ -210,6 +210,7 @@ const TOOLS = [
         idleTimeoutSec: { type: 'integer', minimum: 0, maximum: 3600, description: 'Tier-0 watchdog idle stdout timeout in seconds (default: 180; 0 disables).' },
         failoverOnIdle: { type: 'boolean', description: 'Fail over to backup operator when a worker stalls past idleTimeoutSec (default: false).' },
         allowOverlap: { type: 'boolean', description: 'Bypass automatic path-lease serialization for this job (default: false).' },
+        enrichBrief: { type: 'boolean', description: 'Opt-in: enrich the initial worker brief via z-runtime orchestrateTask() (<=600 tokens, graceful no-op if unavailable).' },
         timeoutSec: { type: 'integer', minimum: 10, maximum: 3600 },
       },
     },

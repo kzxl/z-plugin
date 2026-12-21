@@ -39,7 +39,7 @@ Coordinate heterogeneous CLI coding agents as a dynamic, resilient crew with zer
 ## CLI, Team Modes & Repo Config
 
 - **Team modes**: `team: { mode: "fast" }` (default: edit -> review -> verify) or `team: { mode: "collaborative" }` (read-only pre-flight challenge/supplements -> edit -> verify with auto-repair -> independent review with failover -> bounded accept/counter rebuttal). Malformed JSON never silently becomes `proceed` or `pass`.
-- **Repo config (`.zcrew.json` & `.zcrew/WORKFLOW.md`)**: Supports default `verifyCommand`, `symlinkPaths` (Windows junctions), `copyPaths` (traversal/secret guarded + `.git/info/exclude` verified via `git check-ignore`), and `promptAppend`. Arbitrary `setupCommand` and `cleanupCommand` hooks run only after explicit repo + SHA-256 trust via `/api/trust`.
+- **Repo config (`.zcrew.json` & `.zcrew/WORKFLOW.md`)**: Supports default `verifyCommand`, `symlinkPaths` (Windows junctions), `copyPaths` (traversal/secret guarded + `.git/info/exclude` verified via `git check-ignore`), `promptAppend`, fixed pre-review `gates` allowlist (`["z-gate", "z-craft"]`, in-process via `capability-loader`, bound to `treeHash`), and opt-in `enrichBrief: true` (reuses `z-runtime` `orchestrateTask()`, capped `<= 600` tokens, graceful no-op if unavailable). Arbitrary `setupCommand` and `cleanupCommand` hooks run only after explicit repo + SHA-256 trust via `/api/trust`.
 - **Durable queue & watchdog**: Jobs enqueue into SQLite (`queueIfBusy: true`), serialize overlapping writes via path leases, inject `ZCREW_WORKTREE_SLOT` / `ZCREW_PORT_BASE`, and monitor idle output (`idleTimeoutSec`, optional `failoverOnIdle`).
 
 ```powershell

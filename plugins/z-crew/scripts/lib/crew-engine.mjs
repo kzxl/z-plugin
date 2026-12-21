@@ -8,6 +8,7 @@ import { classifyFailure } from './error-classifier.mjs';
 import { runArtifactGc } from './gc.mjs';
 import { isCommandTrusted, loadRepoConfig, loadTrustStore, revokeRepoTrust, trustRepoCommands } from './repo-config.mjs';
 import { RefineryQueue } from './refinery.mjs';
+import { buildEnrichedContext } from './runtime-bridge.mjs';
 import { CrewScheduler, findPathLeaseConflict } from './scheduler.mjs';
 import { advanceTeam, decideTeam, isTeamActive, planTeam, startPreflight } from './team-workflow.mjs';
 import { appendRawLog, writePromptFile } from './db.mjs';
@@ -70,6 +71,7 @@ export function buildTaskBrief({
   waveNotes,
   teamSuggestions,
   teamDirective,
+  enrichedBrief,
 }) {
   const lines = [];
 
@@ -83,6 +85,12 @@ export function buildTaskBrief({
     lines.push('Repository workflow directives:');
     if (workflowMarkdown) lines.push(workflowMarkdown.trim());
     if (promptAppend) lines.push(promptAppend.trim());
+    lines.push('');
+  }
+
+  if (enrichedBrief && !isResume) {
+    lines.push('Repository intelligence brief (auto-enriched, capped):');
+    lines.push(enrichedBrief.trim());
     lines.push('');
   }
 
@@ -790,6 +798,7 @@ export class CrewEngine extends EventEmitter {
         : null;
     const failoverOnIdle = Boolean(input.failoverOnIdle);
     const allowOverlap = Boolean(input.allowOverlap);
+    const enrichBrief = Boolean(input.enrichBrief ?? repoCfg.config?.enrichBrief ?? false);
 
     const roster = await this.listRoster(false);
     const rosterById = new Map(roster.map((m) => [m.id, m]));
@@ -801,6 +810,7 @@ export class CrewEngine extends EventEmitter {
       idleTimeoutMs,
       failoverOnIdle,
       allowOverlap,
+      enrichBrief,
       modelOverride: input.model?.trim() || null,
       baseBranch: input.baseBranch ?? null,
       excludeIds,
@@ -1196,6 +1206,10 @@ export class CrewEngine extends EventEmitter {
       // Ignore malformed config during attempt build; dispatch/hydration already surfaced it.
     }
     const waveNotes = job.waveId ? this.db.listWaveNotes(job.waveId, 5) : [];
+    const enrichedBrief =
+      job.dispatchOpts?.enrichBrief && !isResume
+        ? await buildEnrichedContext({ repoPath: job.repoPath, prompt: rawPrompt, allowedFiles })
+        : null;
     const useNativeResume = Boolean(isResume && driver.capabilities.resume && job.sessionId && !failoverNote);
     const wrappedPrompt = buildTaskBrief({
       prompt: rawPrompt,
@@ -1210,6 +1224,7 @@ export class CrewEngine extends EventEmitter {
       waveNotes,
       teamSuggestions: job.team?.kind === 'root' ? job.team.acceptedSuggestions ?? job.team.suggestions : undefined,
       teamDirective: job.team?.kind === 'root' ? job.team.directive : undefined,
+      enrichedBrief,
     });
 
     const promptFilePath = writePromptFile(this.db.dataDir, jobId, turn, wrappedPrompt);
