@@ -37,6 +37,7 @@ import {
   els,
   isJobActive,
   isJobReadyMerge,
+  isMergeQueueItemActive,
   state,
   STORAGE_REPO_KEY,
   STORAGE_SFX_KEY,
@@ -72,10 +73,120 @@ function renderHud() {
   renderQuestTracker();
 }
 
+function mergeItemBadgeClass(status) {
+  if (status === 'merged') return 'badge-success';
+  if (['queued', 'rebasing', 'verifying', 'merging'].includes(status)) return 'badge-info';
+  if (status === 'conflict' || status === 'failed') return 'badge-danger';
+  return 'badge-warning';
+}
+
+function renderMergeQueueBar() {
+  if (!els.mergeQueueBar) return;
+  const activeQueuedIds = new Set(state.mergeQueue.filter(isMergeQueueItemActive).map((it) => it.jobId));
+  const readyUnqueued = state.jobs.filter((j) => isJobReadyMerge(j) && !activeQueuedIds.has(j.id));
+  const recentItems = state.mergeQueue.slice(0, 6);
+  const shouldShow = recentItems.length > 0 || readyUnqueued.length >= 2;
+  els.mergeQueueBar.hidden = !shouldShow;
+  if (!shouldShow) {
+    els.mergeQueueBar.innerHTML = '';
+    return;
+  }
+
+  els.mergeQueueBar.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'refinery-head';
+  const activeCount = state.mergeQueue.filter(isMergeQueueItemActive).length;
+  const label = document.createElement('span');
+  label.className = 'strip-label';
+  label.textContent = `Refinery Queue (${activeCount} active · ${readyUnqueued.length} ready)`;
+  head.appendChild(label);
+
+  if (readyUnqueued.length > 0) {
+    const queueBtn = document.createElement('button');
+    queueBtn.type = 'button';
+    queueBtn.className = 'btn btn-default btn-sm';
+    queueBtn.textContent = `Queue Ready (${readyUnqueued.length})`;
+    queueBtn.addEventListener('click', () =>
+      withButtonBusy(queueBtn, 'Queuing...', async () => {
+        let queued = 0;
+        for (const job of readyUnqueued) {
+          try {
+            await api('/api/merge-queue', { method: 'POST', body: JSON.stringify({ jobId: job.id }) });
+            queued++;
+          } catch (err) {
+            showToast(`${job.id}: ${err.message}`, true);
+          }
+        }
+        if (queued > 0) showToast(`Queued ${queued} worktree(s) in Refinery.`);
+      }),
+    );
+    head.appendChild(queueBtn);
+  }
+  els.mergeQueueBar.appendChild(head);
+
+  if (recentItems.length === 0) return;
+  const list = document.createElement('div');
+  list.className = 'refinery-list';
+  for (const item of recentItems) {
+    const job = state.jobs.find((j) => j.id === item.jobId);
+    const row = document.createElement('div');
+    row.className = 'refinery-item';
+
+    const meta = document.createElement('div');
+    meta.className = 'refinery-item-meta';
+    const badge = document.createElement('span');
+    badge.className = `badge ${mergeItemBadgeClass(item.status)}`;
+    badge.textContent = item.status;
+    const title = document.createElement('span');
+    title.className = 'refinery-item-title';
+    title.textContent = job?.title || item.jobId;
+    title.title = item.errorMessage || item.jobId;
+    const detail = document.createElement('span');
+    detail.textContent = `${item.strategy}${item.rebased ? ' · rebased' : ''}${item.conflictFiles?.length ? ` · ${item.conflictFiles.length} conflict` : ''}`;
+    meta.append(badge, title, detail);
+
+    const actions = document.createElement('div');
+    actions.className = 'row-actions';
+    if (item.status === 'queued' || item.status === 'verifying') {
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn btn-ghost btn-sm';
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.addEventListener('click', async () => {
+        try {
+          await api(`/api/merge-queue/${encodeURIComponent(item.id)}/cancel`, { method: 'POST', body: '{}' });
+          showToast(`Cancelled ${item.id}.`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+      actions.appendChild(cancelBtn);
+    } else if (['failed', 'conflict', 'cancelled'].includes(item.status)) {
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'btn btn-default btn-sm';
+      retryBtn.textContent = 'Retry';
+      retryBtn.addEventListener('click', async () => {
+        try {
+          await api(`/api/merge-queue/${encodeURIComponent(item.id)}/retry`, { method: 'POST', body: '{}' });
+          showToast(`Re-queued ${item.id}.`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+      actions.appendChild(retryBtn);
+    }
+    row.append(meta, actions);
+    list.appendChild(row);
+  }
+  els.mergeQueueBar.appendChild(list);
+}
+
 function renderAll() {
   renderHud();
   renderQuickTargets();
   renderOperatorFloor();
+  renderMergeQueueBar();
   renderJobsTable();
   renderRosterTable();
 }
@@ -104,14 +215,16 @@ async function loadAll(refreshRoster = false) {
     if (savedRepo && !els.quickRepoInput.value) els.quickRepoInput.value = savedRepo;
     syncRepoPickerLabel();
 
-    const [drivers, roster, jobs] = await Promise.all([
+    const [drivers, roster, jobs, mergeQueue] = await Promise.all([
       api('/api/drivers'),
       api(`/api/roster${refreshRoster ? '?refresh=1' : ''}`),
       api('/api/jobs?limit=200'),
+      api('/api/merge-queue?limit=100'),
     ]);
     state.drivers = drivers;
     state.roster = roster;
     state.jobs = jobs;
+    state.mergeQueue = Array.isArray(mergeQueue) ? mergeQueue : [];
     state.loading = false;
     seedMemberLevels();
     populateSelects();
@@ -178,7 +291,11 @@ configureSse({
   onJobUpdated: () => {
     renderHud();
     renderOperatorFloor();
+    renderMergeQueueBar();
     renderJobsTable();
+  },
+  onMergeQueueUpdated: () => {
+    renderMergeQueueBar();
   },
 });
 

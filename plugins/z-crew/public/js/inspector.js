@@ -11,7 +11,9 @@ import { scheduleCableRedraw } from './floor.js';
 import { playSfx } from './sfx.js';
 import {
   els,
+  getActiveMergeItemForJob,
   getJobAllowedFiles,
+  getLatestMergeItemForJob,
   getPipelineStages,
   getVerifyStage,
   isJobActive,
@@ -483,6 +485,21 @@ function renderProofStrip(job, diffInfo = null) {
     addProofChip(`dissent ${job.team.dissent.length}`, 'warn', 'Recorded editor/reviewer disagreements');
   }
 
+  const mqItem = getLatestMergeItemForJob(job.id);
+  if (mqItem) {
+    const mqVariant =
+      mqItem.status === 'merged'
+        ? 'ok'
+        : mqItem.status === 'conflict' || mqItem.status === 'failed'
+          ? 'fail'
+          : 'info';
+    addProofChip(
+      `refinery ${mqItem.status}${mqItem.rebased ? ' (rebased)' : ''}`,
+      mqVariant,
+      mqItem.errorMessage || `Queue item ${mqItem.id} (${mqItem.strategy})`,
+    );
+  }
+
   els.inspProofStrip.hidden = els.inspProofStrip.children.length === 0;
 }
 
@@ -611,14 +628,31 @@ export function renderInspector() {
   renderDecisionBox(job);
 
   const active = isJobActive(job);
+  const activeMergeItem = getActiveMergeItemForJob(job.id);
   const pendingTeam = job.team?.kind === 'root' && !['ready', 'blocked', 'awaiting_decision'].includes(job.team.stage);
-  const canFinalize = !active && !pendingTeam && job.team?.stage !== 'awaiting_decision' && job.isolation === 'worktree' && !['merged', 'kept', 'discarded'].includes(job.status);
+  const canFinalize =
+    !active &&
+    !activeMergeItem &&
+    !pendingTeam &&
+    job.team?.stage !== 'awaiting_decision' &&
+    job.isolation === 'worktree' &&
+    !['merged', 'kept', 'discarded'].includes(job.status);
+  const readyMerge = isJobReadyMerge(job);
   els.cancelJobBtn.hidden = !active;
-  els.mergeJobBtn.hidden = !canFinalize || (job.team?.kind === 'root' && !isJobReadyMerge(job));
+  els.mergeJobBtn.hidden = !canFinalize || (job.team?.kind === 'root' && !readyMerge);
+  if (els.queueMergeBtn) {
+    els.queueMergeBtn.hidden = !canFinalize || !readyMerge;
+  }
   els.finalizeDivider.hidden = !canFinalize;
   els.discardJobBtn.hidden = !canFinalize;
 
-  const canResume = !active && !pendingTeam && job.team?.stage !== 'awaiting_decision' && job.team?.kind !== 'review' && !['merged', 'kept', 'discarded'].includes(job.status);
+  const canResume =
+    !active &&
+    !activeMergeItem &&
+    !pendingTeam &&
+    job.team?.stage !== 'awaiting_decision' &&
+    job.team?.kind !== 'review' &&
+    !['merged', 'kept', 'discarded'].includes(job.status);
   els.resumeBtn.disabled = !canResume;
   els.resumeInput.disabled = !canResume;
 
@@ -853,6 +887,19 @@ export function bindInspectorEvents() {
       try {
         await api(`/api/jobs/${encodeURIComponent(state.selectedJobId)}/cancel`, { method: 'POST', body: '{}' });
         showToast('Abort requested.');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
+
+  els.queueMergeBtn?.addEventListener('click', () => {
+    if (!state.selectedJobId) return;
+    const id = state.selectedJobId;
+    void withButtonBusy(els.queueMergeBtn, 'Queuing...', async () => {
+      try {
+        await api('/api/merge-queue', { method: 'POST', body: JSON.stringify({ jobId: id }) });
+        showToast(`Queued ${id} in Refinery.`);
       } catch (err) {
         showToast(err.message, true);
       }

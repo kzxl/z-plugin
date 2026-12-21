@@ -2317,6 +2317,61 @@ button.intake-item:hover { background: var(--brand-bg); }
 .inspector-note { font-size: var(--type-caption); color: var(--text-secondary); }
 .team-stage-note { margin: var(--space-xs) 0; overflow-wrap: anywhere; }
 
+/* ── Refinery Merge Queue Strip ── */
+.refinery-bar {
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  padding: var(--space-xs) var(--space-sm);
+  margin-bottom: var(--space-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.refinery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+.refinery-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.refinery-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  font-size: var(--type-caption);
+}
+
+.refinery-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--type-micro);
+  color: var(--text-secondary);
+}
+
+.refinery-item-title {
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ── Keyframes (Compositor-Only) ── */
 @keyframes modal-enter {
   from { opacity: 0; transform: translateY(6px); }

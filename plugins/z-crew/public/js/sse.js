@@ -9,6 +9,7 @@ let callbacks = {
   onReload: async () => {},
   onRosterUpdated: () => {},
   onJobUpdated: () => {},
+  onMergeQueueUpdated: () => {},
 };
 
 export function configureSse(next) {
@@ -53,6 +54,19 @@ export function connectSse() {
     state.roster = JSON.parse(e.data);
     checkLevelUps();
     callbacks.onRosterUpdated();
+  });
+
+  es.addEventListener('merge_queue_updated', (e) => {
+    const item = JSON.parse(e.data);
+    const idx = state.mergeQueue.findIndex((x) => x.id === item.id);
+    if (idx >= 0) state.mergeQueue[idx] = item;
+    else state.mergeQueue.unshift(item);
+    state.mergeQueue.sort((a, b) => {
+      const rank = (s) => (['rebasing', 'verifying', 'merging'].includes(s) ? 0 : s === 'queued' ? 1 : 2);
+      return rank(a.status) - rank(b.status) || (a.priority ?? 50) - (b.priority ?? 50) || (a.queueSeq ?? 0) - (b.queueSeq ?? 0);
+    });
+    callbacks.onMergeQueueUpdated();
+    if (state.selectedJobId === item.jobId) renderInspector();
   });
 
   es.addEventListener('job_updated', (e) => {

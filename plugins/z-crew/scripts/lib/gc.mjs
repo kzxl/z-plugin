@@ -17,15 +17,16 @@ function pathSizeBytes(targetPath) {
   }
 }
 
-function isProtectedJob(job) {
+function isProtectedJob(job, activeMergeJobIds) {
   if (!job) return false;
   if (['queued', 'running', 'verifying'].includes(job.status)) return true;
   if (isTeamActive(job.team) || job.team?.stage === 'awaiting_decision') return true;
+  if (activeMergeJobIds?.has(job.id)) return true;
   return false;
 }
 
-function isTerminalFinalized(job) {
-  return Boolean(job) && ['merged', 'kept', 'discarded', 'cancelled'].includes(job.status) && !isProtectedJob(job);
+function isTerminalFinalized(job, activeMergeJobIds) {
+  return Boolean(job) && ['merged', 'kept', 'discarded', 'cancelled'].includes(job.status) && !isProtectedJob(job, activeMergeJobIds);
 }
 
 function jobTimestampMs(job) {
@@ -48,6 +49,8 @@ export async function runArtifactGc(db, options = {}) {
   const dryRun = Boolean(options.dryRun);
   const cutoffMs = Date.now() - maxAgeDays * 86_400_000;
   const jobsById = new Map(db.listAllJobsForGc().map((j) => [j.id, j]));
+  const activeMergeJobIds =
+    typeof db.listActiveMergeQueueJobIds === 'function' ? db.listActiveMergeQueueJobIds() : new Set();
 
   const removedWorktrees = [];
   const removedLogs = [];
@@ -61,7 +64,7 @@ export async function runArtifactGc(db, options = {}) {
       if (!entry.isDirectory()) continue;
       const fullPath = path.join(worktreesDir, entry.name);
       const job = jobsById.get(entry.name);
-      if (job && !isTerminalFinalized(job)) {
+      if (job && !isTerminalFinalized(job, activeMergeJobIds)) {
         skippedActive++;
         continue;
       }
@@ -92,7 +95,7 @@ export async function runArtifactGc(db, options = {}) {
       if (!jobId) continue;
       const fullPath = path.join(logsDir, entry.name);
       const job = jobsById.get(jobId);
-      if (job && isProtectedJob(job)) {
+      if (job && isProtectedJob(job, activeMergeJobIds)) {
         skippedActive++;
         continue;
       }
@@ -104,7 +107,7 @@ export async function runArtifactGc(db, options = {}) {
           eligible = false;
         }
       } else {
-        eligible = isTerminalFinalized(job) && jobTimestampMs(job) <= cutoffMs;
+        eligible = isTerminalFinalized(job, activeMergeJobIds) && jobTimestampMs(job) <= cutoffMs;
       }
       if (!eligible) continue;
       bytesReclaimed += pathSizeBytes(fullPath);
@@ -121,7 +124,7 @@ export async function runArtifactGc(db, options = {}) {
       if (!jobId) continue;
       const fullPath = path.join(promptsDir, entry.name);
       const job = jobsById.get(jobId);
-      if (job && isProtectedJob(job)) {
+      if (job && isProtectedJob(job, activeMergeJobIds)) {
         skippedActive++;
         continue;
       }
@@ -133,7 +136,7 @@ export async function runArtifactGc(db, options = {}) {
           eligible = false;
         }
       } else {
-        eligible = isTerminalFinalized(job) && jobTimestampMs(job) <= cutoffMs;
+        eligible = isTerminalFinalized(job, activeMergeJobIds) && jobTimestampMs(job) <= cutoffMs;
       }
       if (!eligible) continue;
       bytesReclaimed += pathSizeBytes(fullPath);

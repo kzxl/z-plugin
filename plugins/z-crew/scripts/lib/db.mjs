@@ -187,6 +187,38 @@ function mapJobRow(row) {
   };
 }
 
+function mapMergeQueueRow(row) {
+  return {
+    id: String(row.id),
+    jobId: String(row.job_id),
+    repoPath: String(row.repo_path),
+    targetBranch: String(row.target_branch),
+    strategy: String(row.strategy || 'merge'),
+    commitMessage: row.commit_message ? String(row.commit_message) : null,
+    allowBranchSwitch: Number(row.allow_branch_switch ?? 0) !== 0,
+    reverify: Number(row.reverify ?? 1) !== 0,
+    priority: Number(row.priority ?? 50),
+    queueSeq: Number(row.queue_seq ?? 0),
+    status: String(row.status),
+    rebased: Number(row.rebased ?? 0) !== 0,
+    preRebaseBase: row.pre_rebase_base ? String(row.pre_rebase_base) : null,
+    rebasedOnto: row.rebased_onto ? String(row.rebased_onto) : null,
+    rebasedCommit: row.rebased_commit ? String(row.rebased_commit) : null,
+    mergedCommit: row.merged_commit ? String(row.merged_commit) : null,
+    verifyExitCode:
+      row.verify_exit_code === null || row.verify_exit_code === undefined ? null : Number(row.verify_exit_code),
+    verifyOutput: row.verify_output ? String(row.verify_output) : null,
+    conflictFiles: safeParseJson(row.conflict_files_json, []),
+    errorKind: row.error_kind ? String(row.error_kind) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    ownerPid: row.owner_pid === null || row.owner_pid === undefined ? null : Number(row.owner_pid),
+    createdAt: String(row.created_at),
+    startedAt: row.started_at ? String(row.started_at) : null,
+    finishedAt: row.finished_at ? String(row.finished_at) : null,
+    updatedAt: String(row.updated_at),
+  };
+}
+
 export class CrewDb {
   constructor(dataDir, options = {}) {
     this.dataDir = path.resolve(dataDir);
@@ -300,6 +332,38 @@ export class CrewDb {
       CREATE INDEX IF NOT EXISTS idx_jobs_updated ON jobs(updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_jobs_member_status ON jobs(member_id, status);
       CREATE INDEX IF NOT EXISTS idx_wave_notes_wave ON wave_notes(wave_id, id);
+
+      CREATE TABLE IF NOT EXISTS merge_queue (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        repo_path TEXT NOT NULL,
+        target_branch TEXT NOT NULL,
+        strategy TEXT NOT NULL DEFAULT 'merge',
+        commit_message TEXT,
+        allow_branch_switch INTEGER NOT NULL DEFAULT 0,
+        reverify INTEGER NOT NULL DEFAULT 1,
+        priority INTEGER NOT NULL DEFAULT 50,
+        queue_seq INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL,
+        rebased INTEGER NOT NULL DEFAULT 0,
+        pre_rebase_base TEXT,
+        rebased_onto TEXT,
+        rebased_commit TEXT,
+        merged_commit TEXT,
+        verify_exit_code INTEGER,
+        verify_output TEXT,
+        conflict_files_json TEXT,
+        error_kind TEXT,
+        error_message TEXT,
+        owner_pid INTEGER,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_merge_queue_repo_status ON merge_queue(repo_path, status, priority, queue_seq);
+      CREATE INDEX IF NOT EXISTS idx_merge_queue_job ON merge_queue(job_id, status);
     `);
     const jobCols = new Set(
       this.db
@@ -888,6 +952,232 @@ export class CrewDb {
       text: String(row.text),
       data: row.data_json ? safeParseJson(row.data_json, undefined) : undefined,
     }));
+  }
+
+  nextMergeQueueSeq() {
+    const row = this.db.prepare('SELECT COALESCE(MAX(queue_seq), 0) + 1 AS seq FROM merge_queue').get();
+    return Number(row?.seq ?? 1);
+  }
+
+  createMergeQueueItem(item) {
+    this.db
+      .prepare(`
+        INSERT INTO merge_queue (
+          id, job_id, repo_path, target_branch, strategy, commit_message,
+          allow_branch_switch, reverify, priority, queue_seq, status, rebased,
+          pre_rebase_base, rebased_onto, rebased_commit, merged_commit,
+          verify_exit_code, verify_output, conflict_files_json, error_kind,
+          error_message, owner_pid, created_at, started_at, finished_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?
+        )
+      `)
+      .run(
+        item.id,
+        item.jobId,
+        item.repoPath,
+        item.targetBranch,
+        item.strategy ?? 'merge',
+        item.commitMessage ?? null,
+        item.allowBranchSwitch ? 1 : 0,
+        item.reverify === false ? 0 : 1,
+        Number(item.priority ?? 50),
+        Number(item.queueSeq ?? 0),
+        item.status ?? 'queued',
+        item.rebased ? 1 : 0,
+        item.preRebaseBase ?? null,
+        item.rebasedOnto ?? null,
+        item.rebasedCommit ?? null,
+        item.mergedCommit ?? null,
+        item.verifyExitCode ?? null,
+        item.verifyOutput ?? null,
+        JSON.stringify(item.conflictFiles ?? []),
+        item.errorKind ?? null,
+        item.errorMessage ?? null,
+        item.ownerPid ?? null,
+        item.createdAt,
+        item.startedAt ?? null,
+        item.finishedAt ?? null,
+        item.updatedAt,
+      );
+    return this.getMergeQueueItem(item.id);
+  }
+
+  getMergeQueueItem(id) {
+    const row = this.db.prepare('SELECT * FROM merge_queue WHERE id = ?').get(id);
+    return row ? mapMergeQueueRow(row) : null;
+  }
+
+  getLatestMergeQueueItemByJob(jobId) {
+    const row = this.db
+      .prepare('SELECT * FROM merge_queue WHERE job_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
+      .get(jobId);
+    return row ? mapMergeQueueRow(row) : null;
+  }
+
+  listMergeQueue(filter = {}) {
+    const clauses = [];
+    const params = [];
+    if (filter.repoPath) {
+      clauses.push('repo_path = ?');
+      params.push(filter.repoPath);
+    }
+    if (filter.status && filter.status !== 'all') {
+      clauses.push('status = ?');
+      params.push(filter.status);
+    }
+    if (filter.jobId) {
+      clauses.push('job_id = ?');
+      params.push(filter.jobId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.min(Math.max(Number(filter.limit) || 100, 1), 500);
+    params.push(limit);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM merge_queue ${where}
+          ORDER BY CASE status WHEN 'rebasing' THEN 0 WHEN 'verifying' THEN 0 WHEN 'merging' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END ASC,
+                   priority ASC, queue_seq ASC, created_at DESC
+          LIMIT ?`,
+      )
+      .all(...params);
+    return rows.map(mapMergeQueueRow);
+  }
+
+  hasActiveMergeQueueItem(jobId) {
+    const row = this.db
+      .prepare("SELECT 1 AS found FROM merge_queue WHERE job_id = ? AND status IN ('queued', 'rebasing', 'verifying', 'merging') LIMIT 1")
+      .get(jobId);
+    return Boolean(row);
+  }
+
+  listActiveMergeQueueJobIds() {
+    const rows = this.db
+      .prepare("SELECT DISTINCT job_id FROM merge_queue WHERE status IN ('queued', 'rebasing', 'verifying', 'merging')")
+      .all();
+    return new Set(rows.map((r) => String(r.job_id)));
+  }
+
+  listQueuedMergeRepos() {
+    const rows = this.db
+      .prepare("SELECT DISTINCT repo_path FROM merge_queue WHERE status = 'queued'")
+      .all();
+    return rows.map((r) => String(r.repo_path));
+  }
+
+  claimNextMergeItem(repoPath, ownerPid) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const busy = this.db
+        .prepare("SELECT id FROM merge_queue WHERE repo_path = ? AND status IN ('rebasing', 'verifying', 'merging') LIMIT 1")
+        .get(repoPath);
+      if (busy) {
+        this.db.exec('COMMIT');
+        return null;
+      }
+      const next = this.db
+        .prepare(
+          `SELECT id FROM merge_queue
+            WHERE repo_path = ? AND status = 'queued'
+            ORDER BY priority ASC, queue_seq ASC
+            LIMIT 1`,
+        )
+        .get(repoPath);
+      if (!next) {
+        this.db.exec('COMMIT');
+        return null;
+      }
+      const now = new Date().toISOString();
+      this.db
+        .prepare(
+          `UPDATE merge_queue
+              SET status = 'rebasing', owner_pid = ?, started_at = ?, updated_at = ?
+            WHERE id = ? AND status = 'queued'`,
+        )
+        .run(ownerPid, now, now, next.id);
+      this.db.exec('COMMIT');
+      return this.getMergeQueueItem(String(next.id));
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  updateMergeQueueItem(id, patch) {
+    const columnMap = {
+      status: 'status',
+      strategy: 'strategy',
+      commitMessage: 'commit_message',
+      priority: 'priority',
+      queueSeq: 'queue_seq',
+      preRebaseBase: 'pre_rebase_base',
+      rebasedOnto: 'rebased_onto',
+      rebasedCommit: 'rebased_commit',
+      mergedCommit: 'merged_commit',
+      verifyExitCode: 'verify_exit_code',
+      verifyOutput: 'verify_output',
+      errorKind: 'error_kind',
+      errorMessage: 'error_message',
+      ownerPid: 'owner_pid',
+      startedAt: 'started_at',
+      finishedAt: 'finished_at',
+      updatedAt: 'updated_at',
+    };
+    const sets = [];
+    const values = [];
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) continue;
+      if (key === 'allowBranchSwitch') {
+        sets.push('allow_branch_switch = ?');
+        values.push(value ? 1 : 0);
+        continue;
+      }
+      if (key === 'reverify') {
+        sets.push('reverify = ?');
+        values.push(value ? 1 : 0);
+        continue;
+      }
+      if (key === 'rebased') {
+        sets.push('rebased = ?');
+        values.push(value ? 1 : 0);
+        continue;
+      }
+      if (key === 'conflictFiles') {
+        sets.push('conflict_files_json = ?');
+        values.push(JSON.stringify(value ?? []));
+        continue;
+      }
+      const col = columnMap[key];
+      if (!col) continue;
+      sets.push(`${col} = ?`);
+      values.push(value);
+    }
+    if (!('updatedAt' in patch)) {
+      sets.push('updated_at = ?');
+      values.push(new Date().toISOString());
+    }
+    if (sets.length > 0) {
+      values.push(id);
+      this.db.prepare(`UPDATE merge_queue SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+    }
+    const updated = this.getMergeQueueItem(id);
+    if (!updated) throw new Error(`Merge queue item not found: ${id}`);
+    return updated;
+  }
+
+  listInterruptedMergeItems() {
+    return this.db
+      .prepare("SELECT * FROM merge_queue WHERE status IN ('rebasing', 'verifying', 'merging')")
+      .all()
+      .map(mapMergeQueueRow);
   }
 
   close() {

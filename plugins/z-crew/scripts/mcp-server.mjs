@@ -325,6 +325,30 @@ const TOOLS = [
     },
   },
   {
+    name: 'zcrew_merge_queue',
+    description: 'Manage the Refinery serial merge queue (enqueue job or wave, list, cancel, retry, or wait) with auto-rebase and post-rebase re-verification.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['enqueue', 'list', 'cancel', 'retry', 'wait'] },
+        jobId: { type: 'string' },
+        waveId: { type: 'string' },
+        itemId: { type: 'string' },
+        itemIds: { type: 'array', items: { type: 'string' } },
+        repoPath: { type: 'string' },
+        status: { type: 'string' },
+        strategy: { type: 'string', enum: ['merge', 'squash'], description: 'Merge strategy when enqueuing (default: merge).' },
+        commitMessage: { type: 'string' },
+        allowBranchSwitch: { type: 'boolean' },
+        reverify: { type: 'boolean', description: 'Re-run verifyCommand after rebasing onto an advanced target branch (default: true).' },
+        priority: { type: 'integer', minimum: 1, maximum: 1000 },
+        timeoutSec: { type: 'integer', minimum: 1, maximum: 3600 },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+    },
+  },
+  {
     name: 'zcrew_wave_note',
     description: 'Add or list compact structured handoff notes shared across jobs in the same waveId.',
     inputSchema: {
@@ -405,6 +429,7 @@ async function callTool(name, args = {}) {
         mergedCommit: data.job.mergedCommit,
         usage: data.job.usage,
         proof: data.proof,
+        mergeQueueItem: data.mergeQueueItem ?? null,
         workingDir: data.job.workingDir,
         sessionId: data.job.sessionId,
         changedFilesCount: data.job.changedFilesCount,
@@ -445,6 +470,32 @@ async function callTool(name, args = {}) {
     }
     case 'zcrew_gc':
       return apiFetch('/api/gc', { method: 'POST', body: JSON.stringify(args) });
+    case 'zcrew_merge_queue': {
+      const { action, itemId, ...rest } = args;
+      if (action === 'enqueue') {
+        return apiFetch('/api/merge-queue', { method: 'POST', body: JSON.stringify(rest) });
+      }
+      if (action === 'list') {
+        const qs = new URLSearchParams();
+        if (rest.repoPath) qs.set('repoPath', rest.repoPath);
+        if (rest.status) qs.set('status', rest.status);
+        if (rest.jobId) qs.set('jobId', rest.jobId);
+        if (rest.limit) qs.set('limit', String(rest.limit));
+        return apiFetch(`/api/merge-queue${qs.toString() ? `?${qs}` : ''}`);
+      }
+      if (action === 'wait') {
+        return apiFetch('/api/merge-queue/wait', { method: 'POST', body: JSON.stringify(rest) });
+      }
+      if (action === 'cancel') {
+        if (!itemId) throw new Error('itemId is required for cancel.');
+        return apiFetch(`/api/merge-queue/${encodeURIComponent(itemId)}/cancel`, { method: 'POST', body: '{}' });
+      }
+      if (action === 'retry') {
+        if (!itemId) throw new Error('itemId is required for retry.');
+        return apiFetch(`/api/merge-queue/${encodeURIComponent(itemId)}/retry`, { method: 'POST', body: '{}' });
+      }
+      throw new Error(`Invalid merge queue action: ${action}`);
+    }
     case 'zcrew_wave_note': {
       const waveId = encodeURIComponent(args.waveId);
       if (args.action === 'list') {

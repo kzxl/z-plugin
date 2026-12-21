@@ -6,6 +6,7 @@
  *   node scripts/cli.mjs dispatch (--member <id> | --role <role>) --repo <path> --prompt <text> [--wait] [--no-queue] [--idle-timeout <sec>] [--failover-on-idle] [--allow-overlap] [--standalone]
  *   node scripts/cli.mjs wait (--job <id> | --wave <id>) [--mode all|any] [--timeout <sec>] [--standalone]
  *   node scripts/cli.mjs status <jobId> [--standalone]
+ *   node scripts/cli.mjs merge-queue (list|enqueue|cancel|retry) [--job <id> | --wave <id>] [--item <id>] [--strategy merge|squash] [--no-reverify] [--standalone]
  */
 
 import { CrewDb, resolveDefaultDataDir } from './lib/db.mjs';
@@ -93,7 +94,7 @@ try {
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
     await new Promise(() => {});
-  } else if (cmd === 'roster' || cmd === 'dispatch' || cmd === 'status' || cmd === 'wait' || cmd === 'decide') {
+  } else if (cmd === 'roster' || cmd === 'dispatch' || cmd === 'status' || cmd === 'wait' || cmd === 'decide' || cmd === 'merge-queue') {
     const useDaemon = !flags.standalone && Boolean(await probeDaemon(baseUrl));
 
     if (cmd === 'roster') {
@@ -198,6 +199,46 @@ try {
         : await ensureLocalEngine().decideTeam(jobId, payload);
       console.log(JSON.stringify(data, null, 2));
       closeLocal();
+    } else if (cmd === 'merge-queue') {
+      const sub = positional[0] || 'list';
+      let data;
+      if (sub === 'list') {
+        const qs = new URLSearchParams();
+        if (typeof flags.repo === 'string') qs.set('repoPath', flags.repo);
+        if (typeof flags.status === 'string') qs.set('status', flags.status);
+        if (typeof flags.job === 'string') qs.set('jobId', flags.job);
+        data = useDaemon
+          ? await daemonFetch(baseUrl, `/api/merge-queue${qs.toString() ? `?${qs}` : ''}`)
+          : ensureLocalEngine().listMergeQueue({
+              repoPath: typeof flags.repo === 'string' ? flags.repo : undefined,
+              status: typeof flags.status === 'string' ? flags.status : undefined,
+              jobId: typeof flags.job === 'string' ? flags.job : undefined,
+            });
+      } else if (sub === 'enqueue') {
+        const payload = {
+          jobId: typeof flags.job === 'string' ? flags.job : undefined,
+          waveId: typeof flags.wave === 'string' ? flags.wave : undefined,
+          strategy: typeof flags.strategy === 'string' ? flags.strategy : undefined,
+          commitMessage: typeof flags.message === 'string' ? flags.message : undefined,
+          allowBranchSwitch: Boolean(flags['allow-branch-switch']),
+          reverify: flags['no-reverify'] ? false : true,
+        };
+        data = useDaemon
+          ? await daemonFetch(baseUrl, '/api/merge-queue', { method: 'POST', body: JSON.stringify(payload) })
+          : ensureLocalEngine().enqueueMerge(payload);
+      } else if (sub === 'cancel' || sub === 'retry') {
+        const itemId = positional[1] || (typeof flags.item === 'string' ? flags.item : '');
+        if (!itemId) throw new Error(`Usage: merge-queue ${sub} <itemId>`);
+        data = useDaemon
+          ? await daemonFetch(baseUrl, `/api/merge-queue/${encodeURIComponent(itemId)}/${sub}`, { method: 'POST', body: '{}' })
+          : sub === 'cancel'
+            ? ensureLocalEngine().cancelMergeQueueItem(itemId)
+            : ensureLocalEngine().retryMergeQueueItem(itemId);
+      } else {
+        throw new Error(`Unknown merge-queue action '${sub}'. Expected list, enqueue, cancel, or retry.`);
+      }
+      console.log(JSON.stringify(data, null, 2));
+      closeLocal();
     } else if (cmd === 'status') {
       const jobId = positional[0];
       if (!jobId) throw new Error('Usage: status <jobId>');
@@ -222,6 +263,7 @@ try {
         '    --team --verify <command> [--reviewer <id>]  Run the edit, review, and test handoffs and wait for the result.',
         '  wait (--job <id[,id2]> | --wave <id>) [--mode all|any] [--timeout <sec>] [--standalone]',
         '  status <jobId> [--standalone]',
+        '  merge-queue (list|enqueue|cancel|retry) [--job <id> | --wave <id>] [--item <id>] [--strategy merge|squash] [--no-reverify] [--standalone]',
       ].join('\n'),
     );
   }

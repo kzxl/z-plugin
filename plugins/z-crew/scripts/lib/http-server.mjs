@@ -85,10 +85,12 @@ export async function startHttpServer(engine, options = {}) {
   const onJobUpdated = (job) => broadcast('job_updated', job);
   const onJobEvent = (evt) => broadcast('job_event', evt);
   const onRosterUpdated = (roster) => broadcast('roster_updated', roster);
+  const onMergeQueueUpdated = (item) => broadcast('merge_queue_updated', item);
 
   engine.on('job_updated', onJobUpdated);
   engine.on('job_event', onJobEvent);
   engine.on('roster_updated', onRosterUpdated);
+  engine.on('merge_queue_updated', onMergeQueueUpdated);
 
   const heartbeat = setInterval(() => {
     for (const client of sseClients) {
@@ -196,6 +198,38 @@ export async function startHttpServer(engine, options = {}) {
         return sendJson(res, 200, await engine.runGc(body));
       }
 
+      if (pathname === '/api/merge-queue') {
+        if (method === 'GET') {
+          return sendJson(
+            res,
+            200,
+            engine.listMergeQueue({
+              repoPath: parsedUrl.searchParams.get('repoPath') ?? undefined,
+              status: parsedUrl.searchParams.get('status') ?? undefined,
+              jobId: parsedUrl.searchParams.get('jobId') ?? undefined,
+              limit: parsedUrl.searchParams.has('limit') ? Number(parsedUrl.searchParams.get('limit')) : undefined,
+            }),
+          );
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 201, engine.enqueueMerge(body));
+        }
+      }
+
+      if (method === 'POST' && pathname === '/api/merge-queue/wait') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await engine.waitForMergeQueue(body));
+      }
+
+      const mqMatch = pathname.match(/^\/api\/merge-queue\/([^/]+?)\/(cancel|retry)$/);
+      if (mqMatch && method === 'POST') {
+        const itemId = decodeURIComponent(mqMatch[1]);
+        const action = mqMatch[2];
+        if (action === 'cancel') return sendJson(res, 200, engine.cancelMergeQueueItem(itemId));
+        return sendJson(res, 200, engine.retryMergeQueueItem(itemId));
+      }
+
       if (pathname === '/api/trust') {
         if (method === 'GET') return sendJson(res, 200, engine.listTrustedRepos());
         if (method === 'POST') {
@@ -243,7 +277,12 @@ export async function startHttpServer(engine, options = {}) {
           if (!job) return sendJson(res, 404, { error: `Job not found: ${jobId}` });
           const tail = parsedUrl.searchParams.has('tail') ? Number(parsedUrl.searchParams.get('tail')) : 200;
           const after = parsedUrl.searchParams.has('after') ? Number(parsedUrl.searchParams.get('after')) : 0;
-          return sendJson(res, 200, { job, proof: buildProofOfWork(job), events: engine.getEvents(jobId, after, tail) });
+          return sendJson(res, 200, {
+            job,
+            proof: buildProofOfWork(job),
+            mergeQueueItem: engine.db.getLatestMergeQueueItemByJob(jobId),
+            events: engine.getEvents(jobId, after, tail),
+          });
         }
         if (method === 'GET' && sub === 'diff') {
           const maxChars = parsedUrl.searchParams.has('maxChars') ? Number(parsedUrl.searchParams.get('maxChars')) : 40_000;
@@ -321,6 +360,9 @@ export async function startHttpServer(engine, options = {}) {
       if (err?.code === 'BRANCH_MISMATCH') {
         return sendJson(res, 409, { error: msg, code: 'BRANCH_MISMATCH' });
       }
+      if (err?.code === 'MERGE_ALREADY_QUEUED' || err?.code === 'REPO_DIRTY') {
+        return sendJson(res, 409, { error: msg, code: err.code });
+      }
       const status = /not found|does not exist/i.test(msg)
         ? 404
         : /already exists|invalid|required|cannot|not awaiting|not valid|already changed/i.test(msg)
@@ -342,6 +384,7 @@ export async function startHttpServer(engine, options = {}) {
 
   engine.recoverOrphanedJobs();
   recoverTeamMissions(engine);
+  await engine.refinery.recoverInterrupted();
   engine.scheduler.kick();
   return {
     server,
@@ -352,6 +395,7 @@ export async function startHttpServer(engine, options = {}) {
       engine.removeListener('job_updated', onJobUpdated);
       engine.removeListener('job_event', onJobEvent);
       engine.removeListener('roster_updated', onRosterUpdated);
+      engine.removeListener('merge_queue_updated', onMergeQueueUpdated);
       for (const client of sseClients) {
         try {
           client.end();

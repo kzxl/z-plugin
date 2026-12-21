@@ -7,6 +7,7 @@ import { getDriver, listDrivers, mergeUsage, normalizeUsage, resolveMemberBinary
 import { classifyFailure } from './error-classifier.mjs';
 import { runArtifactGc } from './gc.mjs';
 import { isCommandTrusted, loadRepoConfig, loadTrustStore, revokeRepoTrust, trustRepoCommands } from './repo-config.mjs';
+import { RefineryQueue } from './refinery.mjs';
 import { CrewScheduler, findPathLeaseConflict } from './scheduler.mjs';
 import { advanceTeam, decideTeam, isTeamActive, planTeam, startPreflight } from './team-workflow.mjs';
 import { appendRawLog, writePromptFile } from './db.mjs';
@@ -216,6 +217,7 @@ export class CrewEngine extends EventEmitter {
     this.resolvedPathCache = new Map();
     this.teamTests = new Map();
     this.scheduler = new CrewScheduler(this);
+    this.refinery = new RefineryQueue(this);
     this.stopping = false;
   }
 
@@ -1074,6 +1076,9 @@ export class CrewEngine extends EventEmitter {
     if (job.status === 'merged' || job.status === 'kept' || job.status === 'discarded') {
       throw new Error(`Cannot resume finalized job ${jobId} (status '${job.status}').`);
     }
+    if (this.db.hasActiveMergeQueueItem(jobId)) {
+      throw new Error(`Cannot resume job ${jobId} while it has an active merge queue item.`);
+    }
     if (job.team?.kind === 'review' || job.team?.kind === 'preflight' || (isTeamActive(job.team) && !teamHandoff)) {
       throw new Error('Cannot resume this step while the team controls its handoff.');
     }
@@ -1706,94 +1711,105 @@ export class CrewEngine extends EventEmitter {
   }
 
   async finalize(jobId, input) {
-    const job = this.db.getJob(jobId);
-    if (!job) throw new Error(`Job not found: ${jobId}`);
-    if (job.status === 'queued' || job.status === 'running' || job.status === 'verifying') {
-      throw new Error(`Cannot finalize active job ${jobId} (status: '${job.status}').`);
-    }
-    if (job.isolation !== 'worktree' || !job.worktreePath || !job.branchName) {
+    const initial = this.db.getJob(jobId);
+    if (!initial) throw new Error(`Job not found: ${jobId}`);
+    if (initial.isolation !== 'worktree' || !initial.worktreePath || !initial.branchName) {
       throw new Error(`Job ${jobId} was not run in worktree isolation; nothing to merge or discard.`);
     }
-    if (job.status === 'merged' || job.status === 'kept' || job.status === 'discarded') {
-      throw new Error(`Job ${jobId} is already finalized ('${job.status}').`);
-    }
-    if (isTeamActive(job.team) || (job.team?.kind === 'root' && input.action === 'merge' && job.team.stage !== 'ready')) {
-      throw new Error('Cannot finalize this team mission before its handoffs finish. Merge requires a passing review and verification.');
-    }
 
-    if (input.action === 'discard') {
-      await discardWorktree(job.repoPath, job.worktreePath, job.branchName, true);
-      this.emitAndStoreEvent(jobId, 'status', `Discarded worktree and branch ${job.branchName}`);
-      return this.updateAndEmitJob(jobId, {
-        status: 'discarded',
-        finishedAt: job.finishedAt ?? new Date().toISOString(),
-      });
-    }
+    return this.refinery.withRepoLock(initial.repoPath, async () => {
+      const job = this.db.getJob(jobId);
+      if (!job) throw new Error(`Job not found: ${jobId}`);
+      if (this.db.hasActiveMergeQueueItem(jobId)) {
+        throw new Error(`Cannot finalize job ${jobId} while it has an active merge queue item.`);
+      }
+      if (job.status === 'queued' || job.status === 'running' || job.status === 'verifying') {
+        throw new Error(`Cannot finalize active job ${jobId} (status: '${job.status}').`);
+      }
+      if (job.isolation !== 'worktree' || !job.worktreePath || !job.branchName) {
+        throw new Error(`Job ${jobId} was not run in worktree isolation; nothing to merge or discard.`);
+      }
+      if (job.status === 'merged' || job.status === 'kept' || job.status === 'discarded') {
+        throw new Error(`Job ${jobId} is already finalized ('${job.status}').`);
+      }
+      if (isTeamActive(job.team) || (job.team?.kind === 'root' && input.action === 'merge' && job.team.stage !== 'ready')) {
+        throw new Error('Cannot finalize this team mission before its handoffs finish. Merge requires a passing review and verification.');
+      }
 
-    const strategy = input.strategy ?? 'merge';
-    const allowBranchSwitch = Boolean(input.allowBranchSwitch);
-    const targetBranch = job.baseBranch || 'HEAD';
-    const commitMessage = input.commitMessage?.trim() || `feat(z-crew): ${job.title} (${job.id})`;
-    const merging = job.team?.kind === 'root' ? { ...job.team, stage: 'merging', ownerPid: process.pid } : null;
-    if (merging && !this.updateAndEmitJob(jobId, { team: merging }, job.team)) {
-      throw new Error('Cannot merge because the team stage has already changed.');
-    }
-    const expectedTree = job.team?.kind === 'root' ? merging.tree : (job.verifiedTree ?? undefined);
-    let mergeRes;
-    try {
-      mergeRes = await mergeWorktree(
-        job.repoPath,
-        job.worktreePath,
-        job.branchName,
-        targetBranch,
-        commitMessage,
-        job.allowedFiles,
-        expectedTree,
-        { strategy, allowBranchSwitch, baseCommit: job.baseCommit },
-      );
-    } catch (error) {
-      if (merging) this.updateAndEmitJob(jobId, { team: job.team }, merging);
-      throw error;
-    }
+      if (input.action === 'discard') {
+        await discardWorktree(job.repoPath, job.worktreePath, job.branchName, true);
+        this.emitAndStoreEvent(jobId, 'status', `Discarded worktree and branch ${job.branchName}`);
+        return this.updateAndEmitJob(jobId, {
+          status: 'discarded',
+          finishedAt: job.finishedAt ?? new Date().toISOString(),
+        });
+      }
 
-    if (strategy === 'keep_branch') {
+      const strategy = input.strategy ?? 'merge';
+      const allowBranchSwitch = Boolean(input.allowBranchSwitch);
+      const targetBranch = job.baseBranch || 'HEAD';
+      const commitMessage = input.commitMessage?.trim() || `feat(z-crew): ${job.title} (${job.id})`;
+      const merging = job.team?.kind === 'root' ? { ...job.team, stage: 'merging', ownerPid: process.pid } : null;
+      if (merging && !this.updateAndEmitJob(jobId, { team: merging }, job.team)) {
+        throw new Error('Cannot merge because the team stage has already changed.');
+      }
+      const expectedTree = job.team?.kind === 'root' ? merging.tree : (job.verifiedTree ?? undefined);
+      let mergeRes;
+      try {
+        mergeRes = await mergeWorktree(
+          job.repoPath,
+          job.worktreePath,
+          job.branchName,
+          targetBranch,
+          commitMessage,
+          job.allowedFiles,
+          expectedTree,
+          { strategy, allowBranchSwitch, baseCommit: job.baseCommit },
+        );
+      } catch (error) {
+        if (merging) this.updateAndEmitJob(jobId, { team: job.team }, merging);
+        throw error;
+      }
+
+      if (strategy === 'keep_branch') {
+        this.emitAndStoreEvent(
+          jobId,
+          'status',
+          `Kept branch ${job.branchName} (${mergeRes.mergedCommit.slice(0, 8)}) and removed worktree`,
+        );
+        const updated = this.updateAndEmitJob(
+          jobId,
+          {
+            status: 'kept',
+            finalizeStrategy: 'keep_branch',
+            mergedCommit: mergeRes.mergedCommit,
+            worktreePath: null,
+            finishedAt: job.finishedAt ?? new Date().toISOString(),
+            team: merging ? { ...merging, stage: 'ready' } : undefined,
+          },
+          merging ?? undefined,
+        );
+        return { ...updated, mergedCommit: mergeRes.mergedCommit, strategy: 'keep_branch' };
+      }
+
       this.emitAndStoreEvent(
         jobId,
         'status',
-        `Kept branch ${job.branchName} (${mergeRes.mergedCommit.slice(0, 8)}) and removed worktree`,
+        `${strategy === 'squash' ? 'Squashed' : 'Merged'} ${job.branchName} into ${targetBranch} (${mergeRes.mergedCommit.slice(0, 8)})`,
       );
       const updated = this.updateAndEmitJob(
         jobId,
         {
-          status: 'kept',
-          finalizeStrategy: 'keep_branch',
+          status: 'merged',
+          finalizeStrategy: strategy,
           mergedCommit: mergeRes.mergedCommit,
-          worktreePath: null,
           finishedAt: job.finishedAt ?? new Date().toISOString(),
           team: merging ? { ...merging, stage: 'ready' } : undefined,
         },
         merging ?? undefined,
       );
-      return { ...updated, mergedCommit: mergeRes.mergedCommit, strategy: 'keep_branch' };
-    }
-
-    this.emitAndStoreEvent(
-      jobId,
-      'status',
-      `${strategy === 'squash' ? 'Squashed' : 'Merged'} ${job.branchName} into ${targetBranch} (${mergeRes.mergedCommit.slice(0, 8)})`,
-    );
-    const updated = this.updateAndEmitJob(
-      jobId,
-      {
-        status: 'merged',
-        finalizeStrategy: strategy,
-        mergedCommit: mergeRes.mergedCommit,
-        finishedAt: job.finishedAt ?? new Date().toISOString(),
-        team: merging ? { ...merging, stage: 'ready' } : undefined,
-      },
-      merging ?? undefined,
-    );
-    return { ...updated, mergedCommit: mergeRes.mergedCommit, strategy };
+      return { ...updated, mergedCommit: mergeRes.mergedCommit, strategy };
+    });
   }
 
   async runTrustedCleanupHook(job, slot) {
@@ -1851,6 +1867,30 @@ export class CrewEngine extends EventEmitter {
 
   decideTeam(jobId, input) {
     return decideTeam(this, jobId, input);
+  }
+
+  enqueueMerge(input) {
+    return this.refinery.enqueue(input);
+  }
+
+  listMergeQueue(filter) {
+    return this.refinery.list(filter);
+  }
+
+  getMergeQueueItem(itemId) {
+    return this.refinery.get(itemId);
+  }
+
+  cancelMergeQueueItem(itemId) {
+    return this.refinery.cancel(itemId);
+  }
+
+  retryMergeQueueItem(itemId) {
+    return this.refinery.retry(itemId);
+  }
+
+  waitForMergeQueue(input) {
+    return this.refinery.waitForItems(input);
   }
 
   recoverOrphanedJobs() {
@@ -1961,6 +2001,7 @@ export class CrewEngine extends EventEmitter {
   async shutdown() {
     this.stopping = true;
     this.scheduler.stop();
+    await this.refinery.shutdown();
     for (const test of this.teamTests.values()) test.abort();
     const ids = Array.from(this.active.keys());
     await Promise.all(

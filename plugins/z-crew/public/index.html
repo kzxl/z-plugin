@@ -208,6 +208,8 @@
             <input id="searchInput" class="input input-compact" type="search" placeholder="Search quests..." aria-label="Search quests by title or ID" />
           </div>
 
+          <div id="mergeQueueBar" class="refinery-bar" role="region" aria-label="Refinery merge queue" hidden></div>
+
           <div id="loadingSkeleton" class="skeleton-list" aria-busy="true">
             <div class="skeleton-row"></div>
             <div class="skeleton-row"></div>
@@ -293,6 +295,7 @@
               </div>
               <div class="inspector-actions">
                 <button id="mergeJobBtn" class="btn btn-primary btn-sm" type="button" hidden>Merge</button>
+                <button id="queueMergeBtn" class="btn btn-default btn-sm" type="button" hidden>Queue Merge</button>
                 <span id="finalizeDivider" class="action-divider" aria-hidden="true" hidden></span>
                 <button id="cancelJobBtn" class="btn btn-danger btn-sm" type="button" hidden>Abort</button>
                 <button id="discardJobBtn" class="btn btn-danger btn-sm" type="button" hidden>Discard</button>

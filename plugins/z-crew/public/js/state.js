@@ -17,6 +17,7 @@ export const state = {
   drivers: [],
   roster: [],
   jobs: [],
+  mergeQueue: [],
   events: [],
   latestEventByJob: new Map(),
   memberLevels: new Map(),
@@ -102,6 +103,7 @@ export const els = {
   clearQuestsMemberBtn: document.getElementById('clearQuestsMemberBtn'),
   clearQuestsMemberLabel: document.getElementById('clearQuestsMemberLabel'),
   searchInput: document.getElementById('searchInput'),
+  mergeQueueBar: document.getElementById('mergeQueueBar'),
   loadingSkeleton: document.getElementById('loadingSkeleton'),
   emptyState: document.getElementById('emptyState'),
   emptyStateText: document.getElementById('emptyStateText'),
@@ -122,6 +124,7 @@ export const els = {
   inspTitle: document.getElementById('inspTitle'),
   inspMeta: document.getElementById('inspMeta'),
   mergeJobBtn: document.getElementById('mergeJobBtn'),
+  queueMergeBtn: document.getElementById('queueMergeBtn'),
   finalizeDivider: document.getElementById('finalizeDivider'),
   cancelJobBtn: document.getElementById('cancelJobBtn'),
   discardJobBtn: document.getElementById('discardJobBtn'),
@@ -241,6 +244,20 @@ export function isJobActive(job) {
 export function isJobReadyMerge(job) {
   return Boolean(job) && job.isolation === 'worktree' && job.status === 'completed' &&
     (job.team?.kind !== 'root' || job.team.stage === 'ready');
+}
+
+export function isMergeQueueItemActive(item) {
+  return Boolean(item) && ['queued', 'rebasing', 'verifying', 'merging'].includes(item.status);
+}
+
+export function getActiveMergeItemForJob(jobId) {
+  return state.mergeQueue.find((it) => it.jobId === jobId && isMergeQueueItemActive(it)) || null;
+}
+
+export function getLatestMergeItemForJob(jobId) {
+  const active = getActiveMergeItemForJob(jobId);
+  if (active) return active;
+  return state.mergeQueue.find((it) => it.jobId === jobId) || null;
 }
 
 export function getTeamStageLabel(team) {

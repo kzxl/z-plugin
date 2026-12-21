@@ -226,6 +226,182 @@ async function removeWorktreeDirectory(repoRoot, worktreePath) {
   }
 }
 
+export async function getBranchHead(repoRoot, ref) {
+  const safeRef = validateSafeArg(ref, 'ref');
+  const { stdout } = await runGit(['rev-parse', '--verify', `${safeRef}^{commit}`], repoRoot);
+  return stdout.trim();
+}
+
+export async function abortRebaseIfNeeded(worktreePath) {
+  if (!worktreePath || !fs.existsSync(worktreePath)) return false;
+  let hasRebase = false;
+  for (const marker of ['rebase-merge', 'rebase-apply']) {
+    try {
+      const { stdout } = await runGit(['rev-parse', '--path-format=absolute', '--git-path', marker], worktreePath);
+      const markerPath = stdout.trim();
+      if (markerPath && fs.existsSync(markerPath)) {
+        hasRebase = true;
+        break;
+      }
+    } catch {
+      // Ignore git-path probe errors
+    }
+  }
+  if (!hasRebase) return false;
+  try {
+    await runGit(['rebase', '--abort'], worktreePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function rebaseWorktreeOnto(
+  repoRoot,
+  worktreePath,
+  branchName,
+  targetBranch,
+  commitMessage,
+  allowedFiles = [],
+  expectedTree,
+  options = {},
+) {
+  const safeTarget = validateSafeArg(targetBranch, 'targetBranch');
+  const safeBranch = validateSafeArg(branchName, 'branchName');
+  const allowBranchSwitch = Boolean(options?.allowBranchSwitch);
+  const baseCommit = options?.baseCommit ? String(options.baseCommit).trim() : null;
+
+  if (!Array.isArray(allowedFiles) || allowedFiles.some((file) => typeof file !== 'string')) {
+    throw new Error('Invalid allowedFiles. Expected a list of repository paths.');
+  }
+  const scope = normalizeAllowedFiles(allowedFiles);
+
+  const { stdout: mainStatus } = await runGit(['status', '--porcelain', '-uno'], repoRoot);
+  if (mainStatus.trim().length > 0) {
+    throw Object.assign(
+      new Error('Repository working tree has uncommitted changes. Commit or stash changes in the main repo before merging.'),
+      { code: 'REPO_DIRTY' },
+    );
+  }
+
+  const { stdout: currentMainBranch } = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
+  const activeBranch = currentMainBranch.trim();
+  if (safeTarget !== 'HEAD' && activeBranch !== safeTarget && !allowBranchSwitch) {
+    throw Object.assign(
+      new Error(
+        `Merge blocked. Main repository is on branch '${activeBranch}', not target branch '${safeTarget}'. Switch branches manually, pass allowBranchSwitch: true, or use strategy 'keep_branch'.`,
+      ),
+      { code: 'BRANCH_MISMATCH' },
+    );
+  }
+
+  const { stdout: checkout } = await runGit(['symbolic-ref', '-q', 'HEAD'], worktreePath);
+  if (checkout.trim() !== `refs/heads/${safeBranch}`) {
+    throw new Error(`Merge blocked. Restore the job branch ${safeBranch} in its worktree before rebasing.`);
+  }
+
+  const { stdout: wtStatus } = await runGit(['status', '--porcelain', '--untracked-files=normal'], worktreePath);
+  const hasChanges = Boolean(wtStatus.trim());
+  const { stdout: workerHeadRaw } = await runGit(['rev-parse', '--verify', 'HEAD'], worktreePath);
+  const workerHead = workerHeadRaw.trim();
+  const candidateTree = hasChanges ? await snapshotWorktree(worktreePath) : `${workerHead}^{tree}`;
+  const { stdout: candidateTreeRaw } = await runGit(['rev-parse', '--verify', candidateTree], worktreePath);
+  const candidateTreeHash = candidateTreeRaw.trim();
+
+  if (expectedTree && candidateTreeHash !== expectedTree) {
+    throw new Error('Cannot merge. Worktree changed after review and verification. Resume the team mission.');
+  }
+
+  const targetHead = await getBranchHead(repoRoot, safeTarget);
+  let mergeBase = baseCommit || workerHead;
+  try {
+    const { stdout: mbRaw } = await runGit(['merge-base', targetHead, workerHead], repoRoot);
+    if (mbRaw.trim()) mergeBase = mbRaw.trim();
+  } catch {
+    // Keep fallback mergeBase
+  }
+
+  if (scope.length) {
+    await assertMergeScope(worktreePath, targetHead, workerHead, candidateTreeHash, scope);
+  }
+
+  const preflight = await checkMergeability(repoRoot, targetHead, candidateTreeHash, mergeBase);
+  if (preflight.status === 'conflict') {
+    throw Object.assign(
+      new Error(
+        `Merge conflict predicted rebasing ${safeBranch} onto ${safeTarget}: ${preflight.conflictFiles.join(', ')}. Worktree preserved.`,
+      ),
+      { code: 'MERGE_CONFLICT', conflictFiles: preflight.conflictFiles },
+    );
+  }
+
+  if (targetHead === mergeBase) {
+    return {
+      rebased: false,
+      targetHead,
+      mergeBase,
+      headCommit: workerHead,
+      treeHash: candidateTreeHash,
+      preRebaseBase: mergeBase,
+    };
+  }
+
+  let didAutoCommit = false;
+  if (hasChanges) {
+    await runGit(['add', '-A'], worktreePath);
+    await runGit(['commit', '-m', commitMessage], worktreePath);
+    didAutoCommit = true;
+  }
+
+  try {
+    await runGit(['rebase', targetHead], worktreePath);
+  } catch (err) {
+    let conflictFiles = [];
+    try {
+      const { stdout: unmergedRaw } = await runGit(['diff', '--name-only', '--diff-filter=U'], worktreePath);
+      conflictFiles = unmergedRaw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).sort();
+    } catch {
+      conflictFiles = [];
+    }
+    await abortRebaseIfNeeded(worktreePath);
+    if (didAutoCommit) {
+      try {
+        await runGit(['reset', '--mixed', workerHead], worktreePath);
+      } catch {
+        // Leave best-effort clean state
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    throw Object.assign(
+      new Error(
+        conflictFiles.length > 0
+          ? `Rebase conflict rebasing ${safeBranch} onto ${safeTarget}: ${conflictFiles.join(', ')}. Worktree preserved.`
+          : `Rebase failed for ${safeBranch} onto ${safeTarget}. Worktree preserved. ${msg}`,
+      ),
+      conflictFiles.length > 0 || /conflict/i.test(msg)
+        ? { code: 'MERGE_CONFLICT', conflictFiles }
+        : undefined,
+    );
+  }
+
+  const { stdout: rebasedHeadRaw } = await runGit(['rev-parse', '--verify', 'HEAD'], worktreePath);
+  const rebasedHead = rebasedHeadRaw.trim();
+  const { stdout: rebasedTreeRaw } = await runGit(['rev-parse', '--verify', `${rebasedHead}^{tree}`], worktreePath);
+  const rebasedTree = rebasedTreeRaw.trim();
+  if (scope.length) {
+    await assertMergeScope(worktreePath, targetHead, rebasedHead, rebasedTree, scope);
+  }
+
+  return {
+    rebased: true,
+    targetHead,
+    mergeBase,
+    headCommit: rebasedHead,
+    treeHash: rebasedTree,
+    preRebaseBase: mergeBase,
+  };
+}
+
 export async function mergeWorktree(
   repoRoot,
   worktreePath,
