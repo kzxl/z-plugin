@@ -35,9 +35,9 @@ async function fixture(t, run) {
     const summary = await run(engine.getJob(id), member, prompt, resumed);
     return { exitCode: 0, durationMs: 1, summary };
   };
-  const dispatch = (verifyCommand) => engine.dispatch({
+  const dispatch = (verifyCommand, extra = {}) => engine.dispatch({
     repoPath, role: 'bugfix', prompt: 'Create the delivery file', allowedFiles: ['delivery.txt'],
-    verifyCommand, team: { reviewerId: 'reviewer' },
+    verifyCommand, team: { reviewerId: 'reviewer' }, ...extra,
   });
   const wait = async (id) => {
     for (let i = 0; i < 400; i++) {
@@ -72,9 +72,9 @@ test('team passes work to a separate reviewer, applies feedback once, and verifi
   assert.deepEqual(turns, ['editor', 'reviewer', 'editor', 'reviewer']);
   assert.equal(result.verifyExitCode, 0);
   await assert.rejects(fs.access(path.join(repoPath, 'delivery.txt')));
-  await fs.writeFile(path.join(job.workingDir, 'delivery.txt'), 'changed after verification\n');
+  await fs.writeFile(path.join(result.workingDir, 'delivery.txt'), 'changed after verification\n');
   await assert.rejects(() => engine.finalize(job.id, { action: 'merge' }), /changed after review|reviewed tree/i);
-  await fs.writeFile(path.join(job.workingDir, 'delivery.txt'), 'revised\n');
+  await fs.writeFile(path.join(result.workingDir, 'delivery.txt'), 'revised\n');
   assert.equal((await engine.finalize(job.id, { action: 'merge' })).status, 'merged');
 });
 
@@ -89,7 +89,7 @@ test('verification failure blocks finalization and keeps the team worktree', asy
   assert.equal(result.team?.stage, 'blocked');
   assert.equal(result.verifyExitCode, 7);
   await assert.rejects(() => engine.finalize(job.id, { action: 'merge' }), /team mission/i);
-  await fs.access(path.join(job.workingDir, 'delivery.txt'));
+  await fs.access(path.join(result.workingDir, 'delivery.txt'));
 });
 
 test('an interrupted verification recovers as blocked and can restart from the editor', async (t) => {
@@ -121,7 +121,10 @@ test('concurrent submissions cannot claim the same editor slot', async (t) => {
     await fs.writeFile(path.join(job.workingDir, 'delivery.txt'), 'delivered\n');
     return 'Edit complete.';
   });
-  const attempts = await Promise.allSettled([dispatch('node --version'), dispatch('node --version')]);
+  const attempts = await Promise.allSettled([
+    dispatch('node --version', { queueIfBusy: false, allowedFiles: ['delivery-1.txt'] }),
+    dispatch('node --version', { queueIfBusy: false, allowedFiles: ['delivery-2.txt'] }),
+  ]);
   releaseEditor();
   const started = attempts.filter((item) => item.status === 'fulfilled');
   const rejected = attempts.filter((item) => item.status === 'rejected');

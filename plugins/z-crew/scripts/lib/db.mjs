@@ -172,6 +172,13 @@ function mapJobRow(row) {
     finalizeStrategy: row.finalize_strategy ? String(row.finalize_strategy) : null,
     mergedCommit: row.merged_commit ? String(row.merged_commit) : null,
     usage: safeParseJson(row.usage_json, null),
+    queuePriority: Number(row.queue_priority ?? 50),
+    queueSeq: Number(row.queue_seq ?? 0),
+    notBefore: row.not_before ? String(row.not_before) : null,
+    ownerPid: row.owner_pid === null || row.owner_pid === undefined ? null : Number(row.owner_pid),
+    lastActivityAt: row.last_activity_at ? String(row.last_activity_at) : null,
+    blockedReason: row.blocked_reason ? String(row.blocked_reason) : null,
+    dispatchOpts: safeParseJson(row.dispatch_opts_json, null),
     changedFilesCount: Number(row.changed_files_count ?? 0),
     createdAt: String(row.created_at),
     startedAt: row.started_at ? String(row.started_at) : null,
@@ -256,6 +263,13 @@ export class CrewDb {
         finalize_strategy TEXT,
         merged_commit TEXT,
         usage_json TEXT,
+        queue_priority INTEGER NOT NULL DEFAULT 50,
+        queue_seq INTEGER NOT NULL DEFAULT 0,
+        not_before TEXT,
+        owner_pid INTEGER,
+        last_activity_at TEXT,
+        blocked_reason TEXT,
+        dispatch_opts_json TEXT,
         changed_files_count INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         started_at TEXT,
@@ -290,7 +304,15 @@ export class CrewDb {
     if (!jobCols.has('finalize_strategy')) this.db.exec('ALTER TABLE jobs ADD COLUMN finalize_strategy TEXT');
     if (!jobCols.has('merged_commit')) this.db.exec('ALTER TABLE jobs ADD COLUMN merged_commit TEXT');
     if (!jobCols.has('usage_json')) this.db.exec('ALTER TABLE jobs ADD COLUMN usage_json TEXT');
+    if (!jobCols.has('queue_priority')) this.db.exec('ALTER TABLE jobs ADD COLUMN queue_priority INTEGER NOT NULL DEFAULT 50');
+    if (!jobCols.has('queue_seq')) this.db.exec('ALTER TABLE jobs ADD COLUMN queue_seq INTEGER NOT NULL DEFAULT 0');
+    if (!jobCols.has('not_before')) this.db.exec('ALTER TABLE jobs ADD COLUMN not_before TEXT');
+    if (!jobCols.has('owner_pid')) this.db.exec('ALTER TABLE jobs ADD COLUMN owner_pid INTEGER');
+    if (!jobCols.has('last_activity_at')) this.db.exec('ALTER TABLE jobs ADD COLUMN last_activity_at TEXT');
+    if (!jobCols.has('blocked_reason')) this.db.exec('ALTER TABLE jobs ADD COLUMN blocked_reason TEXT');
+    if (!jobCols.has('dispatch_opts_json')) this.db.exec('ALTER TABLE jobs ADD COLUMN dispatch_opts_json TEXT');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_jobs_wave ON jobs(wave_id)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, queue_priority ASC, queue_seq ASC)');
   }
 
   seedDefaultRosterIfEmpty() {
@@ -391,7 +413,7 @@ export class CrewDb {
 
   countActiveJobsByMember(memberId) {
     const row = this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE member_id = ? AND status IN ('queued', 'running', 'verifying')")
+      .prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE member_id = ? AND status IN ('running', 'verifying')")
       .get(memberId);
     return Number(row?.cnt ?? 0);
   }
@@ -399,7 +421,7 @@ export class CrewDb {
   getActiveJobCounts() {
     const rows = this.db
       .prepare(
-        "SELECT member_id, COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'running', 'verifying') GROUP BY member_id",
+        "SELECT member_id, COUNT(*) AS cnt FROM jobs WHERE status IN ('running', 'verifying') GROUP BY member_id",
       )
       .all();
     const counts = {};
@@ -456,15 +478,89 @@ export class CrewDb {
     return stats;
   }
 
+  nextQueueSeq() {
+    const row = this.db.prepare('SELECT COALESCE(MAX(queue_seq), 0) + 1 AS seq FROM jobs').get();
+    return Number(row?.seq ?? 1);
+  }
+
   createJob(job) {
-    const inserted = this.db
-      .prepare(`
+    const baseArgs = [
+      job.id,
+      job.title,
+      job.memberId,
+      job.driver,
+      job.requestedRole ?? null,
+      job.allowFallback === false ? 0 : 1,
+      JSON.stringify(job.attempts ?? []),
+      job.errorKind ?? null,
+      job.repoPath,
+      job.workingDir,
+      job.worktreePath ?? null,
+      job.branchName ?? null,
+      job.baseBranch ?? null,
+      job.baseCommit ?? null,
+      job.isolation,
+      job.permissionMode,
+      job.model ?? null,
+      job.prompt,
+      job.allowedFilesJson ?? null,
+      job.waveId ?? null,
+      job.parentTitle ?? null,
+      job.team ? JSON.stringify(job.team) : null,
+      job.verifyCommand ?? null,
+      job.status,
+      job.sessionId ?? null,
+      job.summary ?? null,
+      job.errorMessage ?? null,
+      job.exitCode ?? null,
+      job.verifyExitCode ?? null,
+      job.verifyOutput ?? null,
+      job.verifiedTree ?? null,
+      job.finalizeStrategy ?? null,
+      job.mergedCommit ?? null,
+      job.usage ? JSON.stringify(job.usage) : null,
+      Number(job.queuePriority ?? 50),
+      Number(job.queueSeq ?? 0),
+      job.notBefore ?? null,
+      job.ownerPid ?? null,
+      job.lastActivityAt ?? null,
+      job.blockedReason ?? null,
+      job.dispatchOpts ? JSON.stringify(job.dispatchOpts) : null,
+      job.changedFilesCount ?? 0,
+      job.createdAt,
+      job.startedAt ?? null,
+      job.finishedAt ?? null,
+      job.updatedAt,
+    ];
+    const isQueued = job.status === 'queued';
+    const sql = isQueued
+      ? `
         INSERT INTO jobs (
           id, title, member_id, driver, requested_role, allow_fallback, attempts_json, error_kind,
           repo_path, working_dir, worktree_path, branch_name, base_branch, base_commit,
           isolation, permission_mode, model, prompt, allowed_files_json, wave_id, parent_title, team_json, verify_command,
           status, session_id, summary, error_message, exit_code, verify_exit_code, verify_output,
           verified_tree, finalize_strategy, merged_commit, usage_json,
+          queue_priority, queue_seq, not_before, owner_pid, last_activity_at, blocked_reason, dispatch_opts_json,
+          changed_files_count, created_at, started_at, finished_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?
+        )
+      `
+      : `
+        INSERT INTO jobs (
+          id, title, member_id, driver, requested_role, allow_fallback, attempts_json, error_kind,
+          repo_path, working_dir, worktree_path, branch_name, base_branch, base_commit,
+          isolation, permission_mode, model, prompt, allowed_files_json, wave_id, parent_title, team_json, verify_command,
+          status, session_id, summary, error_message, exit_code, verify_exit_code, verify_output,
+          verified_tree, finalize_strategy, merged_commit, usage_json,
+          queue_priority, queue_seq, not_before, owner_pid, last_activity_at, blocked_reason, dispatch_opts_json,
           changed_files_count, created_at, started_at, finished_at, updated_at
         ) SELECT
           ?, ?, ?, ?, ?, ?, ?, ?,
@@ -472,54 +568,62 @@ export class CrewDb {
           ?, ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?
-        WHERE (SELECT COUNT(*) FROM jobs WHERE member_id = ? AND status IN ('queued', 'running', 'verifying'))
+        WHERE (SELECT COUNT(*) FROM jobs WHERE member_id = ? AND status IN ('running', 'verifying'))
            < (SELECT max_concurrency FROM crew_members WHERE id = ? AND enabled = 1)
-      `)
-      .run(
-        job.id,
-        job.title,
-        job.memberId,
-        job.driver,
-        job.requestedRole ?? null,
-        job.allowFallback === false ? 0 : 1,
-        JSON.stringify(job.attempts ?? []),
-        job.errorKind ?? null,
-        job.repoPath,
-        job.workingDir,
-        job.worktreePath ?? null,
-        job.branchName ?? null,
-        job.baseBranch ?? null,
-        job.baseCommit ?? null,
-        job.isolation,
-        job.permissionMode,
-        job.model ?? null,
-        job.prompt,
-        job.allowedFilesJson ?? null,
-        job.waveId ?? null,
-        job.parentTitle ?? null,
-        job.team ? JSON.stringify(job.team) : null,
-        job.verifyCommand ?? null,
-        job.status,
-        job.sessionId ?? null,
-        job.summary ?? null,
-        job.errorMessage ?? null,
-        job.exitCode ?? null,
-        job.verifyExitCode ?? null,
-        job.verifyOutput ?? null,
-        job.verifiedTree ?? null,
-        job.finalizeStrategy ?? null,
-        job.mergedCommit ?? null,
-        job.usage ? JSON.stringify(job.usage) : null,
-        job.changedFilesCount ?? 0,
-        job.createdAt,
-        job.startedAt ?? null,
-        job.finishedAt ?? null,
-        job.updatedAt,
-        job.memberId,
-        job.memberId,
-      );
+      `;
+    const inserted = this.db.prepare(sql).run(...(isQueued ? baseArgs : [...baseArgs, job.memberId, job.memberId]));
     return inserted.changes ? this.getJob(job.id) : null;
+  }
+
+  claimQueuedJob(jobId, memberId, driver, ownerPid, nowIso) {
+    const res = this.db
+      .prepare(`
+        UPDATE jobs
+           SET status = 'running',
+               member_id = ?,
+               driver = ?,
+               owner_pid = ?,
+               started_at = COALESCE(started_at, ?),
+               last_activity_at = ?,
+               blocked_reason = NULL,
+               not_before = NULL,
+               updated_at = ?
+         WHERE id = ? AND status = 'queued'
+           AND (SELECT COUNT(*) FROM jobs WHERE member_id = ? AND status IN ('running', 'verifying'))
+             < (SELECT max_concurrency FROM crew_members WHERE id = ? AND enabled = 1)
+      `)
+      .run(memberId, driver, ownerPid, nowIso, nowIso, nowIso, jobId, memberId, memberId);
+    return Number(res.changes ?? 0) > 0 ? this.getJob(jobId) : null;
+  }
+
+  deleteUnstartedQueuedJob(jobId) {
+    const res = this.db
+      .prepare("DELETE FROM jobs WHERE id = ? AND status = 'queued' AND worktree_path IS NULL")
+      .run(jobId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  listQueuedJobs() {
+    return this.db
+      .prepare("SELECT * FROM jobs WHERE status = 'queued' ORDER BY queue_priority ASC, queue_seq ASC, created_at ASC")
+      .all()
+      .map(mapJobRow);
+  }
+
+  listActiveExecutionJobs() {
+    return this.db
+      .prepare("SELECT * FROM jobs WHERE status IN ('running', 'verifying')")
+      .all()
+      .map(mapJobRow);
+  }
+
+  listJobsByWave(waveId) {
+    return this.db
+      .prepare('SELECT * FROM jobs WHERE wave_id = ? ORDER BY created_at ASC, id ASC')
+      .all(waveId)
+      .map(mapJobRow);
   }
 
   updateJob(id, patch, expectedTeam) {
@@ -553,6 +657,12 @@ export class CrewDb {
       verifiedTree: 'verified_tree',
       finalizeStrategy: 'finalize_strategy',
       mergedCommit: 'merged_commit',
+      queuePriority: 'queue_priority',
+      queueSeq: 'queue_seq',
+      notBefore: 'not_before',
+      ownerPid: 'owner_pid',
+      lastActivityAt: 'last_activity_at',
+      blockedReason: 'blocked_reason',
       changedFilesCount: 'changed_files_count',
       startedAt: 'started_at',
       finishedAt: 'finished_at',
@@ -584,6 +694,11 @@ export class CrewDb {
         values.push(value ? JSON.stringify(value) : null);
         continue;
       }
+      if (key === 'dispatchOpts') {
+        sets.push('dispatch_opts_json = ?');
+        values.push(value ? JSON.stringify(value) : null);
+        continue;
+      }
       const col = columnMap[key];
       if (!col) continue;
       sets.push(`${col} = ?`);
@@ -599,11 +714,9 @@ export class CrewDb {
       values.push(id);
       const compareTeam = expectedTeam !== undefined;
       if (compareTeam) values.push(JSON.stringify(expectedTeam));
-      const editorSlot = compareTeam && patch.status === 'queued' ? ` AND (
-        SELECT COUNT(*) FROM jobs AS active WHERE active.member_id = jobs.member_id
-        AND active.status IN ('queued', 'running', 'verifying')
-      ) < (SELECT max_concurrency FROM crew_members WHERE id = jobs.member_id AND enabled = 1)` : '';
-      const result = this.db.prepare(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?${compareTeam ? ' AND team_json = ?' : ''}${editorSlot}`).run(...values);
+      const result = this.db
+        .prepare(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?${compareTeam ? ' AND team_json = ?' : ''}`)
+        .run(...values);
       if (compareTeam && !result.changes) return null;
     }
 

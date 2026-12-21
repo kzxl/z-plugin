@@ -19,6 +19,8 @@ export function classifyFailure({
   stdoutTail = '',
   errorMessage = '',
   timedOut = false,
+  stalled = false,
+  failoverOnIdle = false,
   cancelled = false,
   verificationFailed = false,
 } = {}) {
@@ -37,6 +39,15 @@ export function classifyFailure({
       retryable: false,
       cooldownSec: 0,
       reason: errorMessage || 'Verification command failed.',
+    };
+  }
+
+  if (stalled) {
+    return {
+      kind: 'worker_stalled',
+      retryable: Boolean(failoverOnIdle),
+      cooldownSec: 60,
+      reason: errorMessage || 'Worker produced no output before idle timeout.',
     };
   }
 

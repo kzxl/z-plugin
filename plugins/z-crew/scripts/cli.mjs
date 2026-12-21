@@ -2,14 +2,14 @@
 /**
  * Z-Crew CLI entrypoint:
  *   node scripts/cli.mjs serve [--port 4789]
- *   node scripts/cli.mjs roster [list|health]
- *   node scripts/cli.mjs dispatch --member <id>|--role <role> --repo <path> --prompt <text> [--isolation direct|worktree] [--permission read_only|auto_edit|full] [--wait]
- *   node scripts/cli.mjs status <jobId>
+ *   node scripts/cli.mjs roster [list|health] [--member <id>] [--standalone]
+ *   node scripts/cli.mjs dispatch (--member <id> | --role <role>) --repo <path> --prompt <text> [--wait] [--no-queue] [--idle-timeout <sec>] [--failover-on-idle] [--allow-overlap] [--standalone]
+ *   node scripts/cli.mjs wait (--job <id> | --wave <id>) [--mode all|any] [--timeout <sec>] [--standalone]
+ *   node scripts/cli.mjs status <jobId> [--standalone]
  */
 
 import { CrewDb, resolveDefaultDataDir } from './lib/db.mjs';
 import { CrewEngine } from './lib/crew-engine.mjs';
-import { isTeamActive } from './lib/team-workflow.mjs';
 import { startHttpServer } from './lib/http-server.mjs';
 
 function parseFlags(args) {
@@ -33,89 +33,178 @@ function parseFlags(args) {
   return { flags, positional };
 }
 
+async function probeDaemon(baseUrl) {
+  try {
+    const res = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(1000) });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return body?.service === 'z-crew' || body?.ok === true ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+async function daemonFetch(baseUrl, route, init) {
+  const res = await fetch(`${baseUrl}${route}`, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+  });
+  const body = await res.json();
+  if (!res.ok) {
+    throw new Error(typeof body?.error === 'string' ? body.error : `HTTP ${res.status}`);
+  }
+  return body;
+}
+
 const [, , cmd = 'help', ...rest] = process.argv;
 const { flags, positional } = parseFlags(rest);
-const db = new CrewDb(resolveDefaultDataDir());
-const engine = new CrewEngine(db);
+const port = Number(flags.port || process.env.ZCREW_PORT || 4789);
+const baseUrl = `http://127.0.0.1:${port}`;
+let db = null;
+let engine = null;
+
+function ensureLocalEngine() {
+  if (!db) {
+    db = new CrewDb(resolveDefaultDataDir());
+    engine = new CrewEngine(db);
+  }
+  return engine;
+}
+
+function closeLocal() {
+  if (engine) engine.scheduler.stop();
+  if (db) {
+    db.close();
+    db = null;
+  }
+}
 
 try {
   if (cmd === 'serve') {
-    const port = Number(flags.port || process.env.ZCREW_PORT || 4789);
-    const srv = await startHttpServer(engine, { port });
+    const localEngine = ensureLocalEngine();
+    const srv = await startHttpServer(localEngine, { port });
     console.log(`[z-crew] Dashboard running at ${srv.url}`);
     const stop = async () => {
-      await engine.shutdown();
+      await localEngine.shutdown();
       await srv.close();
-      db.close();
+      closeLocal();
       process.exit(0);
     };
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
     await new Promise(() => {});
-  } else if (cmd === 'roster') {
-    const sub = positional[0] || 'list';
-    if (sub === 'health') {
-      const health = await engine.probeHealth(flags.member);
-      console.log(JSON.stringify(health, null, 2));
-    } else {
-      const roster = await engine.listRoster(Boolean(flags.refresh));
-      console.log(JSON.stringify(roster, null, 2));
-    }
-    db.close();
-  } else if (cmd === 'dispatch') {
-    if (!flags.repo || !flags.prompt) {
-      throw new Error('Usage: dispatch (--member <id> | --role <role>) --repo <path> --prompt <text> [--wait]');
-    }
-    const job = await engine.dispatch({
-      memberId: typeof flags.member === 'string' ? flags.member : undefined,
-      role: typeof flags.role === 'string' ? flags.role : undefined,
-      repoPath: String(flags.repo),
-      prompt: String(flags.prompt),
-      title: typeof flags.title === 'string' ? flags.title : undefined,
-      isolation: typeof flags.isolation === 'string' ? flags.isolation : undefined,
-      permissionMode: typeof flags.permission === 'string' ? flags.permission : undefined,
-      verifyCommand: typeof flags.verify === 'string' ? flags.verify : undefined,
-      team: flags.team ? { reviewerId: typeof flags.reviewer === 'string' ? flags.reviewer : undefined } : undefined,
-      allowFallback: flags['no-fallback'] ? false : true,
-      timeoutSec: flags.timeout ? Number(flags.timeout) : undefined,
-    });
+  } else if (cmd === 'roster' || cmd === 'dispatch' || cmd === 'status' || cmd === 'wait') {
+    const useDaemon = !flags.standalone && Boolean(await probeDaemon(baseUrl));
 
-    if (flags.wait || flags.team) {
-      let current = engine.getJob(job.id);
-      while (current && (['queued', 'running', 'verifying'].includes(current.status) || isTeamActive(current.team))) {
-        await new Promise((r) => setTimeout(r, 400));
-        current = engine.getJob(job.id);
+    if (cmd === 'roster') {
+      const sub = positional[0] || 'list';
+      if (useDaemon) {
+        const data =
+          sub === 'health'
+            ? flags.member
+              ? await daemonFetch(baseUrl, `/api/roster/${encodeURIComponent(String(flags.member))}/health`, { method: 'POST', body: '{}' })
+              : await daemonFetch(baseUrl, '/api/roster/health', { method: 'POST', body: '{}' })
+            : await daemonFetch(baseUrl, `/api/roster${flags.refresh ? '?refresh=1' : ''}`);
+        console.log(JSON.stringify(data, null, 2));
+      } else {
+        const localEngine = ensureLocalEngine();
+        const data = sub === 'health' ? await localEngine.probeHealth(flags.member) : await localEngine.listRoster(Boolean(flags.refresh));
+        console.log(JSON.stringify(data, null, 2));
       }
-      console.log(JSON.stringify(current, null, 2));
-      const exitCode = current?.status === 'completed' ? 0 : 1;
-      db.close();
-      process.exit(exitCode);
-    } else {
-      console.log(JSON.stringify(job, null, 2));
-      db.close();
+      closeLocal();
+    } else if (cmd === 'dispatch') {
+      if (!flags.repo || !flags.prompt) {
+        throw new Error('Usage: dispatch (--member <id> | --role <role>) --repo <path> --prompt <text> [--wait]');
+      }
+      const payload = {
+        memberId: typeof flags.member === 'string' ? flags.member : undefined,
+        role: typeof flags.role === 'string' ? flags.role : undefined,
+        repoPath: String(flags.repo),
+        prompt: String(flags.prompt),
+        title: typeof flags.title === 'string' ? flags.title : undefined,
+        isolation: typeof flags.isolation === 'string' ? flags.isolation : undefined,
+        permissionMode: typeof flags.permission === 'string' ? flags.permission : undefined,
+        verifyCommand: typeof flags.verify === 'string' ? flags.verify : undefined,
+        waveId: typeof flags.wave === 'string' ? flags.wave : undefined,
+        team: flags.team ? { reviewerId: typeof flags.reviewer === 'string' ? flags.reviewer : undefined } : undefined,
+        allowFallback: flags['no-fallback'] ? false : true,
+        queueIfBusy: flags['no-queue'] || flags['queue-if-busy'] === 'false' ? false : true,
+        idleTimeoutSec: flags['idle-timeout'] !== undefined ? Number(flags['idle-timeout']) : undefined,
+        failoverOnIdle: Boolean(flags['failover-on-idle']),
+        allowOverlap: Boolean(flags['allow-overlap']),
+        timeoutSec: flags.timeout ? Number(flags.timeout) : undefined,
+      };
+
+      if (useDaemon) {
+        const job = await daemonFetch(baseUrl, '/api/jobs', { method: 'POST', body: JSON.stringify(payload) });
+        if (flags.wait || flags.team) {
+          const waited = await daemonFetch(baseUrl, '/api/wait', {
+            method: 'POST',
+            body: JSON.stringify({ jobIds: [job.id], timeoutSec: payload.timeoutSec ?? 600 }),
+          });
+          const current = waited.jobs?.[0] ?? job;
+          console.log(JSON.stringify(current, null, 2));
+          process.exit(current?.status === 'completed' ? 0 : 1);
+        }
+        console.log(JSON.stringify(job, null, 2));
+      } else {
+        const localEngine = ensureLocalEngine();
+        localEngine.recoverOrphanedJobs();
+        const job = await localEngine.dispatch(payload);
+        if (flags.wait || flags.team) {
+          await localEngine.waitForJobs({ jobIds: [job.id], timeoutSec: payload.timeoutSec ?? 600 });
+          const current = localEngine.getJob(job.id);
+          console.log(JSON.stringify(current, null, 2));
+          const exitCode = current?.status === 'completed' ? 0 : 1;
+          closeLocal();
+          process.exit(exitCode);
+        }
+        console.log(JSON.stringify(job, null, 2));
+        closeLocal();
+      }
+    } else if (cmd === 'wait') {
+      const jobIds = typeof flags.job === 'string' ? flags.job.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+      const waveId = typeof flags.wave === 'string' ? flags.wave : undefined;
+      const mode = typeof flags.mode === 'string' ? flags.mode : 'all';
+      const timeoutSec = flags.timeout ? Number(flags.timeout) : 120;
+      const result = useDaemon
+        ? await daemonFetch(baseUrl, '/api/wait', {
+            method: 'POST',
+            body: JSON.stringify({ jobIds, waveId, mode, timeoutSec }),
+          })
+        : await ensureLocalEngine().waitForJobs({ jobIds, waveId, mode, timeoutSec });
+      console.log(JSON.stringify(result, null, 2));
+      closeLocal();
+      process.exit(result.timedOut ? 124 : 0);
+    } else if (cmd === 'status') {
+      const jobId = positional[0];
+      if (!jobId) throw new Error('Usage: status <jobId>');
+      const data = useDaemon
+        ? await daemonFetch(baseUrl, `/api/jobs/${encodeURIComponent(jobId)}?tail=50`)
+        : (() => {
+            const localEngine = ensureLocalEngine();
+            const job = localEngine.getJob(jobId);
+            if (!job) throw new Error(`Job not found: ${jobId}`);
+            return { job, events: localEngine.getEvents(jobId, 0, 50) };
+          })();
+      console.log(JSON.stringify(data, null, 2));
+      closeLocal();
     }
-  } else if (cmd === 'status') {
-    const jobId = positional[0];
-    if (!jobId) throw new Error('Usage: status <jobId>');
-    const job = engine.getJob(jobId);
-    if (!job) throw new Error(`Job not found: ${jobId}`);
-    console.log(JSON.stringify({ job, events: engine.getEvents(jobId, 0, 50) }, null, 2));
-    db.close();
   } else {
     console.log(
       [
         'Z-Crew CLI',
         '  serve [--port 4789]',
-        '  roster [list|health] [--member <id>]',
-        '  dispatch (--member <id> | --role <role>) --repo <path> --prompt <text> [--isolation direct|worktree] [--permission read_only|auto_edit|full] [--wait]',
+        '  roster [list|health] [--member <id>] [--standalone]',
+        '  dispatch (--member <id> | --role <role>) --repo <path> --prompt <text> [--isolation direct|worktree] [--permission read_only|auto_edit|full] [--wait] [--no-queue] [--idle-timeout <sec>] [--failover-on-idle] [--allow-overlap] [--standalone]',
         '    --team --verify <command> [--reviewer <id>]  Run the edit, review, and test handoffs and wait for the result.',
-        '  status <jobId>',
+        '  wait (--job <id[,id2]> | --wave <id>) [--mode all|any] [--timeout <sec>] [--standalone]',
+        '  status <jobId> [--standalone]',
       ].join('\n'),
     );
-    db.close();
   }
 } catch (err) {
   console.error(`[z-crew] ${err instanceof Error ? err.message : String(err)}`);
-  db.close();
+  closeLocal();
   process.exit(1);
 }

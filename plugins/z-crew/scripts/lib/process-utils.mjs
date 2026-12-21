@@ -202,12 +202,12 @@ export async function killProcessTree(pid) {
   });
 }
 
-export async function runShellCommand(command, cwd, timeoutMs = 120_000, signal) {
+export async function runShellCommand(command, cwd, timeoutMs = 120_000, signal, extraEnv = {}) {
   const MAX_OUTPUT = 32 * 1024;
   return new Promise((resolve) => {
     const child = spawn(command, {
       cwd,
-      env: process.env,
+      env: { ...process.env, ...extraEnv },
       shell: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,

@@ -41,6 +41,10 @@ function createQuestItem(job) {
   const badge = document.createElement('span');
   badge.className = `badge ${statusBadgeClass(job.status)}`;
   badge.textContent = isJobReadyMerge(job) ? 'merge' : (job.status === 'completed' ? getTeamStageLabel(job.team) || job.status : job.status);
+  if (job.status === 'queued' && job.blockedReason) {
+    badge.title = job.blockedReason;
+    item.title = `Queued: ${job.blockedReason}`;
+  }
   top.append(title, badge);
 
   const meta = document.createElement('div');

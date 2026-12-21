@@ -119,6 +119,7 @@ export async function startHttpServer(engine, options = {}) {
           port: actualPort,
           version,
           dataDir: engine.db.dataDir,
+          scriptPath: fileURLToPath(import.meta.url),
           startedAt,
         });
       }
@@ -135,6 +136,7 @@ export async function startHttpServer(engine, options = {}) {
       if (method === 'POST' && pathname === '/api/roster') {
         const body = await readJsonBody(req);
         const created = await engine.addMember(body);
+        engine.scheduler.kick();
         return sendJson(res, 201, created);
       }
 
@@ -182,6 +184,11 @@ export async function startHttpServer(engine, options = {}) {
         }
         const job = await engine.dispatch(body);
         return sendJson(res, 201, job);
+      }
+
+      if (method === 'POST' && pathname === '/api/wait') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await engine.waitForJobs(body));
       }
 
       if (method === 'GET' && pathname === '/api/events') {
@@ -295,7 +302,9 @@ export async function startHttpServer(engine, options = {}) {
     });
   });
 
+  engine.recoverOrphanedJobs();
   recoverTeamMissions(engine);
+  engine.scheduler.kick();
   return {
     server,
     port: actualPort,

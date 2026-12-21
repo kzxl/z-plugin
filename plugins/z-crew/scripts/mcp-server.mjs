@@ -33,11 +33,11 @@ let ownedServer = null;
 async function isDaemonHealthy(url) {
   try {
     const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1200) });
-    if (!res.ok) return false;
+    if (!res.ok) return null;
     const body = await res.json();
-    return body?.service === 'z-crew' || body?.ok === true;
+    return body?.service === 'z-crew' || body?.ok === true ? body : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -56,8 +56,11 @@ async function apiFetch(route, init) {
   return body;
 }
 
-if (!(await isDaemonHealthy(baseUrl))) {
-  ownedDb = new CrewDb(resolveDefaultDataDir());
+const expectedDataDir = resolveDefaultDataDir();
+const expectedVersion = pluginMeta.version || '1.19.0';
+const existingHealth = await isDaemonHealthy(baseUrl);
+if (!existingHealth) {
+  ownedDb = new CrewDb(expectedDataDir);
   ownedEngine = new CrewEngine(ownedDb);
   try {
     ownedServer = await startHttpServer(ownedEngine, { port });
@@ -72,6 +75,16 @@ if (!(await isDaemonHealthy(baseUrl))) {
     process.stderr.write(`[z-crew] Attaching to existing daemon at ${baseUrl}\n`);
   }
 } else {
+  if (existingHealth.version && existingHealth.version !== expectedVersion) {
+    process.stderr.write(
+      `[z-crew] WARNING: daemon version mismatch (daemon=${existingHealth.version}, mcp=${expectedVersion}) at ${baseUrl}\n`,
+    );
+  }
+  if (existingHealth.dataDir && path.resolve(existingHealth.dataDir) !== expectedDataDir) {
+    process.stderr.write(
+      `[z-crew] WARNING: daemon dataDir mismatch (daemon=${existingHealth.dataDir}, expected=${expectedDataDir}) at ${baseUrl}\n`,
+    );
+  }
   process.stderr.write(`[z-crew] Connected to running daemon at ${baseUrl}\n`);
 }
 
@@ -180,7 +193,24 @@ const TOOLS = [
           properties: { reviewerId: { type: 'string', description: 'Reviewer ID. Omit to select an available agent with the review role.' } },
         },
         allowFallback: { type: 'boolean', description: 'Automatically fail over on quota/auth/sandbox/runtime errors (default: true).' },
+        queueIfBusy: { type: 'boolean', description: 'Enqueue into durable backlog when slots or path leases are busy (default: true). Set false to fail fast.' },
+        idleTimeoutSec: { type: 'integer', minimum: 0, maximum: 3600, description: 'Tier-0 watchdog idle stdout timeout in seconds (default: 180; 0 disables).' },
+        failoverOnIdle: { type: 'boolean', description: 'Fail over to backup operator when a worker stalls past idleTimeoutSec (default: false).' },
+        allowOverlap: { type: 'boolean', description: 'Bypass automatic path-lease serialization for this job (default: false).' },
         timeoutSec: { type: 'integer', minimum: 10, maximum: 3600 },
+      },
+    },
+  },
+  {
+    name: 'zcrew_wait',
+    description: 'Event-driven wait for one or more jobs or a wave to settle (zero polling).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jobIds: { type: 'array', items: { type: 'string' }, description: 'List of job IDs to wait for.' },
+        waveId: { type: 'string', description: 'Wait for all jobs belonging to this waveId.' },
+        mode: { type: 'string', enum: ['all', 'any'], description: 'Wait until all jobs settle or the first job settles (default: all).' },
+        timeoutSec: { type: 'integer', minimum: 1, maximum: 3600, description: 'Maximum seconds to wait (default: 120).' },
       },
     },
   },
@@ -334,10 +364,16 @@ async function callTool(name, args = {}) {
         verifyOutput: data.job.verifyOutput,
         attempts: data.job.attempts,
         summary: data.job.summary,
+        blockedReason: data.job.blockedReason,
+        queuePriority: data.job.queuePriority,
+        queueSeq: data.job.queueSeq,
+        notBefore: data.job.notBefore,
         dashboardUrl: `${baseUrl}/?job=${args.jobId}`,
         recentEvents: data.events,
       };
     }
+    case 'zcrew_wait':
+      return apiFetch('/api/wait', { method: 'POST', body: JSON.stringify(args) });
     case 'zcrew_get_diff': {
       const qs = args.maxChars ? `?maxChars=${args.maxChars}` : '';
       return apiFetch(`/api/jobs/${encodeURIComponent(args.jobId)}/diff${qs}`);

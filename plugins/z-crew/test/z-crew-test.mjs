@@ -466,8 +466,13 @@ try {
       check(init.result?.serverInfo?.name === 'z-crew', 'MCP initialize returns z-crew');
       const list = await rpc('tools/list', {});
       const toolNames = (list.result?.tools || []).map((t) => t.name);
-      check(toolNames.length === 12, `MCP exposes 12 tools (got ${toolNames.length})`);
-      check(toolNames.includes('zcrew_roster_add') && toolNames.includes('zcrew_dispatch'), 'MCP exposes roster & dispatch tools');
+      check(toolNames.length === 13, `MCP exposes 13 tools (got ${toolNames.length})`);
+      check(
+        toolNames.includes('zcrew_roster_add') &&
+          toolNames.includes('zcrew_dispatch') &&
+          toolNames.includes('zcrew_wait'),
+        'MCP exposes roster, dispatch, and zcrew_wait tools',
+      );
 
       const rosterCall = await rpc('tools/call', { name: 'zcrew_roster_list', arguments: {} });
       const rosterPayload = JSON.parse(rosterCall.result.content[0].text);
@@ -492,6 +497,18 @@ try {
       check(
         dispPayload.waveId === 'wave-smoke-1' && dispPayload.parentTitle === 'Smoke Wave Operation',
         'MCP zcrew_dispatch round-trips waveId and parentTitle',
+      );
+      const mcpWaitCall = await rpc('tools/call', {
+        name: 'zcrew_wait',
+        arguments: { waveId: 'wave-smoke-1', mode: 'all', timeoutSec: 10 },
+      });
+      const mcpWaitPayload = JSON.parse(mcpWaitCall.result.content[0].text);
+      check(
+        mcpWaitPayload.settled === true &&
+          mcpWaitPayload.timedOut === false &&
+          mcpWaitPayload.jobs?.length === 1 &&
+          mcpWaitPayload.jobs[0].id === dispPayload.jobId,
+        'MCP zcrew_wait settles immediately for completed wave',
       );
       const mcpDone = await waitForJobTerminal(engine, dispPayload.jobId);
       check(mcpDone.status === 'completed' && fs.existsSync(path.join(dispWork, 'mcp.txt')), 'MCP dispatched job completed');

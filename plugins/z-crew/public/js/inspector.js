@@ -400,6 +400,12 @@ function renderProofStrip(job, diffInfo = null) {
   els.inspProofStrip.innerHTML = '';
   const activeDiff = diffInfo && diffInfo.jobId === job.id ? diffInfo : null;
 
+  if (job.status === 'queued' && job.blockedReason) {
+    addProofChip(`queued: ${job.blockedReason}`, 'warn', `Waiting in queue: ${job.blockedReason}`);
+  } else if (job.blockedReason && job.status === 'failed') {
+    addProofChip(job.blockedReason, 'fail', job.errorMessage || job.blockedReason);
+  }
+
   if (job.baseCommit) {
     addProofChip(`base ${job.baseCommit.slice(0, 7)}`, '', `Base commit: ${job.baseCommit}`);
   } else if (job.baseBranch) {

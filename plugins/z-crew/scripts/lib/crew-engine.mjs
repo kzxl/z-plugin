@@ -5,6 +5,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { getDriver, listDrivers, mergeUsage, normalizeUsage, resolveMemberBinaryName, VALID_DRIVER_IDS } from './drivers.mjs';
 import { classifyFailure } from './error-classifier.mjs';
+import { CrewScheduler, findPathLeaseConflict } from './scheduler.mjs';
 import { advanceTeam, isTeamActive, planTeam } from './team-workflow.mjs';
 import { appendRawLog, writePromptFile } from './db.mjs';
 import {
@@ -82,6 +83,7 @@ function buildTaskBrief({ prompt, workingDir, allowedFiles, isResume, priorSumma
   } else {
     lines.push('Execution constraints:');
     lines.push(`- Working directory: ${workingDir}`);
+    lines.push("- Never run 'git stash' (Git stash is shared globally across all worktrees).");
     lines.push('- End your response with a concise summary of changes and checks run.');
     lines.push('');
     lines.push('Task:');
@@ -149,10 +151,36 @@ export class CrewEngine extends EventEmitter {
     super();
     this.db = db;
     this.active = new Map();
+    this.activeSlots = new Map();
+    this.activeStarts = new Set();
     this.turnCounters = new Map();
     this.resolvedPathCache = new Map();
     this.teamTests = new Map();
+    this.scheduler = new CrewScheduler(this);
     this.stopping = false;
+  }
+
+  allocateWorktreeSlot(jobId) {
+    if (this.activeSlots.has(jobId)) return this.activeSlots.get(jobId);
+    const used = new Set(this.activeSlots.values());
+    let slot = 1;
+    while (used.has(slot)) slot++;
+    this.activeSlots.set(jobId, slot);
+    return slot;
+  }
+
+  releaseWorktreeSlot(jobId) {
+    this.activeSlots.delete(jobId);
+  }
+
+  buildRuntimeEnv(job, member, slot) {
+    return {
+      ZCREW_JOB_ID: job?.id ?? '',
+      ZCREW_MEMBER_ID: member?.id ?? job?.memberId ?? '',
+      ZCREW_WAVE_ID: job?.waveId ?? '',
+      ZCREW_WORKTREE_SLOT: String(slot),
+      ZCREW_PORT_BASE: String(10000 + slot * 100),
+    };
   }
 
   listDrivers() {
@@ -320,6 +348,7 @@ export class CrewEngine extends EventEmitter {
     this.db.updateMember(id, dbPatch);
     const roster = await this.listRoster(Boolean(patch.driver || 'binaryOverride' in patch));
     this.emit('roster_updated', roster);
+    this.scheduler.kick();
     return roster.find((m) => m.id === id);
   }
 
@@ -537,6 +566,129 @@ export class CrewEngine extends EventEmitter {
     this.emit('roster_updated', await this.listRoster(false));
   }
 
+  resolveCandidateForQueued(job, roster, rosterById = new Map(roster.map((m) => [m.id, m]))) {
+    const isResume = Boolean(job.dispatchOpts?.isResume);
+    const excludeIds = new Set(job.dispatchOpts?.excludeIds ?? []);
+
+    const classify = (m) => {
+      if (!m) return { state: 'permanent', errorKind: 'binary_missing', reason: 'not found' };
+      if (excludeIds.has(m.id)) return { state: 'permanent', errorKind: 'unavailable', reason: 'already attempted' };
+      if (!m.enabled) return { state: 'permanent', errorKind: 'unavailable', reason: 'disabled' };
+      if (!m.available) return { state: 'permanent', errorKind: 'binary_missing', reason: `binary '${m.binary}' missing` };
+      if (m.cooldownActive) return { state: 'transient', reason: `cooldown until ${m.cooldownUntil}`, wakeAt: m.cooldownUntil };
+      if (m.activeJobs >= m.maxConcurrency) return { state: 'transient', reason: `busy (${m.activeJobs}/${m.maxConcurrency})` };
+      return { state: 'ok' };
+    };
+
+    if (isResume) {
+      const target = rosterById.get(job.memberId);
+      const check = classify(target);
+      if (check.state === 'ok') return { permanent: false, member: target, reroutedFrom: null, rerouteReason: null };
+      if (check.state === 'transient') return { permanent: false, member: null, reason: check.reason, wakeAt: check.wakeAt };
+      return {
+        permanent: true,
+        errorKind: check.errorKind,
+        reason: `Editor '${job.memberId}' unavailable: ${check.reason}.`,
+      };
+    }
+
+    const memberId = job.dispatchOpts?.memberId || undefined;
+    const role = job.dispatchOpts?.role || job.requestedRole || undefined;
+    const allowFallback = job.allowFallback !== false;
+
+    const earliestWake = (items) => {
+      let best = null;
+      let bestMs = Infinity;
+      for (const item of items) {
+        if (!item.wakeAt) continue;
+        const ms = Date.parse(item.wakeAt);
+        if (Number.isFinite(ms) && ms < bestMs) {
+          bestMs = ms;
+          best = item.wakeAt;
+        }
+      }
+      return best;
+    };
+
+    if (memberId) {
+      const primary = rosterById.get(memberId);
+      if (!primary) return { permanent: true, errorKind: 'unavailable', reason: `Crew member '${memberId}' does not exist.` };
+      const primaryCheck = classify(primary);
+      if (primaryCheck.state === 'ok') {
+        return { permanent: false, member: primary, reroutedFrom: null, rerouteReason: null };
+      }
+
+      const transients = primaryCheck.state === 'transient' ? [primaryCheck] : [];
+      if (allowFallback) {
+        const seen = new Set([primary.id, ...excludeIds]);
+        let cursor = primary;
+        while (cursor.fallbackTo && !seen.has(cursor.fallbackTo)) {
+          seen.add(cursor.fallbackTo);
+          const next = rosterById.get(cursor.fallbackTo);
+          if (!next) break;
+          const nextCheck = classify(next);
+          if (nextCheck.state === 'ok') {
+            return {
+              permanent: false,
+              member: next,
+              reroutedFrom: primary.id,
+              rerouteReason: `${primary.id} unavailable (${primaryCheck.reason})`,
+            };
+          }
+          if (nextCheck.state === 'transient') transients.push(nextCheck);
+          cursor = next;
+        }
+      }
+
+      if (transients.length > 0) {
+        return {
+          permanent: false,
+          member: null,
+          reason: transients[0].reason,
+          wakeAt: earliestWake(transients),
+        };
+      }
+      return {
+        permanent: true,
+        errorKind: primaryCheck.errorKind || 'unavailable',
+        reason: `Crew member '${memberId}' unavailable (${primaryCheck.reason}) and no healthy fallback candidate found.`,
+      };
+    }
+
+    if (role) {
+      const targetRole = String(role).trim().toLowerCase();
+      const matching = roster
+        .filter((m) => Array.isArray(m.roles) && m.roles.some((r) => String(r).toLowerCase() === targetRole))
+        .sort((a, b) => a.priority - b.priority || a.activeJobs - b.activeJobs || a.id.localeCompare(b.id));
+      if (matching.length === 0) {
+        return { permanent: true, errorKind: 'unavailable', reason: `No crew member has role '${targetRole}'.` };
+      }
+      const transients = [];
+      const skipped = [];
+      for (const m of matching) {
+        const check = classify(m);
+        if (check.state === 'ok') return { permanent: false, member: m, reroutedFrom: null, rerouteReason: null };
+        if (check.state === 'transient') transients.push(check);
+        skipped.push(`${m.id}: ${check.reason}`);
+      }
+      if (transients.length > 0) {
+        return {
+          permanent: false,
+          member: null,
+          reason: transients[0].reason,
+          wakeAt: earliestWake(transients),
+        };
+      }
+      return {
+        permanent: true,
+        errorKind: 'unavailable',
+        reason: `No healthy crew member available for role '${targetRole}' (${skipped.join('; ')}).`,
+      };
+    }
+
+    return { permanent: true, errorKind: 'unavailable', reason: 'Either memberId or role is required to dispatch a job.' };
+  }
+
   async dispatch(input, internal = {}) {
     const team = internal.team ?? planTeam(input);
     const repoPath = path.resolve(input.repoPath);
@@ -546,16 +698,57 @@ export class CrewEngine extends EventEmitter {
     if (input.allowedFiles != null && (!Array.isArray(input.allowedFiles) || input.allowedFiles.some((file) => typeof file !== 'string'))) {
       throw new Error('Invalid allowedFiles. Expected a list of repository paths.');
     }
+    if (this.stopping) throw new Error('Cannot dispatch while the crew server is stopping.');
 
     const allowFallback = input.allowFallback !== false;
+    const queueIfBusy = input.queueIfBusy !== false;
     const memberIdInput = input.memberId || input.agent || undefined;
     const role = input.role ?? (team?.kind === 'root' && !memberIdInput ? 'bugfix' : undefined);
-    const { member, reroutedFrom, rerouteReason } = await this.selectCandidate({
-      memberId: memberIdInput,
-      role,
+    const excludeIds = Array.from(internal.excludeIds ?? new Set(team?.reviewerId ? [team.reviewerId] : []));
+    const queuePriority = Number.isInteger(internal.queuePriority)
+      ? internal.queuePriority
+      : Number.isInteger(input.queuePriority)
+        ? input.queuePriority
+        : team?.kind === 'review'
+          ? 10
+          : 50;
+    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
+    const idleTimeoutSec =
+      input.idleTimeoutSec === undefined || input.idleTimeoutSec === null
+        ? 180
+        : Math.min(Math.max(Number(input.idleTimeoutSec) || 0, 0), 3600);
+    const idleTimeoutMs =
+      typeof input.idleTimeoutMs === 'number' && Number.isFinite(input.idleTimeoutMs) && input.idleTimeoutMs > 0
+        ? input.idleTimeoutMs
+        : null;
+    const failoverOnIdle = Boolean(input.failoverOnIdle);
+    const allowOverlap = Boolean(input.allowOverlap);
+
+    const roster = await this.listRoster(false);
+    const rosterById = new Map(roster.map((m) => [m.id, m]));
+    const dispatchOpts = {
+      memberId: memberIdInput ?? null,
+      role: role ? String(role).trim().toLowerCase() : null,
+      timeoutSec,
+      idleTimeoutSec,
+      idleTimeoutMs,
+      failoverOnIdle,
+      allowOverlap,
+      modelOverride: input.model?.trim() || null,
+      baseBranch: input.baseBranch ?? null,
+      excludeIds,
+    };
+
+    const probeJob = {
+      memberId: memberIdInput ?? null,
+      requestedRole: dispatchOpts.role,
       allowFallback,
-      excludeIds: internal.excludeIds ?? new Set(team?.reviewerId ? [team.reviewerId] : []),
-    });
+      dispatchOpts,
+    };
+    const preflight = this.resolveCandidateForQueued(probeJob, roster, rosterById);
+    if (preflight.permanent) {
+      throw new Error(preflight.reason);
+    }
 
     const gitAvailable = await isGitRepo(repoPath);
     const requestedIsolation = team?.kind === 'root' ? 'worktree' : input.isolation ?? (gitAvailable ? 'worktree' : 'direct');
@@ -563,52 +756,52 @@ export class CrewEngine extends EventEmitter {
       throw new Error(`Worktree isolation requested, but '${repoPath}' is not a git repository with a HEAD commit.`);
     }
 
-    if (this.stopping) throw new Error('Cannot dispatch while the crew server is stopping.');
+    if (!queueIfBusy) {
+      if (!preflight.member) {
+        const label = memberIdInput || `role '${dispatchOpts.role}'`;
+        throw new Error(`Crew member '${label}' unavailable: ${preflight.reason}.`);
+      }
+      const permissionModeCheck = input.permissionMode ?? (team?.kind === 'root' ? 'auto_edit' : preflight.member.defaultPermission ?? 'auto_edit');
+      const conflictId = findPathLeaseConflict(
+        { id: '__probe__', repoPath, permissionMode: permissionModeCheck, allowedFiles: input.allowedFiles ?? [], dispatchOpts },
+        this.db.listActiveExecutionJobs(),
+      );
+      if (conflictId) {
+        throw new Error(`Dispatch blocked by path_lease_conflict: ${conflictId}.`);
+      }
+    }
+
+    const initialMember =
+      preflight.member ??
+      (memberIdInput ? rosterById.get(memberIdInput) : roster.find((m) => m.roles?.includes(dispatchOpts.role))) ??
+      roster[0];
+
     const jobId = internal.id ?? makeJobId();
     const now = new Date().toISOString();
     const title =
       input.title?.trim() ||
       input.prompt.trim().split(/\r?\n/)[0].slice(0, 72) ||
-      `${member.displayName} task`;
+      `${initialMember.displayName} task`;
+    const permissionMode = input.permissionMode ?? (team?.kind === 'root' ? 'auto_edit' : initialMember.defaultPermission ?? 'auto_edit');
 
-    let workingDir = repoPath;
-    let worktreePath = null;
-    let branchName = null;
-    let baseBranch = input.baseBranch ?? null;
-    let baseCommit = null;
-
-    if (requestedIsolation === 'worktree') {
-      const wt = await createWorktree(repoPath, this.db.dataDir, jobId, input.baseBranch);
-      workingDir = wt.worktreePath;
-      worktreePath = wt.worktreePath;
-      branchName = wt.branchName;
-      baseBranch = wt.baseBranch;
-      baseCommit = wt.baseCommit;
-    } else if (gitAvailable) {
-      const info = await assertGitRepo(repoPath);
-      baseBranch = info.currentBranch;
-      baseCommit = info.headCommit;
-    }
-
-    const permissionMode = input.permissionMode ?? (team?.kind === 'root' ? 'auto_edit' : member.defaultPermission ?? 'auto_edit');
     const job = this.db.createJob({
       id: jobId,
       title,
-      memberId: member.id,
-      driver: member.driver,
-      requestedRole: role ? String(role).trim().toLowerCase() : null,
+      memberId: initialMember.id,
+      driver: initialMember.driver,
+      requestedRole: dispatchOpts.role,
       allowFallback,
       attempts: [],
       errorKind: null,
       repoPath,
-      workingDir,
-      worktreePath,
-      branchName,
-      baseBranch,
-      baseCommit,
+      workingDir: repoPath,
+      worktreePath: null,
+      branchName: null,
+      baseBranch: input.baseBranch ?? null,
+      baseCommit: null,
       isolation: requestedIsolation,
       permissionMode,
-      model: input.model?.trim() || member.model || null,
+      model: input.model?.trim() || initialMember.model || null,
       prompt: input.prompt,
       allowedFilesJson: input.allowedFiles ? JSON.stringify(input.allowedFiles) : null,
       waveId: team?.kind === 'root' ? jobId : input.waveId?.trim() || null,
@@ -626,6 +819,13 @@ export class CrewEngine extends EventEmitter {
       finalizeStrategy: null,
       mergedCommit: null,
       usage: null,
+      queuePriority,
+      queueSeq: this.db.nextQueueSeq(),
+      notBefore: input.notBefore ?? null,
+      ownerPid: null,
+      lastActivityAt: now,
+      blockedReason: preflight.member ? null : preflight.reason,
+      dispatchOpts,
       changedFilesCount: 0,
       createdAt: now,
       startedAt: null,
@@ -633,30 +833,102 @@ export class CrewEngine extends EventEmitter {
       updatedAt: now,
     });
 
-    if (!job) {
-      if (worktreePath) await discardWorktree(repoPath, worktreePath, branchName, true);
-      const reason = this.db.getMember(member.id)?.enabled ? 'busy (slot taken)' : 'disabled or removed';
-      throw new Error(`Crew member '${member.id}' unavailable: ${reason}.`);
-    }
     this.emit('job_updated', job);
-    if (reroutedFrom) {
-      this.emitAndStoreEvent(
-        jobId,
-        'fallback',
-        `Pre-flight reroute: ${rerouteReason} -> ${member.id} (${member.driver})`,
-      );
-    }
-    this.emitAndStoreEvent(jobId, 'status', `Queued ${member.displayName} [${member.driver}] (${requestedIsolation})`, {
-      workingDir,
-      branchName,
-      memberId: member.id,
+    this.emitAndStoreEvent(jobId, 'status', `Queued ${initialMember.displayName} [${initialMember.driver}] (${requestedIsolation})`, {
+      memberId: initialMember.id,
       role: job.requestedRole,
+      queuePriority,
+      queueSeq: job.queueSeq,
     });
 
-    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
-    void this.launchTurn(jobId, input.prompt, false, timeoutSec, input.model?.trim() || null);
-
+    if (!queueIfBusy) {
+      return this.scheduler.claimImmediatelyOrThrow(jobId);
+    }
+    this.scheduler.kick();
     return job;
+  }
+
+  startClaimedJob(claimedJob, selection) {
+    const task = this._runClaimedJob(claimedJob, selection).finally(() => {
+      this.activeStarts.delete(task);
+    });
+    this.activeStarts.add(task);
+    return task;
+  }
+
+  async _runClaimedJob(claimedJob, selection) {
+    const jobId = claimedJob.id;
+    const opts = claimedJob.dispatchOpts ?? {};
+    const slot = this.allocateWorktreeSlot(jobId);
+
+    try {
+      let workingDir = claimedJob.workingDir;
+      let worktreePath = claimedJob.worktreePath;
+      let branchName = claimedJob.branchName;
+      let baseBranch = claimedJob.baseBranch;
+      let baseCommit = claimedJob.baseCommit;
+
+      if (claimedJob.isolation === 'worktree' && !worktreePath) {
+        try {
+          const wt = await createWorktree(claimedJob.repoPath, this.db.dataDir, jobId, opts.baseBranch ?? baseBranch ?? undefined);
+          if (this.stopping) return;
+          workingDir = wt.worktreePath;
+          worktreePath = wt.worktreePath;
+          branchName = wt.branchName;
+          baseBranch = wt.baseBranch;
+          baseCommit = wt.baseCommit;
+          this.updateAndEmitJob(jobId, { workingDir, worktreePath, branchName, baseBranch, baseCommit });
+        } catch (err) {
+          if (this.stopping) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          this.updateAndEmitJob(jobId, {
+            status: 'failed',
+            errorKind: 'worktree_error',
+            errorMessage: msg,
+            ownerPid: null,
+            finishedAt: new Date().toISOString(),
+          });
+          this.emitAndStoreEvent(jobId, 'error', `Worktree creation failed: ${msg}`);
+          return;
+        }
+      } else if (!baseCommit && (await isGitRepo(claimedJob.repoPath))) {
+        if (this.stopping) return;
+        const info = await assertGitRepo(claimedJob.repoPath);
+        if (this.stopping) return;
+        baseBranch = info.currentBranch;
+        baseCommit = info.headCommit;
+        this.updateAndEmitJob(jobId, { baseBranch, baseCommit });
+      }
+      if (this.stopping) return;
+
+      if (selection?.reroutedFrom) {
+        this.emitAndStoreEvent(
+          jobId,
+          'fallback',
+          `Pre-flight reroute: ${selection.rerouteReason} -> ${claimedJob.memberId} (${claimedJob.driver})`,
+        );
+      }
+
+      const isResume = Boolean(opts.isResume);
+      const rawPrompt = isResume ? String(opts.feedback ?? '') : claimedJob.prompt;
+      const timeoutSec = Math.min(Math.max(Number(opts.timeoutSec) || 600, 10), 3600);
+      const modelOverride = isResume ? null : opts.modelOverride ?? null;
+      await this.launchTurn(jobId, rawPrompt, isResume, timeoutSec, modelOverride, {
+        idleTimeoutSec: opts.idleTimeoutSec ?? 180,
+        idleTimeoutMs: opts.idleTimeoutMs ?? null,
+        failoverOnIdle: Boolean(opts.failoverOnIdle),
+        slot,
+      });
+    } finally {
+      this.releaseWorktreeSlot(jobId);
+      if (!this.stopping) {
+        const latest = this.db.getJob(jobId);
+        if (latest && latest.ownerPid !== null && !['running', 'verifying'].includes(latest.status)) {
+          this.updateAndEmitJob(jobId, { ownerPid: null });
+        }
+        this.scheduler.kick();
+      }
+    }
   }
 
   async resume(jobId, input, teamHandoff) {
@@ -675,12 +947,28 @@ export class CrewEngine extends EventEmitter {
       throw new Error(`Working directory no longer exists: ${job.workingDir}`);
     }
 
+    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
+    const prevOpts = job.dispatchOpts ?? {};
     const patch = {
       status: 'queued',
       errorMessage: null,
       errorKind: null,
       exitCode: null,
       verifiedTree: null,
+      blockedReason: null,
+      notBefore: null,
+      ownerPid: null,
+      queuePriority: teamHandoff ? 10 : 30,
+      queueSeq: this.db.nextQueueSeq(),
+      dispatchOpts: {
+        ...prevOpts,
+        isResume: true,
+        feedback: input.feedback,
+        timeoutSec,
+        idleTimeoutSec: input.idleTimeoutSec ?? prevOpts.idleTimeoutSec ?? 180,
+        idleTimeoutMs: input.idleTimeoutMs ?? prevOpts.idleTimeoutMs ?? null,
+        failoverOnIdle: input.failoverOnIdle ?? prevOpts.failoverOnIdle ?? false,
+      },
       finishedAt: null,
     };
     if (input.verifyCommand !== undefined) {
@@ -704,30 +992,31 @@ export class CrewEngine extends EventEmitter {
       if (JSON.stringify(this.db.getJob(jobId)?.team) !== JSON.stringify(expectedTeam)) {
         throw new Error('Cannot resume because the team stage has already changed.');
       }
-      const reason = this.db.getMember(job.memberId)?.enabled ? 'busy (slot taken)' : 'disabled or removed';
-      throw new Error(`Cannot resume. Editor '${job.memberId}' unavailable: ${reason}.`);
+      throw new Error(`Cannot resume job ${jobId}.`);
     }
     this.emitAndStoreEvent(jobId, 'status', teamHandoff ? 'Review findings handed back to the editor.' : 'Resuming job with follow-up feedback');
-
-    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
-    void this.launchTurn(jobId, input.feedback, true, timeoutSec, null);
+    this.scheduler.kick();
 
     return updated;
   }
 
-  async launchTurn(jobId, prompt, resumed, timeoutSec, model) {
+  async launchTurn(jobId, prompt, resumed, timeoutSec, model, runtimeOpts = {}) {
     try {
-      await this.runTurnWithFallback(jobId, prompt, resumed, timeoutSec, model);
+      await this.runTurnWithFallback(jobId, prompt, resumed, timeoutSec, model, runtimeOpts);
     } catch (error) {
       if (this.stopping) return;
       this.updateAndEmitJob(jobId, {
-        status: 'failed', errorKind: 'runtime', errorMessage: error.message, finishedAt: new Date().toISOString(),
+        status: 'failed',
+        errorKind: 'runtime',
+        errorMessage: error.message,
+        ownerPid: null,
+        finishedAt: new Date().toISOString(),
       });
     }
     await advanceTeam(this, jobId);
   }
 
-  async executeSingleAttempt(jobId, member, rawPrompt, isResume, timeoutSec, modelOverride, failoverNote) {
+  async executeSingleAttempt(jobId, member, rawPrompt, isResume, timeoutSec, modelOverride, failoverNote, runtimeOpts = {}) {
     const job = this.db.getJob(jobId);
     if (!job) return { cancelled: true };
 
@@ -737,11 +1026,13 @@ export class CrewEngine extends EventEmitter {
       return {
         exitCode: 127,
         timedOut: false,
+        stalled: false,
         cancelled: false,
         stderrTail: `Binary '${resolveMemberBinaryName(member)}' is not available on PATH.`,
         stdoutTail: '',
         errorMessage: `Binary '${resolveMemberBinaryName(member)}' is not available on PATH.`,
         summary: null,
+        usage: null,
         durationMs: 0,
       };
     }
@@ -783,35 +1074,42 @@ export class CrewEngine extends EventEmitter {
       return {
         exitCode: 1,
         timedOut: false,
+        stalled: false,
         cancelled: false,
         stderrTail: msg,
         stdoutTail: '',
         errorMessage: msg,
         summary: null,
+        usage: null,
         durationMs: 0,
       };
     }
 
+    const nowIso = new Date().toISOString();
     this.updateAndEmitJob(jobId, {
       memberId: member.id,
       driver: member.driver,
       model: effectiveModel ?? null,
       status: 'running',
-      startedAt: job.startedAt ?? new Date().toISOString(),
+      startedAt: job.startedAt ?? nowIso,
+      lastActivityAt: nowIso,
+      ownerPid: process.pid,
       errorMessage: null,
       errorKind: null,
       ...(failoverNote ? { sessionId: null } : {}),
     });
     this.emitAndStoreEvent(jobId, 'status', `Running turn ${turn} on ${member.id} (${member.driver})`);
 
+    const slot = runtimeOpts.slot ?? this.allocateWorktreeSlot(jobId);
+    const runtimeEnv = this.buildRuntimeEnv(job, member, slot);
     const startMs = Date.now();
     const child = spawnCli(invocation.command, invocation.args, {
       cwd: job.workingDir,
-      env: { ...member.env, ...invocation.env },
+      env: { ...member.env, ...runtimeEnv, ...invocation.env },
       stdinText: invocation.stdinText,
     });
 
-    const execState = { child, cancelled: false, timedOut: false, timer: null };
+    const execState = { child, cancelled: false, timedOut: false, stalled: false, timer: null, idleTimer: null };
     this.active.set(jobId, execState);
 
     execState.timer = setTimeout(() => {
@@ -819,6 +1117,35 @@ export class CrewEngine extends EventEmitter {
       this.emitAndStoreEvent(jobId, 'error', `Timed out after ${timeoutSec}s; terminating worker process.`);
       void killProcessTree(child.pid);
     }, timeoutSec * 1000);
+
+    let lastOutputMs = Date.now();
+    let lastDbActivityMs = Date.now();
+    const idleTimeoutMs =
+      typeof runtimeOpts.idleTimeoutMs === 'number' && runtimeOpts.idleTimeoutMs > 0
+        ? runtimeOpts.idleTimeoutMs
+        : Number(runtimeOpts.idleTimeoutSec) > 0
+          ? Number(runtimeOpts.idleTimeoutSec) * 1000
+          : 0;
+    if (idleTimeoutMs > 0) {
+      const pollMs = Math.min(1000, Math.max(50, Math.floor(idleTimeoutMs / 4)));
+      execState.idleTimer = setInterval(() => {
+        if (execState.cancelled || execState.timedOut || execState.stalled) return;
+        const idleMs = Date.now() - lastOutputMs;
+        if (idleMs >= idleTimeoutMs) {
+          execState.stalled = true;
+          clearInterval(execState.idleTimer);
+          execState.idleTimer = null;
+          this.emitAndStoreEvent(
+            jobId,
+            'error',
+            `Worker stalled (no output for ${Math.round(idleMs / 1000)}s); terminating worker process.`,
+            { event: 'worker_stalled', idleMs },
+          );
+          void killProcessTree(child.pid);
+        }
+      }, pollMs);
+      execState.idleTimer.unref?.();
+    }
 
     let latestSessionId = failoverNote ? null : job.sessionId;
     let lastMessageText = '';
@@ -834,6 +1161,16 @@ export class CrewEngine extends EventEmitter {
     };
 
     const handleLine = (line, isStderr) => {
+      const now = Date.now();
+      lastOutputMs = now;
+      if (now - lastDbActivityMs >= 5000) {
+        lastDbActivityMs = now;
+        try {
+          this.db.updateJob(jobId, { lastActivityAt: new Date(now).toISOString() });
+        } catch {
+          // Ignore activity timestamp update failure during shutdown
+        }
+      }
       appendRawLog(this.db.dataDir, jobId, `${isStderr ? '[stderr] ' : ''}${line}\n`);
       if (isStderr) {
         const trimmed = line.trim();
@@ -893,25 +1230,33 @@ export class CrewEngine extends EventEmitter {
 
     await Promise.all([stdoutDone, stderrDone]);
     if (execState.timer) clearTimeout(execState.timer);
+    if (execState.idleTimer) clearInterval(execState.idleTimer);
     this.active.delete(jobId);
 
     const rawSummary = (finalResultText || lastMessageText || '').trim();
     return {
       exitCode,
       timedOut: execState.timedOut,
+      stalled: execState.stalled,
       cancelled: execState.cancelled,
       stderrTail: stderrLines.join('\n'),
       stdoutTail: stdoutLines.join('\n'),
       errorMessage:
         spawnErrorMsg ||
-        (execState.timedOut ? `Worker exceeded timeout (${timeoutSec}s).` : exitCode !== 0 ? `Worker exited with code ${exitCode}.` : ''),
+        (execState.stalled
+          ? `Worker stalled (no output for ${Math.round(idleTimeoutMs / 1000)}s).`
+          : execState.timedOut
+            ? `Worker exceeded timeout (${timeoutSec}s).`
+            : exitCode !== 0
+              ? `Worker exited with code ${exitCode}.`
+              : ''),
       summary: rawSummary ? rawSummary.slice(0, 2000) : null,
       usage: attemptUsage,
       durationMs: Date.now() - startMs,
     };
   }
 
-  async runTurnWithFallback(jobId, rawPrompt, isResume, timeoutSec, modelOverride) {
+  async runTurnWithFallback(jobId, rawPrompt, isResume, timeoutSec, modelOverride, runtimeOpts = {}) {
     const job = this.db.getJob(jobId);
     if (!job) return;
 
@@ -921,6 +1266,7 @@ export class CrewEngine extends EventEmitter {
         status: 'failed',
         errorKind: 'binary_missing',
         errorMessage: `Crew member '${job.memberId}' no longer exists.`,
+        ownerPid: null,
         finishedAt: new Date().toISOString(),
       });
       return;
@@ -932,6 +1278,7 @@ export class CrewEngine extends EventEmitter {
     let jobUsage = job.usage ?? null;
     let failoverNote = null;
     let effectiveModelOverride = modelOverride;
+    const slot = runtimeOpts.slot ?? this.allocateWorktreeSlot(jobId);
 
     for (let hop = 0; hop <= MAX_FALLBACK_HOPS; hop++) {
       const attemptNum = attempts.length + 1;
@@ -943,6 +1290,7 @@ export class CrewEngine extends EventEmitter {
         timeoutSec,
         effectiveModelOverride,
         failoverNote,
+        { ...runtimeOpts, slot },
       );
       if (result.usage) {
         jobUsage = mergeUsage(jobUsage, result.usage);
@@ -957,12 +1305,13 @@ export class CrewEngine extends EventEmitter {
           summary: result.summary ?? null,
           attempts,
           usage: jobUsage,
+          ownerPid: null,
           finishedAt: new Date().toISOString(),
         });
         return;
       }
 
-      if (result.exitCode === 0 && !result.timedOut) {
+      if (result.exitCode === 0 && !result.timedOut && !result.stalled) {
         attempts.push({
           attempt: attemptNum,
           memberId: currentMember.id,
@@ -985,7 +1334,8 @@ export class CrewEngine extends EventEmitter {
           });
           this.emitAndStoreEvent(jobId, 'verify', `Running verification: ${latestJob.verifyCommand}`);
 
-          const verifyRes = await runShellCommand(latestJob.verifyCommand, latestJob.workingDir, 180_000);
+          const verifyEnv = this.buildRuntimeEnv(latestJob, currentMember, slot);
+          const verifyRes = await runShellCommand(latestJob.verifyCommand, latestJob.workingDir, 180_000, undefined, verifyEnv);
           this.emitAndStoreEvent(
             jobId,
             'verify',
@@ -1012,6 +1362,7 @@ export class CrewEngine extends EventEmitter {
             errorMessage: passed ? null : `Verification command failed with exit code ${verifyRes.exitCode}.`,
             attempts,
             usage: jobUsage,
+            ownerPid: null,
             finishedAt: new Date().toISOString(),
           });
           return;
@@ -1024,6 +1375,7 @@ export class CrewEngine extends EventEmitter {
           summary: result.summary,
           attempts,
           usage: jobUsage,
+          ownerPid: null,
           finishedAt: new Date().toISOString(),
         });
         return;
@@ -1036,6 +1388,8 @@ export class CrewEngine extends EventEmitter {
         stdoutTail: result.stdoutTail,
         errorMessage: result.errorMessage,
         timedOut: result.timedOut,
+        stalled: result.stalled,
+        failoverOnIdle: Boolean(runtimeOpts.failoverOnIdle),
       });
 
       attempts.push({
@@ -1100,6 +1454,7 @@ export class CrewEngine extends EventEmitter {
         summary: result.summary,
         attempts,
         usage: jobUsage,
+        ownerPid: null,
         finishedAt: new Date().toISOString(),
       });
       return;
@@ -1134,11 +1489,16 @@ export class CrewEngine extends EventEmitter {
     const execState = this.active.get(jobId);
     if (!execState) {
       if (job.status === 'queued' || job.status === 'running') {
-        return this.updateAndEmitJob(jobId, {
+        const updated = this.updateAndEmitJob(jobId, {
           status: 'cancelled',
           errorKind: 'cancelled',
+          blockedReason: null,
+          ownerPid: null,
           finishedAt: new Date().toISOString(),
         });
+        this.emitAndStoreEvent(jobId, 'status', job.status === 'queued' ? 'Cancelled queued job before launch' : 'Marked job cancelled');
+        this.scheduler.kick();
+        return updated;
       }
       throw new Error(`Job ${jobId} is not actively running (status: '${job.status}').`);
     }
@@ -1280,8 +1640,113 @@ export class CrewEngine extends EventEmitter {
     return { ...updated, mergedCommit: mergeRes.mergedCommit, strategy };
   }
 
+  recoverOrphanedJobs() {
+    const recovered = [];
+    for (const job of this.db.listActiveExecutionJobs()) {
+      if (job.team?.kind === 'root') continue;
+      const owner = job.ownerPid;
+      if (Number.isInteger(owner) && owner > 0 && owner !== process.pid) {
+        try {
+          process.kill(owner, 0);
+          continue;
+        } catch (err) {
+          if (err?.code !== 'ESRCH') continue;
+        }
+      }
+      const msg = 'The crew host stopped while this job was active. Inspect the workspace and resume or retry.';
+      const updated = this.updateAndEmitJob(job.id, {
+        status: 'failed',
+        errorKind: 'host_interrupted',
+        errorMessage: msg,
+        blockedReason: 'host_interrupted',
+        ownerPid: null,
+        finishedAt: new Date().toISOString(),
+      });
+      if (updated) {
+        this.emitAndStoreEvent(job.id, 'error', msg);
+        recovered.push(updated);
+      }
+    }
+    return recovered;
+  }
+
+  async waitForJobs({ jobIds, waveId, mode = 'all', timeoutSec = 120, timeoutMs } = {}) {
+    if (mode !== 'all' && mode !== 'any') {
+      throw new Error("mode must be 'all' or 'any'.");
+    }
+    let ids = Array.isArray(jobIds)
+      ? Array.from(new Set(jobIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim())))
+      : [];
+    if (ids.length === 0 && typeof waveId === 'string' && waveId.trim()) {
+      ids = this.db.listJobsByWave(waveId.trim()).map((j) => j.id);
+    }
+    if (ids.length === 0) {
+      throw new Error('Either jobIds or an existing waveId is required.');
+    }
+
+    const isSettled = (job) =>
+      Boolean(job) &&
+      ['completed', 'failed', 'merged', 'kept', 'cancelled', 'discarded'].includes(job.status) &&
+      !isTeamActive(job.team);
+
+    const snapshot = () => ids.map((id) => this.db.getJob(id)).filter(Boolean);
+    const isDone = (list) => {
+      if (list.length === 0) return true;
+      return mode === 'any' ? list.some(isSettled) : list.length === ids.length && list.every(isSettled);
+    };
+
+    const formatResult = (list, timedOut) => ({
+      settled: !timedOut,
+      timedOut,
+      mode,
+      waveId: waveId ?? null,
+      jobs: list.map((job) => ({
+        id: job.id,
+        title: job.title,
+        memberId: job.memberId,
+        status: job.status,
+        errorKind: job.errorKind,
+        errorMessage: job.errorMessage,
+        blockedReason: job.blockedReason,
+        branchName: job.branchName,
+        verifyExitCode: job.verifyExitCode,
+        team: job.team,
+        proof: buildProofOfWork(job),
+      })),
+    });
+
+    const initial = snapshot();
+    if (isDone(initial)) return formatResult(initial, false);
+
+    const waitMs =
+      typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? Math.min(timeoutMs, 3_600_000)
+        : Math.min(Math.max((Number(timeoutSec) || 120) * 1000, 100), 3_600_000);
+    const targetSet = new Set(ids);
+
+    return new Promise((resolve) => {
+      let finished = false;
+      const done = (timedOut) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        this.removeListener('job_updated', onUpdate);
+        resolve(formatResult(snapshot(), timedOut));
+      };
+      const onUpdate = (updatedJob) => {
+        if (!updatedJob || !targetSet.has(updatedJob.id)) return;
+        if (isDone(snapshot())) done(false);
+      };
+      const timer = setTimeout(() => done(true), waitMs);
+      timer.unref?.();
+      this.on('job_updated', onUpdate);
+      if (isDone(snapshot())) done(false);
+    });
+  }
+
   async shutdown() {
     this.stopping = true;
+    this.scheduler.stop();
     for (const test of this.teamTests.values()) test.abort();
     const ids = Array.from(this.active.keys());
     await Promise.all(
@@ -1290,9 +1755,13 @@ export class CrewEngine extends EventEmitter {
         if (!execState) return;
         execState.cancelled = true;
         if (execState.timer) clearTimeout(execState.timer);
+        if (execState.idleTimer) clearInterval(execState.idleTimer);
         await killProcessTree(execState.child.pid);
       }),
     );
     this.active.clear();
+    if (this.activeStarts.size > 0) {
+      await Promise.allSettled(Array.from(this.activeStarts));
+    }
   }
 }

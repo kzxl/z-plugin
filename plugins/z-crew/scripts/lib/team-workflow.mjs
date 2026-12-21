@@ -1,4 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import { snapshotWorktree } from './git-worktree.mjs';
 import { runShellCommand } from './process-utils.mjs';
 
@@ -32,22 +31,14 @@ function blockTeam(engine, root, message, patch = {}) {
     status: root.status === 'cancelled' ? 'cancelled' : 'failed',
     errorKind: 'team_blocked',
     errorMessage: message,
+    ownerPid: null,
     finishedAt: new Date().toISOString(),
     ...patch,
     team: { ...root.team, blockedAt: root.team.stage, stage: 'blocked', note: message },
   }, root.team);
-  if (updated) engine.emitAndStoreEvent(root.id, 'team', message);
-}
-
-async function waitForSlot(engine, start) {
-  const retryUntil = Date.now() + 60_000;
-  while (!engine.stopping) {
-    try {
-      return await start();
-    } catch (error) {
-      if (!/busy \(/i.test(error.message) || Date.now() >= retryUntil) throw error;
-      await delay(2000);
-    }
+  if (updated) {
+    engine.emitAndStoreEvent(root.id, 'team', message);
+    engine.scheduler.kick();
   }
 }
 
@@ -72,7 +63,7 @@ async function startReview(engine, root) {
     root.prompt.slice(0, 8000),
   ].join('\n');
 
-  await waitForSlot(engine, () => engine.dispatch({
+  await engine.dispatch({
     repoPath: root.workingDir,
     memberId: team.reviewerId || undefined,
     role: team.reviewerId ? undefined : 'review',
@@ -83,7 +74,7 @@ async function startReview(engine, root) {
     allowFallback: false,
     waveId: root.waveId,
     parentTitle: root.parentTitle,
-  }, { id: reviewId, excludeIds, team: { kind: 'review', rootId: root.id } }));
+  }, { id: reviewId, excludeIds, queuePriority: 10, team: { kind: 'review', rootId: root.id } });
 }
 
 async function finishReview(engine, root, review) {
@@ -108,9 +99,9 @@ async function finishReview(engine, root, review) {
       blockTeam(engine, root, findings ? `Review still requests changes. ${findings.slice(0, 1500)}` : 'Review requested changes without findings.');
       return;
     }
-    await waitForSlot(engine, () => engine.resume(root.id, {
+    await engine.resume(root.id, {
       feedback: `Address these findings from the independent review:\n${findings.slice(0, 8000)}`,
-    }, root.team));
+    }, root.team);
     return;
   }
 
@@ -119,11 +110,14 @@ async function finishReview(engine, root, review) {
   engine.emitAndStoreEvent(root.id, 'verify', `Review passed. Running verification: ${root.verifyCommand}`);
   const controller = new AbortController();
   engine.teamTests.set(root.id, controller);
+  const slot = engine.allocateWorktreeSlot(root.id);
+  const verifyEnv = engine.buildRuntimeEnv(root, { id: root.memberId }, slot);
   let result;
   try {
-    result = await runShellCommand(root.verifyCommand, root.workingDir, 180_000, controller.signal);
+    result = await runShellCommand(root.verifyCommand, root.workingDir, 180_000, controller.signal, verifyEnv);
   } finally {
     engine.teamTests.delete(root.id);
+    engine.releaseWorktreeSlot(root.id);
   }
   if (engine.stopping) return;
   if (controller.signal.aborted) {
@@ -144,9 +138,13 @@ async function finishReview(engine, root, review) {
     ...evidence,
     verifiedTree: testing.tree,
     status: 'completed',
+    ownerPid: null,
     finishedAt: new Date().toISOString(),
     team: { ...testing, stage: 'ready' },
-  }, testing)) engine.emitAndStoreEvent(root.id, 'team', 'Review and verification passed. The worktree is ready to merge.');
+  }, testing)) {
+    engine.emitAndStoreEvent(root.id, 'team', 'Review and verification passed. The worktree is ready to merge.');
+    engine.scheduler.kick();
+  }
 }
 
 export async function advanceTeam(engine, jobId) {
