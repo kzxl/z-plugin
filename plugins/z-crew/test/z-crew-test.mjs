@@ -358,48 +358,62 @@ try {
       const uiHtml = await (await fetch(`${srv.url}/`)).text();
       check(uiHtml.includes('Z-Crew Tactical HQ'), 'Web UI serves index.html');
       check(
-        uiHtml.includes('quickRoleSelect') &&
-          uiHtml.includes('finalizeDivider') &&
-          uiHtml.includes('followTailBtn') &&
-          uiHtml.includes('copyDiffBtn') &&
+        uiHtml.includes('commandFloor') &&
+          uiHtml.includes('questTracker') &&
+          uiHtml.includes('commandDock') &&
+          uiHtml.includes('inspectorDrawer') &&
+          uiHtml.includes('hqMergeBeacon') &&
+          uiHtml.includes('roomFxLayer') &&
+          uiHtml.includes('roomPacketsLayer') &&
+          uiHtml.includes('roomLabelsLayer') &&
           uiHtml.includes('batchOverlapWarning') &&
-          uiHtml.includes('confirmDetails'),
-        'Web UI index.html exposes new safety and workflow hooks',
+          uiHtml.includes('confirmDetails') &&
+          uiHtml.includes('type="module"'),
+        'Web UI index.html exposes 100vh game shell, tracker, dock, drawer, FX & safety hooks',
       );
-      const uiJs = await (await fetch(`${srv.url}/app.js`)).text();
+      const uiEntryJs = await (await fetch(`${srv.url}/app.js`)).text();
+      check(uiEntryJs.includes('./js/main.js'), 'Web UI app.js loads ES module main.js');
+
+      const [mainJs, floorJs, inspectorJs, spritesJs, trackerJs, dockJs] = await Promise.all([
+        (await fetch(`${srv.url}/js/main.js`)).text(),
+        (await fetch(`${srv.url}/js/floor.js`)).text(),
+        (await fetch(`${srv.url}/js/inspector.js`)).text(),
+        (await fetch(`${srv.url}/js/sprites.js`)).text(),
+        (await fetch(`${srv.url}/js/quest-tracker.js`)).text(),
+        (await fetch(`${srv.url}/js/command-dock.js`)).text(),
+      ]);
       check(
-        uiJs.includes('patchOperatorSpeechBubble') &&
-          uiJs.includes('selectJobSeq') &&
-          uiJs.includes('loadDiffSeq') &&
-          uiJs.includes('diff-file-group'),
-        'Web UI app.js exposes race guards, incremental patching, and collapsible diffs',
+        mainJs.includes('isImeComposing') &&
+          floorJs.includes('fireDispatchPacket') &&
+          floorJs.includes('spawnStationFx') &&
+          floorJs.includes('scheduleCableRedraw') &&
+          floorJs.includes('patchOperatorSpeechBubble') &&
+          inspectorJs.includes('selectJobSeq') &&
+          inspectorJs.includes('loadDiffSeq') &&
+          inspectorJs.includes('diff-file-group') &&
+          inspectorJs.includes('isFileInScope') &&
+          spritesJs.includes('createWorkstationSprite') &&
+          trackerJs.includes('Merge Verified') &&
+          dockJs.includes('rememberRepo'),
+        'Web UI ES modules expose RPG FX, IME guard, race guards, scope warnings, wave merge & repo picker',
       );
       const uiCss = await (await fetch(`${srv.url}/app.css`)).text();
       check(
-        uiCss.includes('.is-skipped') &&
+        uiCss.includes('.command-floor') &&
+          uiCss.includes('.quest-tracker') &&
+          uiCss.includes('.command-dock') &&
+          uiCss.includes('.inspector-drawer') &&
           uiCss.includes('.diff-file-group') &&
-          uiCss.includes('.action-divider') &&
-          uiCss.includes('.pod-progress-strip') &&
-          uiCss.includes('.wave-dock'),
-        'Web UI app.css defines skipped verify, collapsible diff, action divider, pod progress, and wave dock styles',
-      );
-      check(
-        uiHtml.includes('hqIntakeFeed') &&
-          uiHtml.includes('hqMergeBeacon') &&
-          uiHtml.includes('waveDock') &&
-          uiHtml.includes('batchWaveTitle') &&
-          uiHtml.includes('roomPacketsLayer') &&
-          uiHtml.includes('roomLabelsLayer'),
-        'Web UI index.html exposes HQ intake, merge beacon, wave dock, packet & label layers',
-      );
-      check(
-        uiJs.includes('fireDispatchPacket') && uiJs.includes('computeWaves') && uiJs.includes('pod-progress-strip'),
-        'Web UI app.js exposes dispatch packets, wave grouping, and tactical pod progress strips',
+          uiCss.includes('.fx-float'),
+        'Web UI app.css defines game floor, floating tracker, dock, drawer, diff & RPG FX styles',
       );
       const uiTokens = await (await fetch(`${srv.url}/tokens.css`)).text();
       check(
-        uiTokens.includes('--cable-merge') && uiTokens.includes('--packet-pulse'),
-        'Web UI tokens.css defines cable-merge and packet-pulse tokens',
+        uiTokens.includes('--cable-merge') &&
+          uiTokens.includes('--packet-pulse') &&
+          uiTokens.includes('--xp-gold-fg') &&
+          uiTokens.includes('--hud-surface'),
+        'Web UI tokens.css defines cable, packet, RPG gold & HUD surface tokens',
       );
 
       const addRes = await fetch(`${srv.url}/api/roster`, {

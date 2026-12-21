@@ -5,6 +5,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { getDriver, listDrivers, resolveMemberBinaryName, VALID_DRIVER_IDS } from './drivers.mjs';
 import { classifyFailure } from './error-classifier.mjs';
+import { advanceTeam, isTeamActive, planTeam } from './team-workflow.mjs';
 import { appendRawLog, writePromptFile } from './db.mjs';
 import {
   assertGitRepo,
@@ -64,6 +65,11 @@ function buildTaskBrief({ prompt, workingDir, allowedFiles, isResume, priorSumma
     lines.push('');
   }
 
+  if (allowedFiles?.length) {
+    lines.push(`Edit only these repository paths: ${allowedFiles.join(', ')}. Directory prefixes end with '/'.`);
+    lines.push('');
+  }
+
   if (isResume) {
     lines.push('Continue the existing task in this workspace.');
     if (priorSummary) {
@@ -75,9 +81,6 @@ function buildTaskBrief({ prompt, workingDir, allowedFiles, isResume, priorSumma
   } else {
     lines.push('Execution constraints:');
     lines.push(`- Working directory: ${workingDir}`);
-    if (allowedFiles && allowedFiles.length > 0) {
-      lines.push(`- Restrict edits to these paths unless strictly required: ${allowedFiles.join(', ')}`);
-    }
     lines.push('- End your response with a concise summary of changes and checks run.');
     lines.push('');
     lines.push('Task:');
@@ -95,6 +98,8 @@ export class CrewEngine extends EventEmitter {
     this.turnCounters = new Map();
     this.resolvedPathCache = new Map();
     this.pendingCounts = new Map();
+    this.teamTests = new Map();
+    this.stopping = false;
   }
 
   listDrivers() {
@@ -456,8 +461,9 @@ export class CrewEngine extends EventEmitter {
     return stored;
   }
 
-  updateAndEmitJob(jobId, patch) {
-    const updated = this.db.updateJob(jobId, patch);
+  updateAndEmitJob(jobId, patch, expectedTeam) {
+    const updated = this.db.updateJob(jobId, patch, expectedTeam);
+    if (!updated) return null;
     this.emit('job_updated', updated);
     if (
       patch.status &&
@@ -478,27 +484,34 @@ export class CrewEngine extends EventEmitter {
     this.emit('roster_updated', await this.listRoster(false));
   }
 
-  async dispatch(input) {
+  async dispatch(input, internal = {}) {
+    const team = internal.team ?? planTeam(input);
     const repoPath = path.resolve(input.repoPath);
     if (!fs.existsSync(repoPath) || !fs.statSync(repoPath).isDirectory()) {
       throw new Error(`Repository path does not exist or is not a directory: ${repoPath}`);
     }
+    if (input.allowedFiles != null && (!Array.isArray(input.allowedFiles) || input.allowedFiles.some((file) => typeof file !== 'string'))) {
+      throw new Error('Invalid allowedFiles. Expected a list of repository paths.');
+    }
 
     const allowFallback = input.allowFallback !== false;
     const memberIdInput = input.memberId || input.agent || undefined;
+    const role = input.role ?? (team?.kind === 'root' && !memberIdInput ? 'bugfix' : undefined);
     const { member, reroutedFrom, rerouteReason } = await this.selectCandidate({
       memberId: memberIdInput,
-      role: input.role,
+      role,
       allowFallback,
+      excludeIds: internal.excludeIds ?? new Set(team?.reviewerId ? [team.reviewerId] : []),
     });
 
     const gitAvailable = await isGitRepo(repoPath);
-    const requestedIsolation = input.isolation ?? (gitAvailable ? 'worktree' : 'direct');
+    const requestedIsolation = team?.kind === 'root' ? 'worktree' : input.isolation ?? (gitAvailable ? 'worktree' : 'direct');
     if (requestedIsolation === 'worktree' && !gitAvailable) {
       throw new Error(`Worktree isolation requested, but '${repoPath}' is not a git repository with a HEAD commit.`);
     }
 
-    const jobId = makeJobId();
+    if (this.stopping) throw new Error('Cannot dispatch while the crew server is stopping.');
+    const jobId = internal.id ?? makeJobId();
     const now = new Date().toISOString();
     const title =
       input.title?.trim() ||
@@ -521,13 +534,13 @@ export class CrewEngine extends EventEmitter {
       baseBranch = info.currentBranch;
     }
 
-    const permissionMode = input.permissionMode ?? member.defaultPermission ?? 'auto_edit';
+    const permissionMode = input.permissionMode ?? (team?.kind === 'root' ? 'auto_edit' : member.defaultPermission ?? 'auto_edit');
     const job = this.db.createJob({
       id: jobId,
       title,
       memberId: member.id,
       driver: member.driver,
-      requestedRole: input.role ? String(input.role).trim().toLowerCase() : null,
+      requestedRole: role ? String(role).trim().toLowerCase() : null,
       allowFallback,
       attempts: [],
       errorKind: null,
@@ -541,8 +554,9 @@ export class CrewEngine extends EventEmitter {
       model: input.model?.trim() || member.model || null,
       prompt: input.prompt,
       allowedFilesJson: input.allowedFiles ? JSON.stringify(input.allowedFiles) : null,
-      waveId: input.waveId?.trim() || null,
-      parentTitle: input.parentTitle?.trim() || null,
+      waveId: team?.kind === 'root' ? jobId : input.waveId?.trim() || null,
+      parentTitle: team?.kind === 'root' ? title : input.parentTitle?.trim() || null,
+      team,
       verifyCommand: input.verifyCommand?.trim() || null,
       status: 'queued',
       sessionId: null,
@@ -558,6 +572,11 @@ export class CrewEngine extends EventEmitter {
       updatedAt: now,
     });
 
+    if (!job) {
+      if (worktreePath) await discardWorktree(repoPath, worktreePath, branchName, true);
+      const reason = this.db.getMember(member.id)?.enabled ? 'busy (slot taken)' : 'disabled or removed';
+      throw new Error(`Crew member '${member.id}' unavailable: ${reason}.`);
+    }
     this.emit('job_updated', job);
     if (reroutedFrom) {
       this.emitAndStoreEvent(
@@ -574,12 +593,12 @@ export class CrewEngine extends EventEmitter {
     });
 
     const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
-    void this.runTurnWithFallback(jobId, input.prompt, false, timeoutSec, input.model?.trim() || null);
+    void this.launchTurn(jobId, input.prompt, false, timeoutSec, input.model?.trim() || null);
 
     return job;
   }
 
-  async resume(jobId, input) {
+  async resume(jobId, input, teamHandoff) {
     const job = this.db.getJob(jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
     if (job.status === 'queued' || job.status === 'running' || job.status === 'verifying') {
@@ -587,6 +606,9 @@ export class CrewEngine extends EventEmitter {
     }
     if (job.status === 'merged' || job.status === 'discarded') {
       throw new Error(`Cannot resume finalized job ${jobId} (status '${job.status}').`);
+    }
+    if (job.team?.kind === 'review' || (isTeamActive(job.team) && !teamHandoff)) {
+      throw new Error('Cannot resume this step while the team controls its handoff.');
     }
     if (!fs.existsSync(job.workingDir)) {
       throw new Error(`Working directory no longer exists: ${job.workingDir}`);
@@ -602,14 +624,45 @@ export class CrewEngine extends EventEmitter {
     if (input.verifyCommand !== undefined) {
       patch.verifyCommand = input.verifyCommand.trim() || null;
     }
+    if (job.team?.kind === 'root') {
+      if (!(patch.verifyCommand ?? job.verifyCommand) || patch.verifyCommand === null) {
+        throw new Error('A verification command is required for a team mission.');
+      }
+      patch.team = {
+        kind: 'root', stage: 'editing', reviewerId: job.team.reviewerId,
+        round: job.team.round + 1, repairs: teamHandoff ? job.team.repairs + 1 : 0, ownerPid: process.pid,
+      };
+      patch.verifyExitCode = null;
+      patch.verifyOutput = null;
+    }
 
-    const updated = this.updateAndEmitJob(jobId, patch);
-    this.emitAndStoreEvent(jobId, 'status', 'Resuming job with follow-up feedback');
+    const expectedTeam = teamHandoff ?? job.team ?? undefined;
+    const updated = this.updateAndEmitJob(jobId, patch, expectedTeam);
+    if (!updated) {
+      if (JSON.stringify(this.db.getJob(jobId)?.team) !== JSON.stringify(expectedTeam)) {
+        throw new Error('Cannot resume because the team stage has already changed.');
+      }
+      const reason = this.db.getMember(job.memberId)?.enabled ? 'busy (slot taken)' : 'disabled or removed';
+      throw new Error(`Cannot resume. Editor '${job.memberId}' unavailable: ${reason}.`);
+    }
+    this.emitAndStoreEvent(jobId, 'status', teamHandoff ? 'Review findings handed back to the editor.' : 'Resuming job with follow-up feedback');
 
     const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
-    void this.runTurnWithFallback(jobId, input.feedback, true, timeoutSec, null);
+    void this.launchTurn(jobId, input.feedback, true, timeoutSec, null);
 
     return updated;
+  }
+
+  async launchTurn(jobId, prompt, resumed, timeoutSec, model) {
+    try {
+      await this.runTurnWithFallback(jobId, prompt, resumed, timeoutSec, model);
+    } catch (error) {
+      if (this.stopping) return;
+      this.updateAndEmitJob(jobId, {
+        status: 'failed', errorKind: 'runtime', errorMessage: error.message, finishedAt: new Date().toISOString(),
+      });
+    }
+    await advanceTeam(this, jobId);
   }
 
   async executeSingleAttempt(jobId, member, rawPrompt, isResume, timeoutSec, modelOverride, failoverNote) {
@@ -807,6 +860,7 @@ export class CrewEngine extends EventEmitter {
     }
 
     const visited = new Set([currentMember.id]);
+    if (job.team?.reviewerId) visited.add(job.team.reviewerId);
     const attempts = Array.isArray(job.attempts) ? [...job.attempts] : [];
     let failoverNote = null;
     let effectiveModelOverride = modelOverride;
@@ -848,7 +902,7 @@ export class CrewEngine extends EventEmitter {
         });
 
         const latestJob = this.db.getJob(jobId);
-        if (latestJob?.verifyCommand) {
+        if (latestJob?.verifyCommand && latestJob.team?.kind !== 'root') {
           this.updateAndEmitJob(jobId, {
             status: 'verifying',
             exitCode: 0,
@@ -980,6 +1034,13 @@ export class CrewEngine extends EventEmitter {
     const job = this.db.getJob(jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
 
+    const teamTest = this.teamTests.get(jobId);
+    if (teamTest) {
+      teamTest.abort();
+      this.emitAndStoreEvent(jobId, 'status', 'Team verification cancellation requested');
+      return job;
+    }
+
     const execState = this.active.get(jobId);
     if (!execState) {
       if (job.status === 'queued' || job.status === 'running') {
@@ -1033,6 +1094,9 @@ export class CrewEngine extends EventEmitter {
     if (job.status === 'merged' || job.status === 'discarded') {
       throw new Error(`Job ${jobId} is already finalized ('${job.status}').`);
     }
+    if (isTeamActive(job.team) || (job.team?.kind === 'root' && input.action === 'merge' && job.team.stage !== 'ready')) {
+      throw new Error('Cannot finalize this team mission before its handoffs finish. Merge requires a passing review and verification.');
+    }
 
     if (input.action === 'discard') {
       await discardWorktree(job.repoPath, job.worktreePath, job.branchName, true);
@@ -1045,13 +1109,20 @@ export class CrewEngine extends EventEmitter {
 
     const targetBranch = job.baseBranch || 'HEAD';
     const commitMessage = input.commitMessage?.trim() || `feat(z-crew): ${job.title} (${job.id})`;
-    const mergeRes = await mergeWorktree(
-      job.repoPath,
-      job.worktreePath,
-      job.branchName,
-      targetBranch,
-      commitMessage,
-    );
+    const merging = job.team?.kind === 'root' ? { ...job.team, stage: 'merging', ownerPid: process.pid } : null;
+    if (merging && !this.updateAndEmitJob(jobId, { team: merging }, job.team)) {
+      throw new Error('Cannot merge because the team stage has already changed.');
+    }
+    let mergeRes;
+    try {
+      mergeRes = await mergeWorktree(
+        job.repoPath, job.worktreePath, job.branchName, targetBranch, commitMessage,
+        job.allowedFiles, merging?.tree,
+      );
+    } catch (error) {
+      if (merging) this.updateAndEmitJob(jobId, { team: job.team }, merging);
+      throw error;
+    }
 
     this.emitAndStoreEvent(
       jobId,
@@ -1061,11 +1132,14 @@ export class CrewEngine extends EventEmitter {
     const updated = this.updateAndEmitJob(jobId, {
       status: 'merged',
       finishedAt: job.finishedAt ?? new Date().toISOString(),
-    });
+      team: merging ? { ...merging, stage: 'ready' } : undefined,
+    }, merging ?? undefined);
     return { ...updated, mergedCommit: mergeRes.mergedCommit };
   }
 
   async shutdown() {
+    this.stopping = true;
+    for (const test of this.teamTests.values()) test.abort();
     const ids = Array.from(this.active.keys());
     await Promise.all(
       ids.map(async (id) => {

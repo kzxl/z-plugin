@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recoverTeamMissions } from './team-workflow.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '..', '..', 'public');
@@ -239,6 +240,9 @@ export async function startHttpServer(engine, options = {}) {
       fs.createReadStream(candidate).pipe(res);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (err?.code === 'WORKTREE_SCOPE') {
+        return sendJson(res, 409, { error: msg, outOfScopeFiles: err.outside });
+      }
       const status = /not found|does not exist/i.test(msg) ? 404 : /already exists|invalid|required|cannot/i.test(msg) ? 400 : 500;
       sendJson(res, status, { error: msg });
     }
@@ -254,6 +258,7 @@ export async function startHttpServer(engine, options = {}) {
     });
   });
 
+  recoverTeamMissions(engine);
   return {
     server,
     port: actualPort,

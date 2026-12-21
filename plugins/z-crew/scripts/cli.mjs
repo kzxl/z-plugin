@@ -9,6 +9,7 @@
 
 import { CrewDb, resolveDefaultDataDir } from './lib/db.mjs';
 import { CrewEngine } from './lib/crew-engine.mjs';
+import { isTeamActive } from './lib/team-workflow.mjs';
 import { startHttpServer } from './lib/http-server.mjs';
 
 function parseFlags(args) {
@@ -74,13 +75,14 @@ try {
       isolation: typeof flags.isolation === 'string' ? flags.isolation : undefined,
       permissionMode: typeof flags.permission === 'string' ? flags.permission : undefined,
       verifyCommand: typeof flags.verify === 'string' ? flags.verify : undefined,
+      team: flags.team ? { reviewerId: typeof flags.reviewer === 'string' ? flags.reviewer : undefined } : undefined,
       allowFallback: flags['no-fallback'] ? false : true,
       timeoutSec: flags.timeout ? Number(flags.timeout) : undefined,
     });
 
-    if (flags.wait) {
+    if (flags.wait || flags.team) {
       let current = engine.getJob(job.id);
-      while (current && ['queued', 'running', 'verifying'].includes(current.status)) {
+      while (current && (['queued', 'running', 'verifying'].includes(current.status) || isTeamActive(current.team))) {
         await new Promise((r) => setTimeout(r, 400));
         current = engine.getJob(job.id);
       }
@@ -106,6 +108,7 @@ try {
         '  serve [--port 4789]',
         '  roster [list|health] [--member <id>]',
         '  dispatch (--member <id> | --role <role>) --repo <path> --prompt <text> [--isolation direct|worktree] [--permission read_only|auto_edit|full] [--wait]',
+        '    --team --verify <command> [--reviewer <id>]  Run the edit, review, and test handoffs and wait for the result.',
         '  status <jobId>',
       ].join('\n'),
     );

@@ -9,6 +9,7 @@
   </head>
   <body>
     <div class="app-shell">
+      <!-- Top Game HUD (46px) -->
       <header class="topbar">
         <div class="topbar-left">
           <div class="brand-mark">
@@ -18,28 +19,34 @@
               <path d="M12 2v7"></path>
               <path d="M12 15v7"></path>
             </svg>
-            <h1 class="brand-title">Z-Crew Tactical HQ</h1>
-          </div>
-          <div class="hud-pills" aria-label="Squad telemetry">
-            <span class="hud-pill is-success"><span>Ready</span><span id="hudReady" class="hud-pill-val">0/0</span></span>
-            <span class="hud-pill is-info"><span>Active</span><span id="hudActive" class="hud-pill-val">0</span></span>
-            <span class="hud-pill is-warning"><span>Merge</span><span id="hudMerge" class="hud-pill-val">0</span></span>
+            <h1 class="brand-title">Z-Crew HQ</h1>
           </div>
           <span id="sseBadge" class="badge badge-info">Sync</span>
+          <div class="hud-counters" aria-label="Squad telemetry">
+            <span class="hud-stat is-success"><span class="hud-stat-label">Ready</span><span id="hudReady" class="hud-stat-val">0/0</span></span>
+            <span class="hud-stat is-info"><span class="hud-stat-label">Active</span><span id="hudActive" class="hud-stat-val">0</span></span>
+            <span class="hud-stat is-warning"><span class="hud-stat-label">Merge</span><span id="hudMerge" class="hud-stat-val">0</span></span>
+          </div>
         </div>
+
+        <nav class="view-switcher" role="tablist" aria-label="Primary HQ views">
+          <button id="viewBaseBtn" class="nav-tab is-active" type="button" role="tab" aria-selected="true" data-view="base">Base</button>
+          <button id="viewQuestsBtn" class="nav-tab" type="button" role="tab" aria-selected="false" data-view="quests">
+            Quests <span id="questsCountBadge" class="nav-count">0</span>
+          </button>
+          <button id="viewRosterBtn" class="nav-tab" type="button" role="tab" aria-selected="false" data-view="roster">Roster</button>
+        </nav>
+
         <div class="topbar-actions">
-          <button id="toggleFloorBtn" class="btn btn-ghost is-active" type="button" aria-pressed="true">Room</button>
-          <button id="toggleWaveDockBtn" class="btn btn-ghost is-active" type="button" aria-pressed="true">Ops <span id="opsCountBadge" class="ops-count">0</span></button>
-          <button id="toggleRosterViewBtn" class="btn btn-ghost" type="button" aria-pressed="false">Roster</button>
-          <button id="probeAllBtn" class="btn btn-ghost" type="button">Probe</button>
-          <button id="sfxToggleBtn" class="btn btn-ghost btn-icon" type="button" aria-pressed="false" aria-label="Toggle tactical sound effects" title="Toggle SFX">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <button id="probeAllBtn" class="btn btn-ghost btn-sm" type="button" title="Probe CLI binaries">Probe</button>
+          <button id="sfxToggleBtn" class="btn btn-ghost btn-icon" type="button" aria-pressed="false" aria-label="Toggle sound effects" title="Toggle SFX">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
               <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
             </svg>
           </button>
           <button id="themeToggleBtn" class="btn btn-ghost btn-icon" type="button" aria-label="Toggle color theme" title="Toggle Theme">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="4"></circle>
               <path d="M12 2v2"></path>
               <path d="M12 20v2"></path>
@@ -51,273 +58,325 @@
               <path d="m19.07 4.93-1.41 1.41"></path>
             </svg>
           </button>
-          <button id="openDispatchBtn" class="btn btn-primary" type="button">Launch Squad</button>
+          <button id="openDispatchBtn" class="btn btn-primary btn-sm" type="button">Deploy</button>
         </div>
       </header>
-
-      <!-- Interactive 2D Command Room -->
-      <section id="tacticalFloor" class="command-stage" aria-label="Command Room">
-        <svg id="roomLinksSvg" class="room-canvas-svg" aria-hidden="true">
-          <defs>
-            <pattern id="roomGrid" width="24" height="24" patternUnits="userSpaceOnUse">
-              <path d="M 24 0 L 0 0 0 24" class="room-grid-stroke"></path>
-            </pattern>
-          </defs>
-          <rect width="100%" height="100%" fill="url(#roomGrid)"></rect>
-          <g id="roomCablesLayer"></g>
-        </svg>
-
-        <div class="floor-header">
-          <div class="floor-title-row">
-            <span class="strip-label">Command Room</span>
-            <button id="clearMemberFilterBtn" class="filter-indicator" type="button" hidden>
-              <span id="clearMemberFilterLabel">Filter: all</span>
-              <span aria-hidden="true">x</span>
-            </button>
-          </div>
-          <span class="inspector-note">Drag any mission onto an operator pod to re-run, or click pod to filter</span>
-        </div>
-
-        <div class="room-layout">
-          <aside id="bossHub" class="boss-hub" aria-label="Boss Command Core">
-            <div class="boss-head">
-              <div class="boss-emblem">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 2 20 7v10l-8 5-8-5V7l8-5Z"></path>
-                  <path d="m12 8 4 2.5v4L12 17l-4-2.5v-4L12 8Z"></path>
-                </svg>
-              </div>
-              <div class="min-w-0">
-                <div class="boss-title">HQ Core</div>
-                <div id="bossSub" class="boss-sub">0 active / 0 merge</div>
-              </div>
-            </div>
-            <div id="hqIntakeFeed" class="hq-intake-feed" aria-label="Incoming orders"></div>
-            <button id="hqMergeBeacon" class="hq-merge-beacon" type="button" hidden>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="18" cy="18" r="3"></circle>
-                <circle cx="6" cy="6" r="3"></circle>
-                <path d="M6 21V9a9 9 0 0 0 9 9"></path>
-              </svg>
-              <span id="hqMergeBeaconLabel">0 Ready Merge</span>
-            </button>
-            <div class="boss-actions">
-              <button id="bossBatchBtn" class="btn btn-primary btn-sm w-full" type="button">Batch Squad</button>
-              <button id="addMemberBtn" class="btn btn-default btn-sm w-full" type="button">Recruit</button>
-            </div>
-          </aside>
-
-          <div id="operatorGrid" class="station-grid"></div>
-        </div>
-        <svg id="roomOverlaySvg" class="room-overlay-svg" aria-hidden="true">
-          <g id="roomFailoverLayer"></g>
-          <g id="roomLabelsLayer"></g>
-          <g id="roomPacketsLayer"></g>
-        </svg>
-      </section>
-
-      <!-- Live Operation / Wave Split Tree -->
-      <section id="waveDock" class="wave-dock" aria-label="Active Mission Split Tree" hidden>
-        <div class="wave-dock-header">
-          <div class="wave-dock-left">
-            <span class="strip-label">Mission Split Tree</span>
-            <div id="waveSelector" class="wave-selector" role="tablist" aria-label="Recent operations"></div>
-          </div>
-          <button id="waveFilterToggleBtn" class="btn btn-ghost btn-sm" type="button" aria-pressed="false">Filter Board</button>
-        </div>
-        <div class="wave-tree-stage">
-          <div id="waveRootCard" class="wave-root"></div>
-          <div class="wave-fork-connector" aria-hidden="true"></div>
-          <div id="waveSliceGrid" class="wave-slices"></div>
-        </div>
-      </section>
-
-      <!-- Quick 1-Line RTS Command Bar -->
-      <form id="quickCommandBar" class="quick-bar" aria-label="Quick command bar">
-        <span class="strip-label">Quick</span>
-        <div id="quickTargets" class="quick-targets" role="group" aria-label="Target operators"></div>
-        <select id="quickRoleSelect" class="select quick-role" aria-label="Auto-route role when no operator is selected"></select>
-        <input id="quickRepoInput" class="input quick-repo" type="text" placeholder="Repo path..." aria-label="Quick repository path" />
-        <input id="quickPromptInput" class="input quick-prompt" type="text" placeholder="Type mission order and press Enter to deploy..." aria-label="Quick mission prompt" />
-        <select id="quickIsoSelect" class="select quick-iso" aria-label="Isolation mode">
-          <option value="worktree">worktree</option>
-          <option value="direct">direct</option>
-        </select>
-        <button id="quickDeployBtn" class="btn btn-primary btn-sm" type="submit">Deploy</button>
-      </form>
 
       <div id="errorBar" class="infobar" role="alert" hidden>
         <span id="errorBarText">Unable to load Z-Crew HQ state.</span>
         <button id="retryLoadBtn" class="btn btn-default btn-sm" type="button">Retry</button>
       </div>
 
-      <!-- Primary Split Combat Inspector View -->
-      <div id="viewJobs" class="view-panel">
-        <main class="workspace">
-          <section class="pane" aria-label="Mission Board">
-            <div class="pane-toolbar">
-              <div class="segmented" role="tablist" aria-label="Filter missions by status">
+      <!-- Main Viewport Area (fills remaining 100vh) -->
+      <div class="hq-viewport">
+        <!-- View 1: Base Command Floor (full viewport) -->
+        <section id="viewBase" class="base-view" aria-label="Base Command Floor">
+          <div id="commandFloor" class="command-floor">
+            <svg id="roomLinksSvg" class="room-canvas-svg" aria-hidden="true">
+              <defs>
+                <pattern id="roomGrid" width="28" height="28" patternUnits="userSpaceOnUse">
+                  <path d="M 28 0 L 0 0 0 28" class="room-grid-stroke"></path>
+                </pattern>
+              </defs>
+              <rect width="100%" height="100%" fill="url(#roomGrid)"></rect>
+              <g id="roomCablesLayer"></g>
+            </svg>
+
+            <div class="floor-stage">
+              <div class="floor-topbar">
+                <div class="floor-topbar-left">
+                  <button id="toggleTrackerBtn" class="btn btn-hud btn-sm" type="button" aria-pressed="true">Quests</button>
+                  <button id="clearMemberFilterBtn" class="filter-chip" type="button" hidden>
+                    <span id="clearMemberFilterLabel">Filter</span>
+                    <span aria-hidden="true">×</span>
+                  </button>
+                </div>
+                <span class="floor-hint">Select an avatar to assign a mission. Shift+click to build a squad.</span>
+              </div>
+
+              <div class="room-layout">
+                <aside id="bossHub" class="boss-hub" aria-label="HQ Command Core">
+                  <div class="boss-head">
+                    <div class="boss-emblem">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 2 20 7v10l-8 5-8-5V7l8-5Z"></path>
+                        <path d="m12 8 4 2.5v4L12 17l-4-2.5v-4L12 8Z"></path>
+                      </svg>
+                    </div>
+                    <div class="min-w-0">
+                      <div class="boss-title">HQ Core</div>
+                      <div id="bossSub" class="boss-sub">0 active · 0 merge</div>
+                    </div>
+                  </div>
+                  <div id="hqIntakeFeed" class="hq-intake-feed" aria-label="Recent orders"></div>
+                  <button id="hqMergeBeacon" class="hq-merge-beacon" type="button" hidden>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="18" cy="18" r="3"></circle>
+                      <circle cx="6" cy="6" r="3"></circle>
+                      <path d="M6 21V9a9 9 0 0 0 9 9"></path>
+                    </svg>
+                    <span id="hqMergeBeaconLabel">0 Ready to Merge</span>
+                  </button>
+                  <button id="bossTeamBtn" class="btn btn-primary btn-sm" type="button">Team Mission</button>
+                  <div class="boss-actions">
+                    <button id="bossBatchBtn" class="btn btn-primary btn-sm flex-1" type="button">Squad Batch</button>
+                    <button id="addMemberBtn" class="btn btn-default btn-sm flex-1" type="button">Recruit</button>
+                  </div>
+                </aside>
+
+                <div id="operatorGrid" class="station-grid"></div>
+              </div>
+            </div>
+
+            <svg id="roomOverlaySvg" class="room-overlay-svg" aria-hidden="true">
+              <g id="roomFailoverLayer"></g>
+              <g id="roomLabelsLayer"></g>
+              <g id="roomPacketsLayer"></g>
+            </svg>
+            <div id="roomFxLayer" class="room-fx-layer" aria-hidden="true"></div>
+          </div>
+
+          <!-- Floating Collapsible Left Quest Tracker -->
+          <aside id="questTracker" class="quest-tracker" aria-label="Quest Tracker">
+            <div class="tracker-head">
+              <span class="strip-label">Quest Tracker</span>
+              <div class="row-actions">
+                <button id="trackerOpenQuestsBtn" class="btn btn-ghost btn-sm" type="button">All</button>
+                <button id="closeTrackerBtn" class="btn btn-ghost btn-icon-sm" type="button" aria-label="Collapse quest tracker" title="Collapse">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m15 18-6-6 6-6"></path>
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <div id="trackerBody" class="tracker-body"></div>
+          </aside>
+
+          <!-- Floating Bottom RTS Command Dock -->
+          <form id="commandDock" class="command-dock" aria-label="Quick RTS command dock">
+            <div class="dock-row-top">
+              <div id="quickTargets" class="quick-targets" role="group" aria-label="Target operators"></div>
+              <select id="quickRoleSelect" class="select dock-select" aria-label="Auto-route role"></select>
+              <div class="repo-picker">
+                <button id="repoPickerBtn" class="btn btn-default btn-sm repo-picker-btn" type="button" aria-expanded="false" aria-haspopup="dialog">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path>
+                  </svg>
+                  <span id="repoPickerLabel" class="repo-picker-label">Set repo</span>
+                </button>
+                <div id="repoPopover" class="repo-popover" role="dialog" aria-label="Select repository path" hidden>
+                  <label class="form-field">
+                    <span class="form-label">Repository Path</span>
+                    <input id="quickRepoInput" class="input input-sm" type="text" placeholder="E:\path\to\repo" autocomplete="off" />
+                  </label>
+                  <div id="recentReposList" class="recent-repos-list"></div>
+                </div>
+              </div>
+              <select id="quickIsoSelect" class="select dock-select" aria-label="Isolation mode">
+                <option value="worktree">worktree</option>
+                <option value="direct">direct</option>
+              </select>
+            </div>
+            <div class="dock-row-bottom">
+              <input id="quickPromptInput" class="input dock-prompt" type="text" placeholder="Enter a mission or select an operator on the map…" aria-label="Quick mission prompt" />
+              <button id="quickDeployBtn" class="btn btn-primary btn-sm" type="submit">Deploy</button>
+            </div>
+            <p id="quickMissionStatus" class="dock-mission-status" role="status" hidden></p>
+          </form>
+        </section>
+
+        <!-- View 2: Full-Height Quests History Table -->
+        <section id="viewQuests" class="full-view" aria-label="Quests Board" hidden>
+          <div class="pane-toolbar">
+            <div class="toolbar-left">
+              <div class="segmented" role="tablist" aria-label="Filter quests by status">
                 <button class="seg-btn is-active" type="button" data-status="all">All</button>
                 <button class="seg-btn" type="button" data-status="active">Active</button>
                 <button class="seg-btn" type="button" data-status="ready_merge">Merge</button>
                 <button class="seg-btn" type="button" data-status="completed">Done</button>
                 <button class="seg-btn" type="button" data-status="failed">Failed</button>
               </div>
-              <input
-                id="searchInput"
-                class="input input-compact"
-                type="search"
-                placeholder="Search missions..."
-                aria-label="Filter missions by title or ID"
-              />
+              <button id="clearWaveFilterBtn" class="filter-chip" type="button" hidden>
+                <span id="clearWaveFilterLabel">Wave</span>
+                <span aria-hidden="true">×</span>
+              </button>
+              <button id="clearQuestsMemberBtn" class="filter-chip" type="button" hidden>
+                <span id="clearQuestsMemberLabel">Operator</span>
+                <span aria-hidden="true">×</span>
+              </button>
             </div>
+            <input id="searchInput" class="input input-compact" type="search" placeholder="Search quests..." aria-label="Search quests by title or ID" />
+          </div>
 
-            <div id="loadingSkeleton" class="skeleton-list" aria-busy="true">
-              <div class="skeleton-row"></div>
-              <div class="skeleton-row"></div>
-              <div class="skeleton-row"></div>
-              <div class="skeleton-row"></div>
-            </div>
+          <div id="loadingSkeleton" class="skeleton-list" aria-busy="true">
+            <div class="skeleton-row"></div>
+            <div class="skeleton-row"></div>
+            <div class="skeleton-row"></div>
+            <div class="skeleton-row"></div>
+            <div class="skeleton-row"></div>
+          </div>
 
-            <div id="emptyState" class="state-panel" hidden>
-              <svg class="state-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="3" y="4" width="18" height="16" rx="2"></rect>
-                <path d="M7 9h10"></path>
-                <path d="M7 13h6"></path>
-              </svg>
-              <p id="emptyStateText" class="m-0">No missions launched yet.</p>
-              <button id="emptyActionBtn" class="btn btn-default" type="button">Launch Squad</button>
-            </div>
+          <div id="emptyState" class="state-panel" hidden>
+            <svg class="state-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+              <path d="M7 9h10"></path>
+              <path d="M7 13h6"></path>
+            </svg>
+            <p id="emptyStateText" class="m-0">No missions launched yet.</p>
+            <button id="emptyActionBtn" class="btn btn-default btn-sm" type="button">Launch Squad</button>
+          </div>
 
-            <div id="jobsTableWrap" class="table-wrap" hidden>
-              <table class="jobs-table">
-                <thead>
-                  <tr>
-                    <th class="table-col-id">ID</th>
-                    <th>Mission</th>
-                    <th class="table-col-member">Operator</th>
-                    <th class="table-col-pipe">Pipe</th>
-                    <th class="table-col-status">Status</th>
-                    <th class="col-num table-col-num-sm">Files</th>
-                    <th class="col-num table-col-num-md">Time</th>
-                  </tr>
-                </thead>
-                <tbody id="jobsTbody"></tbody>
-              </table>
-            </div>
-          </section>
+          <div id="jobsTableWrap" class="table-wrap" hidden>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="col-id">ID</th>
+                  <th>Mission</th>
+                  <th class="col-wave">Wave</th>
+                  <th class="col-member">Operator</th>
+                  <th class="col-pipe">Pipe</th>
+                  <th class="col-status">Status</th>
+                  <th class="col-num col-sm">Files</th>
+                  <th class="col-num col-md">Time</th>
+                </tr>
+              </thead>
+              <tbody id="jobsTbody"></tbody>
+            </table>
+          </div>
+        </section>
 
-          <section class="pane" aria-label="Combat Inspector">
-            <div id="inspectorEmpty" class="inspector-empty">
-              <p class="m-0">Select a mission or click an active operator pod to inspect the 4-stage pipeline, timeline cards, failover arc, and color-coded diff.</p>
-            </div>
-
-            <div id="inspectorBody" class="inspector-body" hidden>
-              <div class="inspector-header">
-                <div class="min-w-0">
-                  <h2 id="inspTitle" class="inspector-title">Mission Title</h2>
-                  <div id="inspMeta" class="inspector-meta"></div>
-                </div>
-                <div class="inspector-actions">
-                  <button id="mergeJobBtn" class="btn btn-primary btn-sm" type="button" hidden>Merge Branch</button>
-                  <span id="finalizeDivider" class="action-divider" aria-hidden="true" hidden></span>
-                  <button id="cancelJobBtn" class="btn btn-danger btn-sm" type="button" hidden>Abort</button>
-                  <button id="discardJobBtn" class="btn btn-danger btn-sm" type="button" hidden>Discard</button>
-                </div>
-              </div>
-
-              <div id="missionStepper" class="mission-stepper" aria-label="Mission pipeline stages"></div>
-
-              <div class="tab-strip" role="tablist">
-                <button class="tab-btn is-active" type="button" data-tab="stream">Timeline</button>
-                <button class="tab-btn" type="button" data-tab="diff">Git Diff</button>
-                <button class="tab-btn" type="button" data-tab="brief">Mission Brief</button>
-              </div>
-
-              <div id="tabStream" class="tab-panel">
-                <div class="timeline-toolbar">
-                  <div class="tl-filter-group" role="tablist" aria-label="Filter timeline events">
-                    <button class="tl-filter-btn is-active" type="button" data-timeline-kind="all">All</button>
-                    <button class="tl-filter-btn" type="button" data-timeline-kind="message">Msg</button>
-                    <button class="tl-filter-btn" type="button" data-timeline-kind="tool_call">Tools</button>
-                    <button class="tl-filter-btn" type="button" data-timeline-kind="verify">Verify</button>
-                    <button class="tl-filter-btn" type="button" data-timeline-kind="error">Error</button>
-                    <button class="tl-filter-btn" type="button" data-timeline-kind="fallback">Fallback</button>
-                  </div>
-                  <button id="followTailBtn" class="btn btn-ghost btn-sm is-active" type="button" aria-pressed="true">Follow Tail</button>
-                </div>
-                <div id="inspAttemptsBox" class="failover-chain" hidden></div>
-                <div id="inspSummaryBox" class="summary-box" hidden></div>
-                <div id="eventList" class="timeline-list"></div>
-              </div>
-
-              <div id="tabDiff" class="tab-panel" hidden>
-                <div class="diff-toolbar">
-                  <span id="diffFilesInfo" class="inspector-note"></span>
-                  <div class="row-actions">
-                    <button id="copyDiffBtn" class="btn btn-default btn-sm" type="button">Copy Diff</button>
-                    <button id="reloadDiffBtn" class="btn btn-default btn-sm" type="button">Reload Diff</button>
-                  </div>
-                </div>
-                <div id="diffOutput" class="diff-viewer">
-                  <div class="diff-empty">No diff loaded.</div>
-                </div>
-              </div>
-
-              <div id="tabBrief" class="tab-panel" hidden>
-                <pre id="briefOutput" class="code-block"></pre>
-              </div>
-
-              <form id="resumeForm" class="resume-bar">
-                <textarea
-                  id="resumeInput"
-                  class="textarea flex-1"
-                  rows="2"
-                  placeholder="Send tactical feedback to resume this mission..."
-                  aria-label="Follow-up feedback"
-                ></textarea>
-                <button id="resumeBtn" class="btn btn-primary" type="submit">Resume</button>
-              </form>
-            </div>
-          </section>
-        </main>
-      </div>
-
-      <!-- Dense Roster Management Table View -->
-      <div id="viewRoster" class="view-panel" hidden>
-        <section class="roster-pane" aria-label="Roster Table">
+        <!-- View 3: Full-Height Roster Matrix Table -->
+        <section id="viewRoster" class="full-view" aria-label="Operator Roster Matrix" hidden>
           <div class="pane-toolbar">
             <span class="strip-label">Operator Roster Matrix</span>
             <div class="row-actions">
               <button id="rosterRefreshBtn" class="btn btn-default btn-sm" type="button">Refresh PATH</button>
-              <button id="rosterAddBtn" class="btn btn-primary btn-sm" type="button">Recruit Operator</button>
+              <button id="rosterAddBtn" class="btn btn-primary btn-sm" type="button">Recruit</button>
             </div>
           </div>
 
           <div id="rosterEmptyState" class="state-panel" hidden>
             <p class="m-0">No operators configured.</p>
-            <button id="rosterEmptyAddBtn" class="btn btn-default" type="button">Recruit Operator</button>
+            <button id="rosterEmptyAddBtn" class="btn btn-default btn-sm" type="button">Recruit</button>
           </div>
 
           <div id="rosterTableWrap" class="table-wrap">
-            <table class="jobs-table">
+            <table class="data-table">
               <thead>
                 <tr>
-                  <th class="table-col-member">ID</th>
-                  <th class="table-col-member">Driver</th>
+                  <th class="col-member">ID</th>
+                  <th class="col-member">Driver</th>
                   <th>Roles</th>
-                  <th class="table-col-member">Model</th>
-                  <th class="table-col-num-md col-num">RPG</th>
-                  <th class="table-col-num-sm col-num">Load</th>
-                  <th class="table-col-member">Fallback</th>
-                  <th class="table-col-status">State</th>
-                  <th class="table-col-actions">Actions</th>
+                  <th class="col-model">Model</th>
+                  <th class="col-rpg">Rank &amp; Stats</th>
+                  <th class="col-num col-sm">Verify</th>
+                  <th class="col-num col-sm">Load</th>
+                  <th class="col-member">Fallback</th>
+                  <th class="col-status">State</th>
+                  <th class="col-actions">Actions</th>
                 </tr>
               </thead>
               <tbody id="rosterTbody"></tbody>
             </table>
           </div>
         </section>
+
+        <!-- Slide-Over Resizable Tactical Inspector Drawer -->
+        <aside id="inspectorDrawer" class="inspector-drawer" aria-label="Mission Inspector" hidden>
+          <div id="drawerResizeHandle" class="drawer-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize inspector drawer"></div>
+          <div class="drawer-inner">
+            <div class="inspector-header">
+              <div class="min-w-0 flex-1">
+                <h2 id="inspTitle" class="inspector-title">Mission Title</h2>
+                <div id="inspMeta" class="inspector-meta"></div>
+              </div>
+              <div class="inspector-actions">
+                <button id="mergeJobBtn" class="btn btn-primary btn-sm" type="button" hidden>Merge</button>
+                <span id="finalizeDivider" class="action-divider" aria-hidden="true" hidden></span>
+                <button id="cancelJobBtn" class="btn btn-danger btn-sm" type="button" hidden>Abort</button>
+                <button id="discardJobBtn" class="btn btn-danger btn-sm" type="button" hidden>Discard</button>
+                <button id="expandDrawerBtn" class="btn btn-ghost btn-icon-sm" type="button" aria-pressed="false" aria-label="Expand inspector fullscreen" title="Expand">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M15 3h6v6"></path>
+                    <path d="M9 21H3v-6"></path>
+                    <path d="m21 3-7 7"></path>
+                    <path d="m3 21 7-7"></path>
+                  </svg>
+                </button>
+                <button id="closeDrawerBtn" class="btn btn-ghost btn-icon-sm" type="button" aria-label="Close inspector" title="Close (Esc)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M18 6 6 18"></path>
+                    <path d="m6 6 12 12"></path>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="missionStepper" class="mission-stepper" aria-label="Mission pipeline stages"></div>
+            <p id="teamStageNote" class="inspector-note team-stage-note" role="status" hidden></p>
+            <div id="inspAttemptsBox" class="failover-chain" hidden></div>
+
+            <div class="tab-strip" role="tablist">
+              <button class="tab-btn is-active" type="button" role="tab" data-tab="stream">Stream</button>
+              <button class="tab-btn" type="button" role="tab" data-tab="diff">Git Diff</button>
+              <button class="tab-btn" type="button" role="tab" data-tab="verify">Verify</button>
+              <button class="tab-btn" type="button" role="tab" data-tab="brief">Brief</button>
+            </div>
+
+            <div id="tabStream" class="tab-panel">
+              <div class="stream-toolbar">
+                <div class="tl-filter-group" role="tablist" aria-label="Filter stream events">
+                  <button class="tl-filter-btn is-active" type="button" data-timeline-kind="all">All</button>
+                  <button class="tl-filter-btn" type="button" data-timeline-kind="message">Msg</button>
+                  <button class="tl-filter-btn" type="button" data-timeline-kind="tool_call">Tools</button>
+                  <button class="tl-filter-btn" type="button" data-timeline-kind="verify">Verify</button>
+                  <button class="tl-filter-btn" type="button" data-timeline-kind="error">Error</button>
+                  <button class="tl-filter-btn" type="button" data-timeline-kind="fallback">Failover</button>
+                </div>
+                <div class="row-actions">
+                  <input id="streamSearchInput" class="input stream-search" type="search" placeholder="Filter text..." aria-label="Filter stream events text" />
+                  <button id="streamModeBtn" class="btn btn-ghost btn-sm" type="button" title="Toggle compact log vs card view">Cards</button>
+                  <button id="followTailBtn" class="btn btn-ghost btn-sm is-active" type="button" aria-pressed="true">Tail</button>
+                </div>
+              </div>
+              <div id="inspSummaryBox" class="summary-box" hidden></div>
+              <div id="eventList" class="stream-list is-compact"></div>
+            </div>
+
+            <div id="tabDiff" class="tab-panel" hidden>
+              <div class="diff-toolbar">
+                <div class="row-actions min-w-0">
+                  <span id="diffFilesInfo" class="inspector-note"></span>
+                  <span id="diffScopeBadge" class="badge badge-warning" hidden>Out of Scope</span>
+                </div>
+                <div class="row-actions">
+                  <button id="diffExpandAllBtn" class="btn btn-ghost btn-sm" type="button">Expand All</button>
+                  <button id="diffCollapseAllBtn" class="btn btn-ghost btn-sm" type="button">Collapse</button>
+                  <button id="copyDiffBtn" class="btn btn-default btn-sm" type="button">Copy</button>
+                  <button id="reloadDiffBtn" class="btn btn-default btn-sm" type="button">Reload</button>
+                </div>
+              </div>
+              <div id="diffFileJump" class="diff-file-jump" hidden></div>
+              <div id="diffOutput" class="diff-viewer">
+                <div class="diff-empty">No diff loaded.</div>
+              </div>
+            </div>
+
+            <div id="tabVerify" class="tab-panel" hidden>
+              <div id="verifyPanel" class="verify-panel"></div>
+            </div>
+
+            <div id="tabBrief" class="tab-panel" hidden>
+              <div id="briefMetaGrid" class="brief-meta-grid"></div>
+              <pre id="briefOutput" class="code-block"></pre>
+            </div>
+
+            <form id="resumeForm" class="resume-bar">
+              <textarea id="resumeInput" class="textarea flex-1" rows="2" placeholder="Send tactical feedback to resume (Ctrl+Enter)..." aria-label="Follow-up feedback"></textarea>
+              <button id="resumeBtn" class="btn btn-primary btn-sm" type="submit">Resume</button>
+            </form>
+          </div>
+        </aside>
       </div>
     </div>
 
@@ -329,8 +388,9 @@
           <div class="segmented" role="tablist" aria-label="Dispatch mode">
             <button id="modeSingleBtn" class="seg-btn is-active" type="button" data-mode="single">Single</button>
             <button id="modeBatchBtn" class="seg-btn" type="button" data-mode="batch">Squad Batch</button>
+            <button id="modeTeamBtn" class="seg-btn" type="button" data-mode="team">Team</button>
           </div>
-          <button id="closeDispatchBtn" class="btn btn-ghost btn-icon" type="button" aria-label="Close modal">
+          <button id="closeDispatchBtn" class="btn btn-ghost btn-icon-sm" type="button" aria-label="Close dispatch modal">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M18 6 6 18"></path>
               <path d="m6 6 12 12"></path>
@@ -342,7 +402,7 @@
             <div class="form-grid">
               <label class="form-field form-col-span-2">
                 <span class="form-label">Repository Path</span>
-                <input id="dispRepoPath" class="input" type="text" required placeholder="E:\00.ERP\ERP" />
+                <input id="dispRepoPath" class="input" type="text" required placeholder="E:\path\to\repo" />
               </label>
               <label class="form-field">
                 <span class="form-label">Isolation</span>
@@ -377,12 +437,16 @@
                 <input id="dispTitle" class="input" type="text" placeholder="Short mission title" />
               </label>
               <label class="form-field">
-                <span class="form-label">Verify Command (optional)</span>
+                <span id="dispVerifyLabel" class="form-label">Verify Command (optional)</span>
                 <input id="dispVerify" class="input" type="text" placeholder="npm test" />
+              </label>
+              <label id="teamReviewerField" class="form-field form-col-span-2" hidden>
+                <span class="form-label">Independent Reviewer</span>
+                <select id="dispReviewer" class="select"></select>
               </label>
               <label class="form-field form-col-span-2">
                 <span class="form-label">Allowed Files (comma-separated, optional)</span>
-                <input id="dispAllowedFiles" class="input" type="text" placeholder="src/foo.mjs, test/foo.test.mjs" />
+                <input id="dispAllowedFiles" class="input" type="text" placeholder="src/foo.mjs, test/" />
               </label>
               <label class="form-field form-col-span-2">
                 <span class="form-label">Mission Prompt</span>
@@ -392,10 +456,10 @@
 
             <div id="batchModeFields" hidden>
               <label class="form-field">
-                <span class="form-label">Operation / Wave Title (optional)</span>
-                <input id="batchWaveTitle" class="input" type="text" placeholder="e.g. Refactor Auth & UI (groups slices into one Mission Tree)" />
+                <span class="form-label">Wave Title (optional)</span>
+                <input id="batchWaveTitle" class="input" type="text" placeholder="e.g. Refactor Auth & UI" />
               </label>
-              <div class="floor-header">
+              <div class="batch-head">
                 <span class="strip-label">Parallel Worktree Slices</span>
                 <button id="addBatchSliceBtn" class="btn btn-default btn-sm" type="button">Add Slice</button>
               </div>
@@ -410,9 +474,9 @@
             <p id="dispatchError" class="form-error" hidden></p>
           </div>
           <div class="modal-footer">
-            <button id="cancelDispatchBtn" class="btn btn-default" type="button">Cancel</button>
+            <button id="cancelDispatchBtn" class="btn btn-default btn-sm" type="button">Cancel</button>
             <div class="footer-right">
-              <button id="submitDispatchBtn" class="btn btn-primary" type="submit">Launch Mission</button>
+              <button id="submitDispatchBtn" class="btn btn-primary btn-sm" type="submit">Launch Mission</button>
             </div>
           </div>
         </form>
@@ -424,7 +488,7 @@
       <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="memberModalTitle">
         <div class="modal-header">
           <h2 id="memberModalTitle" class="modal-title">Recruit Operator</h2>
-          <button id="closeMemberBtn" class="btn btn-ghost btn-icon" type="button" aria-label="Close modal">
+          <button id="closeMemberBtn" class="btn btn-ghost btn-icon-sm" type="button" aria-label="Close operator modal">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M18 6 6 18"></path>
               <path d="m6 6 12 12"></path>
@@ -496,10 +560,10 @@
             <p id="memberError" class="form-error" hidden></p>
           </div>
           <div class="modal-footer">
-            <button id="deleteMemberModalBtn" class="btn btn-danger" type="button" hidden>Dismiss</button>
+            <button id="deleteMemberModalBtn" class="btn btn-danger btn-sm" type="button" hidden>Dismiss</button>
             <div class="footer-right">
-              <button id="cancelMemberBtn" class="btn btn-default" type="button">Cancel</button>
-              <button id="submitMemberBtn" class="btn btn-primary" type="submit">Save Operator</button>
+              <button id="cancelMemberBtn" class="btn btn-default btn-sm" type="button">Cancel</button>
+              <button id="submitMemberBtn" class="btn btn-primary btn-sm" type="submit">Save Operator</button>
             </div>
           </div>
         </form>
@@ -519,14 +583,14 @@
         </div>
         <div class="modal-footer">
           <div class="footer-right">
-            <button id="confirmCancelBtn" class="btn btn-default" type="button">Cancel</button>
-            <button id="confirmOkBtn" class="btn btn-danger" type="button">Confirm</button>
+            <button id="confirmCancelBtn" class="btn btn-default btn-sm" type="button">Cancel</button>
+            <button id="confirmOkBtn" class="btn btn-danger btn-sm" type="button">Confirm</button>
           </div>
         </div>
       </div>
     </div>
 
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-    <script src="/app.js"></script>
+    <script type="module" src="/app.js"></script>
   </body>
 </html>

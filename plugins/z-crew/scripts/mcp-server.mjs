@@ -156,7 +156,7 @@ const TOOLS = [
   },
   {
     name: 'zcrew_dispatch',
-    description: 'Dispatch a task asynchronously to a specific crew member or auto-route by role with git worktree isolation and automatic fallback.',
+    description: 'Dispatch a task asynchronously. Pass team: {} and a verifyCommand for automatic edit, independent review, and test handoffs.',
     inputSchema: {
       type: 'object',
       required: ['repoPath', 'prompt'],
@@ -174,6 +174,11 @@ const TOOLS = [
         waveId: { type: 'string', description: 'Optional wave/operation ID grouping parallel delegated slices into one Mission Tree.' },
         parentTitle: { type: 'string', description: 'Optional parent operation title displayed at HQ when splitting a task across parallel workers.' },
         verifyCommand: { type: 'string' },
+        team: {
+          type: 'object',
+          description: 'Run the complete team mission. The reviewer is separate from every editor. A verification command is required.',
+          properties: { reviewerId: { type: 'string', description: 'Reviewer ID. Omit to select an available agent with the review role.' } },
+        },
         allowFallback: { type: 'boolean', description: 'Automatically fail over on quota/auth/sandbox/runtime errors (default: true).' },
         timeoutSec: { type: 'integer', minimum: 10, maximum: 3600 },
       },
@@ -284,6 +289,7 @@ async function callTool(name, args = {}) {
         workingDir: job.workingDir,
         waveId: job.waveId,
         parentTitle: job.parentTitle,
+        team: job.team,
         dashboardUrl: `${baseUrl}/?job=${job.id}`,
       };
     }
@@ -305,6 +311,7 @@ async function callTool(name, args = {}) {
         requestedRole: data.job.requestedRole,
         waveId: data.job.waveId,
         parentTitle: data.job.parentTitle,
+        team: data.job.team,
         allowedFiles: data.job.allowedFiles,
         status: data.job.status,
         branchName: data.job.branchName,

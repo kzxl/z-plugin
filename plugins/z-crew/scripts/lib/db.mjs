@@ -157,6 +157,7 @@ function mapJobRow(row) {
     allowedFiles: safeParseJson(row.allowed_files_json, []),
     waveId: row.wave_id ? String(row.wave_id) : null,
     parentTitle: row.parent_title ? String(row.parent_title) : null,
+    team: safeParseJson(row.team_json, null),
     verifyCommand: row.verify_command ? String(row.verify_command) : null,
     status: String(row.status),
     sessionId: row.session_id ? String(row.session_id) : null,
@@ -236,6 +237,7 @@ export class CrewDb {
         allowed_files_json TEXT,
         wave_id TEXT,
         parent_title TEXT,
+        team_json TEXT,
         verify_command TEXT,
         status TEXT NOT NULL,
         session_id TEXT,
@@ -272,6 +274,7 @@ export class CrewDb {
     );
     if (!jobCols.has('wave_id')) this.db.exec('ALTER TABLE jobs ADD COLUMN wave_id TEXT');
     if (!jobCols.has('parent_title')) this.db.exec('ALTER TABLE jobs ADD COLUMN parent_title TEXT');
+    if (!jobCols.has('team_json')) this.db.exec('ALTER TABLE jobs ADD COLUMN team_json TEXT');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_jobs_wave ON jobs(wave_id)');
   }
 
@@ -439,21 +442,22 @@ export class CrewDb {
   }
 
   createJob(job) {
-    this.db
+    const inserted = this.db
       .prepare(`
         INSERT INTO jobs (
           id, title, member_id, driver, requested_role, allow_fallback, attempts_json, error_kind,
           repo_path, working_dir, worktree_path, branch_name, base_branch,
-          isolation, permission_mode, model, prompt, allowed_files_json, wave_id, parent_title, verify_command,
+          isolation, permission_mode, model, prompt, allowed_files_json, wave_id, parent_title, team_json, verify_command,
           status, session_id, summary, error_message, exit_code, verify_exit_code, verify_output,
           changed_files_count, created_at, started_at, finished_at, updated_at
-        ) VALUES (
+        ) SELECT
           ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?
-        )
+        WHERE (SELECT COUNT(*) FROM jobs WHERE member_id = ? AND status IN ('queued', 'running', 'verifying'))
+           < (SELECT max_concurrency FROM crew_members WHERE id = ? AND enabled = 1)
       `)
       .run(
         job.id,
@@ -476,6 +480,7 @@ export class CrewDb {
         job.allowedFilesJson ?? null,
         job.waveId ?? null,
         job.parentTitle ?? null,
+        job.team ? JSON.stringify(job.team) : null,
         job.verifyCommand ?? null,
         job.status,
         job.sessionId ?? null,
@@ -489,11 +494,13 @@ export class CrewDb {
         job.startedAt ?? null,
         job.finishedAt ?? null,
         job.updatedAt,
+        job.memberId,
+        job.memberId,
       );
-    return this.getJob(job.id);
+    return inserted.changes ? this.getJob(job.id) : null;
   }
 
-  updateJob(id, patch) {
+  updateJob(id, patch, expectedTeam) {
     const columnMap = {
       title: 'title',
       memberId: 'member_id',
@@ -541,6 +548,11 @@ export class CrewDb {
         values.push(JSON.stringify(value));
         continue;
       }
+      if (key === 'team') {
+        sets.push('team_json = ?');
+        values.push(value ? JSON.stringify(value) : null);
+        continue;
+      }
       const col = columnMap[key];
       if (!col) continue;
       sets.push(`${col} = ?`);
@@ -554,7 +566,14 @@ export class CrewDb {
 
     if (sets.length > 0) {
       values.push(id);
-      this.db.prepare(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+      const compareTeam = expectedTeam !== undefined;
+      if (compareTeam) values.push(JSON.stringify(expectedTeam));
+      const editorSlot = compareTeam && patch.status === 'queued' ? ` AND (
+        SELECT COUNT(*) FROM jobs AS active WHERE active.member_id = jobs.member_id
+        AND active.status IN ('queued', 'running', 'verifying')
+      ) < (SELECT max_concurrency FROM crew_members WHERE id = jobs.member_id AND enabled = 1)` : '';
+      const result = this.db.prepare(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?${compareTeam ? ' AND team_json = ?' : ''}${editorSlot}`).run(...values);
+      if (compareTeam && !result.changes) return null;
     }
 
     const updated = this.getJob(id);
@@ -565,6 +584,12 @@ export class CrewDb {
   getJob(id) {
     const row = this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
     return row ? mapJobRow(row) : null;
+  }
+
+  listActiveTeamMissions() {
+    return this.db.prepare(`SELECT * FROM jobs WHERE team_json IS NOT NULL
+      AND json_extract(team_json, '$.kind') = 'root'
+      AND json_extract(team_json, '$.stage') IN ('editing', 'reviewing', 'testing', 'merging')`).all().map(mapJobRow);
   }
 
   listJobs(filter = {}) {

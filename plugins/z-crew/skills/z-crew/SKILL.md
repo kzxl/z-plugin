@@ -34,10 +34,13 @@ Coordinate heterogeneous CLI coding agents as a dynamic, resilient crew with zer
 
 ## CLI & Dashboard
 
+For one mission that the crew should carry through automatically, submit `zcrew_dispatch` with `team: {}` and a repository-specific `verifyCommand`, or choose **Team Mission** in Tactical HQ. Supply `team.reviewerId` to choose a reviewer. Otherwise z-crew uses a separate member with the `review` role. The crew sends findings back to the editor for one automatic repair, reviews again, and runs verification on the reviewed worktree. Inspect the result before merging. If a handoff remains blocked, use the mission's Resume action after addressing the reported reason.
+
 ```powershell
 node scripts/cli.mjs serve --port 4789
 node scripts/cli.mjs roster health
 node scripts/cli.mjs dispatch --role bugfix --repo E:/path/to/repo --prompt "Fix failing unit test"
+node scripts/cli.mjs dispatch --team --role bugfix --repo E:/path/to/repo --prompt "Fix failing unit test" --verify "npm test"
 ```
 
 ## Notes

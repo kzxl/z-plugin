@@ -202,7 +202,7 @@ export async function killProcessTree(pid) {
   });
 }
 
-export async function runShellCommand(command, cwd, timeoutMs = 120_000) {
+export async function runShellCommand(command, cwd, timeoutMs = 120_000, signal) {
   const MAX_OUTPUT = 32 * 1024;
   return new Promise((resolve) => {
     const child = spawn(command, {
@@ -228,9 +228,17 @@ export async function runShellCommand(command, cwd, timeoutMs = 120_000) {
       timedOut = true;
       void killProcessTree(child.pid);
     }, timeoutMs);
+    const abort = () => { void killProcessTree(child.pid); };
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+
+    const release = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    };
 
     child.on('error', (err) => {
-      clearTimeout(timer);
+      release();
       resolve({
         exitCode: 1,
         output: `${output}\n${err.message}`.trim(),
@@ -239,7 +247,7 @@ export async function runShellCommand(command, cwd, timeoutMs = 120_000) {
     });
 
     child.on('close', (code) => {
-      clearTimeout(timer);
+      release();
       resolve({
         exitCode: code ?? (timedOut ? 124 : 1),
         output: output.trim(),

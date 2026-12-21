@@ -129,6 +129,19 @@
   --drop-border: #005496;
   --timeline-tool-bg: #f1f5f9;
   --timeline-msg-bg: #ffffff;
+
+  /* RPG & Neo-Tactical Game HUD Tokens (Light) */
+  --xp-gold-fg: #8c5a12;
+  --xp-gold-solid: #a36a15;
+  --xp-gold-bg: #f7f1e3;
+  --xp-gold-border: rgba(140, 90, 18, 0.3);
+  --fx-win: #1f7a40;
+  --fx-levelup: #8c5a12;
+  --hud-surface: rgba(255, 255, 255, 0.96);
+  --terminal-bg: #f8fafc;
+  --scope-warn-fg: #936025;
+  --scope-warn-bg: #f4efe9;
+  --scope-warn-border: rgba(147, 96, 37, 0.32);
 }
 
 [data-theme="dark"] {
@@ -219,4 +232,17 @@
   --drop-border: #7595c3;
   --timeline-tool-bg: #121722;
   --timeline-msg-bg: #182030;
+
+  /* RPG & Neo-Tactical Game HUD Tokens (Dark) */
+  --xp-gold-fg: #d4b06a;
+  --xp-gold-solid: #c29f55;
+  --xp-gold-bg: rgba(194, 159, 85, 0.14);
+  --xp-gold-border: rgba(212, 176, 106, 0.32);
+  --fx-win: #6fb886;
+  --fx-levelup: #d4b06a;
+  --hud-surface: rgba(21, 24, 34, 0.95);
+  --terminal-bg: #0f131b;
+  --scope-warn-fg: #c29f55;
+  --scope-warn-bg: rgba(194, 159, 85, 0.14);
+  --scope-warn-border: rgba(194, 159, 85, 0.35);
 }
