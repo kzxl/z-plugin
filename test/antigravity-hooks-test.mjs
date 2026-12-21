@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { detectDestructiveGitCommand } from "../plugins/z-gate/scripts/git-guard.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -197,6 +198,74 @@ console.log("2. Antigravity PreToolUse: z-gate security rules inside unified-hoo
     toolCall: { id: "toolu_env_r2", name: "read_file", args: { Path: path.join(tmp, ".env.example") } },
   }).out, "read_file .env.example allow");
   assert.equal(envExampleRead.decision, "allow");
+
+  // Destructive irreversible git commands (direct + PowerShell/Bash/cmd wrappers)
+  const destructiveDenyCmds = [
+    ["git reset --hard", "git reset --hard"],
+    ["git -C subdir reset --hard HEAD~1", "git -C subdir reset --hard HEAD~1"],
+    ["git clean -fd", "git clean -fd"],
+    ["git clean -fdx", "git clean -fdx"],
+    ["git clean --force", "git clean --force"],
+    ["git push --force origin main", "git push --force origin main"],
+    ["git push -f origin feat/x", "git push -f origin feat/x"],
+    ["git push --force-with-lease origin main", "git push --force-with-lease origin main"],
+    ["git push origin +HEAD:main", "git push origin +HEAD:main"],
+    ["git checkout -- .", "git checkout -- ."],
+    ["git checkout .", "git checkout ."],
+    ["git restore .", "git restore ."],
+    ["git restore --worktree .", "git restore --worktree ."],
+    ["git restore -SW .", "git restore -SW ."],
+    ["pwsh wrapped reset --hard", 'pwsh -NoProfile -Command "git reset --hard HEAD"'],
+    ["powershell wrapped clean -fd", "powershell -Command 'git clean -fd'"],
+    ["bash wrapped force push", "bash -lc 'git push -f origin main'"],
+    ["sh wrapped checkout -- .", 'sh -c "git status && git checkout -- ."'],
+    ["cmd wrapped restore .", 'cmd /c "git restore ."'],
+    ["inline env override cannot bypass", "Z_GATE_ALLOW_DESTRUCTIVE=1 git reset --hard"],
+  ];
+  for (const [idx, [label, cmdLine]] of destructiveDenyCmds.entries()) {
+    assert.ok(detectDestructiveGitCommand(cmdLine)?.includes("R_GIT"), `unit deny missing R_GIT: ${label}`);
+    const hookRes = parseJson(runHook(unifiedHookScript, ["pre"], {
+      hookEventName: "PreToolUse",
+      conversationId: `conv-destr-deny-${idx}`,
+      workspacePaths: [tmp],
+      cwd: tmp,
+      toolCall: { id: `toolu_destr_d_${idx}`, name: "run_command", args: { CommandLine: cmdLine } },
+    }).out, label);
+    assert.equal(hookRes.decision, "deny", `${label} must return decision: deny`);
+    assert.ok(hookRes.reason?.includes("R_GIT"), `${label} deny reason must cite R_GIT`);
+  }
+
+  const destructiveSafeCmds = [
+    ["git clean -nd", "git clean -nd"],
+    ["git clean --dry-run -fd", "git clean --dry-run -fd"],
+    ["git push --force-with-lease origin feat/safe-branch", "git push --force-with-lease origin feat/safe-branch"],
+    ["git restore --staged .", "git restore --staged ."],
+    ["git restore src/index.js", "git restore src/index.js"],
+    ["git checkout -- src/index.js", "git checkout -- src/index.js"],
+    ["git checkout -b feat/new", "git checkout -b feat/new"],
+    ["git commit mentioning reset/clean", 'git commit -m "docs: guard git reset --hard and git clean -fd"'],
+    ["echo mentioning reset --hard", 'echo "never run git reset --hard"'],
+  ];
+  for (const [idx, [label, cmdLine]] of destructiveSafeCmds.entries()) {
+    assert.equal(detectDestructiveGitCommand(cmdLine), null, `unit allow false positive: ${label}`);
+    const hookRes = parseJson(runHook(gitGuardScript, [], {
+      hookEventName: "PreToolUse",
+      conversationId: `conv-destr-allow-${idx}`,
+      workspacePaths: [tmp],
+      cwd: tmp,
+      toolCall: { id: `toolu_destr_a_${idx}`, name: "run_command", args: { CommandLine: cmdLine } },
+    }).out, label);
+    assert.equal(hookRes.decision, "allow", `${label} must return decision: allow`);
+  }
+
+  const envOverrideRes = parseJson(runHook(unifiedHookScript, ["pre"], {
+    hookEventName: "PreToolUse",
+    conversationId: "conv-destr-override",
+    workspacePaths: [tmp],
+    cwd: tmp,
+    toolCall: { id: "toolu_destr_ov", name: "run_command", args: { CommandLine: "git reset --hard" } },
+  }, { Z_GATE_ALLOW_DESTRUCTIVE: "1" }).out, "Z_GATE_ALLOW_DESTRUCTIVE=1 env override");
+  assert.equal(envOverrideRes.decision, "allow", "explicit process env Z_GATE_ALLOW_DESTRUCTIVE=1 must allow");
 
   // Windows Get-ChildItem -Hidden -> deny
   const hiddenDeny = parseJson(runHook(unifiedHookScript, ["pre"], {
