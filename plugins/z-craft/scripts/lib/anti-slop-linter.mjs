@@ -1552,17 +1552,46 @@ function runGit(args, cwd) {
   return res.stdout;
 }
 
+export function resolveGitRoot(startPath = process.cwd()) {
+  const absStart = path.resolve(startPath || process.cwd());
+  let dir = absStart;
+  try {
+    if (fs.existsSync(absStart) && !fs.statSync(absStart).isDirectory()) {
+      dir = path.dirname(absStart);
+    }
+  } catch {
+    dir = absStart;
+  }
+  let cursor = dir;
+  while (true) {
+    if (fs.existsSync(path.join(cursor, ".git"))) {
+      return cursor;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  return runGit(["rev-parse", "--show-toplevel"], dir).trim();
+}
+
 export function lintDiff(cwd = process.cwd(), options = {}) {
-  const topLevel = runGit(["rev-parse", "--show-toplevel"], cwd).trim();
+  const seed = options.repoPath ? path.resolve(options.repoPath) : cwd;
+  const topLevel = resolveGitRoot(seed);
   const diffArgs = ["diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR"];
   let source = "staged";
-  let changed = parseUnifiedDiff(runGit(["diff", "--cached", ...diffArgs.slice(1)], topLevel));
-  if (changed.size === 0) {
-    source = "unstaged";
-    changed = parseUnifiedDiff(runGit(diffArgs, topLevel));
+  let changed;
+  if (options.baseRef) {
+    source = "baseRef";
+    changed = parseUnifiedDiff(runGit([...diffArgs, String(options.baseRef)], topLevel));
+  } else {
+    changed = parseUnifiedDiff(runGit(["diff", "--cached", ...diffArgs.slice(1)], topLevel));
+    if (changed.size === 0) {
+      source = "unstaged";
+      changed = parseUnifiedDiff(runGit(diffArgs, topLevel));
+    }
   }
 
-  const profile = options.profile || resolveProfile(cwd);
+  const profile = options.profile || resolveProfile(topLevel);
   const files = [];
   for (const [relPath, addedLines] of changed) {
     if (!familyOf(relPath) || DIFF_EXCLUDED_PATH.test(relPath)) continue;
@@ -1579,6 +1608,7 @@ export function lintDiff(cwd = process.cwd(), options = {}) {
   return {
     mode: "diff",
     source,
+    repoRoot: topLevel,
     profile,
     passed: totalErrors === 0,
     fileCount: files.length,

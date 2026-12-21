@@ -12,11 +12,13 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 
 import {
+  lintDiff,
   lintUiContent,
   lintUiFiles,
   loadWorkspaceTokens,
   auditTokens,
-  parseUnifiedDiff
+  parseUnifiedDiff,
+  resolveGitRoot
 } from '../plugins/z-craft/scripts/lib/anti-slop-linter.mjs';
 import {
   generateMicroSpec,
@@ -583,5 +585,37 @@ ok(goodWidth.passed && goodWidth.violations.length === 0, 'AS-07r allows fixed w
 // Inline suppression via parent ID AS-09 covers AS-09a
 const suppressedImg = lintUiContent('export const S = () => <img src="/decor.png" />; // anti-slop-ignore AS-09: decorative preview', 'ImgSuppressed.tsx');
 ok(suppressedImg.passed && suppressedImg.violations.length === 0 && suppressedImg.suppressions[0]?.suppressed.includes('AS-09a'), 'anti-slop-ignore AS-09 suppresses AS-09a cleanly');
+
+console.log('11. z-craft: lintDiff explicit repoPath, upward git root discovery & baseRef');
+const diffTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zcraft-diff-'));
+try {
+  const repoDir = path.join(diffTmp, 'repo');
+  const nestedDir = path.join(repoDir, 'src', 'ui');
+  fs.mkdirSync(nestedDir, { recursive: true });
+  const git = (...args) => spawnSync('git', args, { cwd: repoDir, encoding: 'utf8', windowsHide: true });
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@local');
+  const uiFile = path.join(nestedDir, 'view.css');
+  fs.writeFileSync(uiFile, '.old { background: linear-gradient(red, blue); }\n', 'utf8');
+  git('add', '.');
+  git('commit', '-m', 'chore: initial');
+  const baseCommit = git('rev-parse', 'HEAD').stdout.trim();
+  ok(resolveGitRoot(uiFile) === path.resolve(repoDir), 'resolveGitRoot walks upward from file path to repo root');
+
+  // Unstaged clean line should pass even though line 1 has pre-existing gradient
+  fs.appendFileSync(uiFile, '.clean { border: 1px solid var(--border-default); }\n', 'utf8');
+  const cleanDiffReport = lintDiff(os.tmpdir(), { repoPath: nestedDir });
+  ok(cleanDiffReport.passed && cleanDiffReport.errorCount === 0 && cleanDiffReport.repoRoot === path.resolve(repoDir), 'lintDiff with explicit repoPath works from non-git cwd and ignores untouched lines');
+
+  // Committed sloppy line caught via baseRef
+  fs.appendFileSync(uiFile, '.bad { background: linear-gradient(to right, red, blue); }\n', 'utf8');
+  git('add', '.');
+  git('commit', '-m', 'feat: add bad gradient');
+  const baseRefReport = lintDiff(os.tmpdir(), { repoPath: repoDir, baseRef: baseCommit });
+  ok(!baseRefReport.passed && baseRefReport.source === 'baseRef' && baseRefReport.errorCount >= 1, 'lintDiff baseRef catches newly committed UI violations');
+} finally {
+  fs.rmSync(diffTmp, { recursive: true, force: true });
+}
 
 console.log('\nall z-craft canonical tests passed!');

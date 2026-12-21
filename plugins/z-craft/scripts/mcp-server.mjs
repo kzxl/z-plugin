@@ -91,6 +91,8 @@ const TOOLS = [
         snippet: { type: 'string', description: 'Raw code snippet to lint if not reading from file' },
         filename: { type: 'string', description: 'Virtual filename for snippet (e.g. Component.tsx)' },
         diff: { type: 'boolean', description: 'Audit added lines of git staged/unstaged diff only' },
+        repoPath: { type: 'string', description: 'Optional repository or directory path for diff: true or relative paths (defaults to cwd or git root of targetPath).' },
+        baseRef: { type: 'string', description: 'Optional git base ref for diff: true (audits committed + staged + unstaged changes since baseRef).' },
         tokensFile: { type: 'string', description: 'CSS file path to audit custom property contrast (WCAG 2.1 AA)' },
         profile: { type: 'string', enum: ['enterprise', 'expressive'], description: 'Motion profile override' }
       }
@@ -227,7 +229,12 @@ function callTool(name, args = {}) {
         resultText = JSON.stringify({ file: path.relative(cwd, fullPath).replace(/\\/g, '/'), ...audit }, null, 2);
       }
     } else if (args.diff) {
-      const report = lintDiff(cwd, { profile: args.profile });
+      const baseDir = args.repoPath
+        ? (path.isAbsolute(args.repoPath) ? args.repoPath : path.join(cwd, args.repoPath))
+        : args.targetPath
+          ? (path.isAbsolute(args.targetPath) ? args.targetPath : path.join(cwd, args.targetPath))
+          : cwd;
+      const report = lintDiff(baseDir, { profile: args.profile, repoPath: baseDir, baseRef: args.baseRef });
       resultText = JSON.stringify(report, null, 2);
     } else if (args.snippet) {
       const report = lintUiContent(args.snippet, args.filename || 'snippet.tsx', { cwd, profile: args.profile });
