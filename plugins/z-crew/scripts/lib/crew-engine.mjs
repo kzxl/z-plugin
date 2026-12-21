@@ -9,7 +9,7 @@ import { runArtifactGc } from './gc.mjs';
 import { isCommandTrusted, loadRepoConfig, loadTrustStore, revokeRepoTrust, trustRepoCommands } from './repo-config.mjs';
 import { RefineryQueue } from './refinery.mjs';
 import { buildEnrichedContext } from './runtime-bridge.mjs';
-import { CrewScheduler, findPathLeaseConflict } from './scheduler.mjs';
+import { CrewScheduler, findPathLeaseConflict, pathsOverlap } from './scheduler.mjs';
 import { advanceTeam, decideTeam, isTeamActive, planTeam, startPreflight } from './team-workflow.mjs';
 import { appendRawLog, writePromptFile } from './db.mjs';
 import {
@@ -37,6 +37,10 @@ const MAX_FALLBACK_HOPS = 3;
 
 function makeJobId() {
   return `job-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+}
+
+function makeWaveId() {
+  return `wave-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
 }
 
 function normalizeRoles(roles) {
@@ -927,6 +931,149 @@ export class CrewEngine extends EventEmitter {
     }
     this.scheduler.kick();
     return job;
+  }
+
+  async dispatchWave(input = {}) {
+    if (this.stopping) {
+      throw new Error('Cannot dispatch while the crew server is stopping.');
+    }
+    if (!input.repoPath || typeof input.repoPath !== 'string') {
+      throw new Error('repoPath is required.');
+    }
+    const repoPath = path.resolve(input.repoPath);
+    if (!fs.existsSync(repoPath) || !fs.statSync(repoPath).isDirectory()) {
+      throw new Error(`Repository path does not exist or is not a directory: ${repoPath}`);
+    }
+    if (!Array.isArray(input.slices) || input.slices.length === 0) {
+      throw new Error('slices must be a non-empty array.');
+    }
+    if (input.slices.length > 20) {
+      throw new Error('slices cannot exceed 20 items per wave.');
+    }
+
+    const roster = await this.listRoster(false);
+    const rosterById = new Map(roster.map((m) => [m.id, m]));
+    const gitAvailable = await isGitRepo(repoPath);
+
+    const prepared = input.slices.map((slice, idx) => {
+      if (!slice || typeof slice !== 'object') {
+        throw new Error(`Invalid slice at index ${idx}: expected an object.`);
+      }
+      if (typeof slice.prompt !== 'string' || !slice.prompt.trim()) {
+        throw new Error(`Invalid slice at index ${idx}: prompt is required.`);
+      }
+      if (slice.allowedFiles != null && (!Array.isArray(slice.allowedFiles) || slice.allowedFiles.some((f) => typeof f !== 'string'))) {
+        throw new Error(`Invalid allowedFiles at slice ${idx}. Expected a list of repository paths.`);
+      }
+      const memberIdInput = slice.memberId || slice.agent || input.memberId || input.agent || undefined;
+      const effectiveTeam = slice.team ?? input.team;
+      const role = slice.role ?? input.role ?? (effectiveTeam && !memberIdInput ? 'bugfix' : undefined);
+      if (!memberIdInput && !role && !effectiveTeam) {
+        throw new Error(`Slice ${idx}: either memberId, role, or team is required.`);
+      }
+      const requestedIsolation = effectiveTeam
+        ? 'worktree'
+        : slice.isolation ?? input.isolation ?? (gitAvailable ? 'worktree' : 'direct');
+      if (requestedIsolation === 'worktree' && !gitAvailable) {
+        throw new Error(`Worktree isolation requested for slice ${idx}, but '${repoPath}' is not a git repository with a HEAD commit.`);
+      }
+      const member = memberIdInput
+        ? rosterById.get(memberIdInput)
+        : role
+          ? roster.find((m) => Array.isArray(m.roles) && m.roles.some((r) => String(r).toLowerCase() === String(role).trim().toLowerCase()))
+          : undefined;
+      const permissionMode =
+        slice.permissionMode ?? input.permissionMode ?? (effectiveTeam ? 'auto_edit' : member?.defaultPermission ?? 'auto_edit');
+      const title =
+        slice.title?.trim() ||
+        slice.prompt.trim().split(/\r?\n/)[0].slice(0, 72) ||
+        `Slice ${idx + 1}`;
+      return {
+        idx,
+        slice,
+        memberIdInput,
+        role,
+        effectiveTeam,
+        requestedIsolation,
+        permissionMode,
+        allowedFiles: slice.allowedFiles ?? [],
+        allowOverlap: Boolean(slice.allowOverlap),
+        title,
+      };
+    });
+
+    if (!input.allowOverlap) {
+      const conflicts = [];
+      for (let i = 0; i < prepared.length; i++) {
+        const a = prepared[i];
+        if (a.permissionMode === 'read_only' || a.allowOverlap) continue;
+        for (let j = i + 1; j < prepared.length; j++) {
+          const b = prepared[j];
+          if (b.permissionMode === 'read_only' || b.allowOverlap) continue;
+          if (pathsOverlap(a.allowedFiles, b.allowedFiles)) {
+            conflicts.push({
+              sliceA: a.idx,
+              sliceB: b.idx,
+              titleA: a.title,
+              titleB: b.title,
+              allowedFilesA: a.allowedFiles,
+              allowedFilesB: b.allowedFiles,
+            });
+          }
+        }
+      }
+      if (conflicts.length > 0) {
+        const summary = conflicts
+          .map((c) => `slice ${c.sliceA} (${c.titleA}) vs slice ${c.sliceB} (${c.titleB})`)
+          .join('; ');
+        const err = new Error(
+          `Wave dispatch rejected due to overlapping allowedFiles: ${summary}. Assign disjoint allowedFiles or pass allowOverlap: true.`,
+        );
+        err.code = 'WAVE_OVERLAP';
+        err.conflicts = conflicts;
+        throw err;
+      }
+    }
+
+    const waveId = input.waveId?.trim() || makeWaveId();
+    const parentTitle = input.parentTitle?.trim() || `Wave (${prepared.length} slices)`;
+    const jobs = [];
+    for (const item of prepared) {
+      const { slice } = item;
+      const payload = {
+        repoPath,
+        waveId,
+        parentTitle,
+        memberId: item.memberIdInput,
+        role: item.role,
+        title: slice.title,
+        prompt: slice.prompt,
+        baseBranch: slice.baseBranch ?? input.baseBranch,
+        model: slice.model ?? input.model,
+        permissionMode: item.permissionMode,
+        isolation: item.requestedIsolation,
+        allowedFiles: slice.allowedFiles,
+        verifyCommand: slice.verifyCommand !== undefined ? slice.verifyCommand : input.verifyCommand,
+        team: item.effectiveTeam,
+        allowFallback: slice.allowFallback !== undefined ? slice.allowFallback : input.allowFallback,
+        queueIfBusy: slice.queueIfBusy !== undefined ? slice.queueIfBusy : input.queueIfBusy,
+        queuePriority: slice.queuePriority,
+        allowOverlap: input.allowOverlap !== undefined ? Boolean(input.allowOverlap) || item.allowOverlap : item.allowOverlap,
+        enrichBrief: slice.enrichBrief !== undefined ? slice.enrichBrief : input.enrichBrief,
+        timeoutSec: slice.timeoutSec ?? input.timeoutSec,
+        idleTimeoutSec: slice.idleTimeoutSec ?? input.idleTimeoutSec,
+        idleTimeoutMs: slice.idleTimeoutMs ?? input.idleTimeoutMs,
+        failoverOnIdle: slice.failoverOnIdle !== undefined ? slice.failoverOnIdle : input.failoverOnIdle,
+      };
+      jobs.push(await this.dispatch(payload));
+    }
+
+    return {
+      waveId,
+      parentTitle,
+      count: jobs.length,
+      jobs,
+    };
   }
 
   startClaimedJob(claimedJob, selection) {

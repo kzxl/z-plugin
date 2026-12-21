@@ -466,16 +466,17 @@ try {
       check(init.result?.serverInfo?.name === 'z-crew', 'MCP initialize returns z-crew');
       const list = await rpc('tools/list', {});
       const toolNames = (list.result?.tools || []).map((t) => t.name);
-      check(toolNames.length === 17, `MCP exposes 17 tools (got ${toolNames.length})`);
+      check(toolNames.length === 18, `MCP exposes 18 tools (got ${toolNames.length})`);
       check(
         toolNames.includes('zcrew_roster_add') &&
           toolNames.includes('zcrew_dispatch') &&
+          toolNames.includes('zcrew_dispatch_wave') &&
           toolNames.includes('zcrew_wait') &&
           toolNames.includes('zcrew_gc') &&
           toolNames.includes('zcrew_wave_note') &&
           toolNames.includes('zcrew_team_decide') &&
           toolNames.includes('zcrew_merge_queue'),
-        'MCP exposes roster, dispatch, wait, gc, wave_note, team_decide, and merge_queue tools',
+        'MCP exposes roster, dispatch, dispatch_wave, wait, gc, wave_note, team_decide, and merge_queue tools',
       );
 
       const rosterCall = await rpc('tools/call', { name: 'zcrew_roster_list', arguments: {} });
@@ -516,6 +517,47 @@ try {
       );
       const mcpDone = await waitForJobTerminal(engine, dispPayload.jobId);
       check(mcpDone.status === 'completed' && fs.existsSync(path.join(dispWork, 'mcp.txt')), 'MCP dispatched job completed');
+
+      const waveOverlapCall = await rpc('tools/call', {
+        name: 'zcrew_dispatch_wave',
+        arguments: {
+          repoPath: dispWork,
+          isolation: 'direct',
+          slices: [
+            { role: 'smoke', allowedFiles: ['dup.txt'], prompt: 'Slice A [MOCK_WRITE:dup.txt=a]' },
+            { role: 'smoke', allowedFiles: ['dup.txt'], prompt: 'Slice B [MOCK_WRITE:dup.txt=b]' },
+          ],
+        },
+      });
+      check(waveOverlapCall.result?.isError === true, 'MCP zcrew_dispatch_wave rejects overlapping allowedFiles');
+
+      const waveCall = await rpc('tools/call', {
+        name: 'zcrew_dispatch_wave',
+        arguments: {
+          repoPath: dispWork,
+          waveId: 'wave-batch-mcp',
+          parentTitle: 'Batch Wave Smoke',
+          isolation: 'direct',
+          slices: [
+            { role: 'smoke', allowedFiles: ['wa.txt'], prompt: 'Slice A [MOCK_WRITE:wa.txt=a]' },
+            { role: 'smoke', allowedFiles: ['wb.txt'], prompt: 'Slice B [MOCK_WRITE:wb.txt=b]' },
+          ],
+        },
+      });
+      const wavePayload = JSON.parse(waveCall.result.content[0].text);
+      check(wavePayload.waveId === 'wave-batch-mcp' && wavePayload.count === 2 && wavePayload.jobs?.length === 2, 'MCP zcrew_dispatch_wave created 2 disjoint jobs');
+      const waveWaitCall = await rpc('tools/call', {
+        name: 'zcrew_wait',
+        arguments: { waveId: 'wave-batch-mcp', mode: 'all', timeoutSec: 10 },
+      });
+      const waveWaitPayload = JSON.parse(waveWaitCall.result.content[0].text);
+      check(
+        waveWaitPayload.settled === true &&
+          waveWaitPayload.jobs?.length === 2 &&
+          fs.existsSync(path.join(dispWork, 'wa.txt')) &&
+          fs.existsSync(path.join(dispWork, 'wb.txt')),
+        'MCP zcrew_wait settled both wave slices',
+      );
 
       const getCall = await rpc('tools/call', { name: 'zcrew_get_job', arguments: { jobId: dispPayload.jobId } });
       const getPayload = JSON.parse(getCall.result.content[0].text);

@@ -216,6 +216,56 @@ const TOOLS = [
     },
   },
   {
+    name: 'zcrew_dispatch_wave',
+    description: 'Dispatch a flat batch of parallel slices under one waveId with upfront disjoint allowedFiles validation (rejects overlaps before creating any job).',
+    inputSchema: {
+      type: 'object',
+      required: ['repoPath', 'slices'],
+      properties: {
+        repoPath: { type: 'string', description: 'Absolute path to target repository or directory.' },
+        waveId: { type: 'string', description: 'Optional shared wave ID (auto-generated when omitted).' },
+        parentTitle: { type: 'string', description: 'Optional parent wave operation title displayed at HQ.' },
+        memberId: { type: 'string', description: 'Optional default member ID inherited by slices.' },
+        role: { type: 'string', description: 'Optional default role inherited by slices.' },
+        baseBranch: { type: 'string' },
+        isolation: { type: 'string', enum: ['worktree', 'direct'] },
+        permissionMode: { type: 'string', enum: ['read_only', 'auto_edit', 'full'] },
+        verifyCommand: { type: 'string' },
+        allowFallback: { type: 'boolean' },
+        queueIfBusy: { type: 'boolean' },
+        allowOverlap: { type: 'boolean', description: 'Bypass upfront pairwise allowedFiles overlap validation (default: false).' },
+        enrichBrief: { type: 'boolean' },
+        timeoutSec: { type: 'integer', minimum: 10, maximum: 3600 },
+        idleTimeoutSec: { type: 'integer', minimum: 0, maximum: 3600 },
+        failoverOnIdle: { type: 'boolean' },
+        slices: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 20,
+          items: {
+            type: 'object',
+            required: ['prompt'],
+            properties: {
+              memberId: { type: 'string' },
+              role: { type: 'string' },
+              title: { type: 'string' },
+              prompt: { type: 'string' },
+              model: { type: 'string' },
+              permissionMode: { type: 'string', enum: ['read_only', 'auto_edit', 'full'] },
+              isolation: { type: 'string', enum: ['worktree', 'direct'] },
+              allowedFiles: { type: 'array', items: { type: 'string' } },
+              verifyCommand: { type: 'string' },
+              allowOverlap: { type: 'boolean' },
+              enrichBrief: { type: 'boolean' },
+              team: { type: 'object' },
+              queuePriority: { type: 'integer', minimum: 1, maximum: 1000 },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
     name: 'zcrew_wait',
     description: 'Event-driven wait for one or more jobs or a wave to settle (zero polling).',
     inputSchema: {
@@ -404,6 +454,26 @@ async function callTool(name, args = {}) {
         parentTitle: job.parentTitle,
         team: job.team,
         dashboardUrl: `${baseUrl}/?job=${job.id}`,
+      };
+    }
+    case 'zcrew_dispatch_wave': {
+      const wave = await apiFetch('/api/waves/dispatch', { method: 'POST', body: JSON.stringify(args) });
+      return {
+        waveId: wave.waveId,
+        parentTitle: wave.parentTitle,
+        count: wave.count,
+        dashboardUrl: `${baseUrl}/?wave=${encodeURIComponent(wave.waveId)}`,
+        jobs: (wave.jobs || []).map((job) => ({
+          jobId: job.id,
+          title: job.title,
+          status: job.status,
+          memberId: job.memberId,
+          driver: job.driver,
+          requestedRole: job.requestedRole,
+          isolation: job.isolation,
+          branchName: job.branchName,
+          allowedFiles: job.allowedFiles,
+        })),
       };
     }
     case 'zcrew_list_jobs': {

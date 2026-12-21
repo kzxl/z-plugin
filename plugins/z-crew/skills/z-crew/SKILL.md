@@ -23,6 +23,7 @@ Coordinate heterogeneous CLI coding agents as a dynamic, resilient crew with zer
    - Partition work into disjoint file scopes (`allowedFiles`) so parallel jobs merge cleanly.
    - Keep `isolation: "worktree"` (default for git repos). If the main repo already has uncommitted **tracked** changes, commit/stash them before `worktree` merge, or use `isolation: "direct"` for a single sequential worker only. (Unrelated untracked files do not block `merge` unless they collide with a merged path.)
    - Call `zcrew_dispatch` with either `memberId` or `role` (auto-routes to the highest-priority healthy member below `maxConcurrency`).
+   - For flat multi-slice batches, call `zcrew_dispatch_wave` (`POST /api/waves/dispatch`) to validate disjoint `allowedFiles` pairwise upfront before creating any job under a shared `waveId` (returns `409 WAVE_OVERLAP` on collisions unless `allowOverlap: true` or a slice is `read_only`).
    - Leave `allowFallback: true` so rate limits, quota exhaustion, auth failures, sandbox errors, or crashes automatically cool down the failing member and fail over along the `fallbackTo` chain or sibling role members.
 4. **Wait, inspect & verify**:
    - Call `zcrew_wait` (`jobIds` or `waveId`, `mode: "all" | "any"`) instead of polling `zcrew_get_job` (or watch the live SSE dashboard at `http://127.0.0.1:4789`).

@@ -242,6 +242,18 @@ export async function startHttpServer(engine, options = {}) {
         }
       }
 
+      if (method === 'POST' && pathname === '/api/waves/dispatch') {
+        const body = await readJsonBody(req);
+        if (!body.repoPath || typeof body.repoPath !== 'string') {
+          return sendJson(res, 400, { error: 'repoPath is required.' });
+        }
+        if (!Array.isArray(body.slices) || body.slices.length === 0) {
+          return sendJson(res, 400, { error: 'slices must be a non-empty array.' });
+        }
+        const wave = await engine.dispatchWave(body);
+        return sendJson(res, 201, wave);
+      }
+
       const waveNotesMatch = pathname.match(/^\/api\/waves\/([^/]+?)\/notes$/);
       if (waveNotesMatch) {
         const waveId = decodeURIComponent(waveNotesMatch[1]);
@@ -362,6 +374,9 @@ export async function startHttpServer(engine, options = {}) {
       }
       if (err?.code === 'MERGE_ALREADY_QUEUED' || err?.code === 'REPO_DIRTY') {
         return sendJson(res, 409, { error: msg, code: err.code });
+      }
+      if (err?.code === 'WAVE_OVERLAP') {
+        return sendJson(res, 409, { error: msg, code: 'WAVE_OVERLAP', conflicts: err.conflicts });
       }
       const status = /not found|does not exist/i.test(msg)
         ? 404

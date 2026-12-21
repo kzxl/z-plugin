@@ -52,6 +52,7 @@
         "zcrew_roster_remove",
         "zcrew_roster_health",
         "zcrew_dispatch",
+        "zcrew_dispatch_wave",
         "zcrew_wait",
         "zcrew_list_jobs",
         "zcrew_get_job",
