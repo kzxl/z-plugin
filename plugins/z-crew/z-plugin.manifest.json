@@ -26,7 +26,18 @@
         "contract": "scripts/lib/crew-engine.mjs"
       }
     ],
-    "requires": []
+    "requires": [
+      {
+        "id": "capability:quality-gate",
+        "version": "^1.1.0",
+        "optional": true
+      },
+      {
+        "id": "capability:ui-craftsmanship",
+        "version": "^1.1.0",
+        "optional": true
+      }
+    ]
   },
   "mcp": {
     "server": {
@@ -41,12 +52,17 @@
         "zcrew_roster_remove",
         "zcrew_roster_health",
         "zcrew_dispatch",
+        "zcrew_wait",
         "zcrew_list_jobs",
         "zcrew_get_job",
         "zcrew_get_diff",
         "zcrew_resume_job",
         "zcrew_cancel_job",
-        "zcrew_finalize_job"
+        "zcrew_finalize_job",
+        "zcrew_gc",
+        "zcrew_team_decide",
+        "zcrew_merge_queue",
+        "zcrew_wave_note"
       ]
     }
   }

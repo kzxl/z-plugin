@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { CrewDb } from '../scripts/lib/db.mjs';
+import { CrewEngine } from '../scripts/lib/crew-engine.mjs';
+import { loadRepoConfig } from '../scripts/lib/repo-config.mjs';
+import { startHttpServer } from '../scripts/lib/http-server.mjs';
+import { validateGatesList } from '../scripts/lib/runtime-bridge.mjs';
+
+const execGit = promisify(execFile);
+
+async function initFixture(t, handler) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zcrew-bridge-test-'));
+  const repoPath = path.join(root, 'repo');
+  await fs.mkdir(repoPath);
+  const git = (...args) => execGit('git', args, { cwd: repoPath, windowsHide: true });
+  await git('init', '-b', 'main');
+  await git('config', 'user.name', 'Crew Test');
+  await git('config', 'user.email', 'test@zcrew.local');
+  await git('config', 'core.autocrlf', 'false');
+  await git('commit', '--allow-empty', '-m', 'chore: init');
+
+  const db = new CrewDb(path.join(root, 'data'), { seedDefaults: false });
+  const engine = new CrewEngine(db);
+  const srv = await startHttpServer(engine, { port: 0 });
+  await engine.addMember({ id: 'editor', driver: 'mock', roles: ['bugfix'], maxConcurrency: 1 });
+  await engine.addMember({ id: 'reviewer', driver: 'mock', roles: ['review'], defaultPermission: 'read_only' });
+
+  engine.executeSingleAttempt = async (id, member, prompt, resumed) => {
+    const job = engine.getJob(id);
+    const out = await handler(job, member, prompt, resumed);
+    if (out && typeof out === 'object' && 'exitCode' in out) return out;
+    return { exitCode: 0, durationMs: 1, summary: out };
+  };
+
+  t.after(async () => {
+    await engine.shutdown();
+    await srv.close();
+    db.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  return { root, repoPath, db, engine, srv };
+}
+
+test('repo-config rejects unknown gate names (no arbitrary shell DSL)', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zcrew-gates-cfg-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, '.zcrew.json'), JSON.stringify({ gates: ['z-gate', 'rm -rf /'] }), 'utf8');
+  assert.throws(() => loadRepoConfig(root), /Allowed gates: z-gate, z-craft/);
+  assert.deepEqual(validateGatesList(['z-gate', 'z-craft', 'z-gate']), ['z-gate', 'z-craft']);
+});
+
+test('z-gate pre-review gate blocks bad diff before calling reviewer LLM and records proof.gates', async (t) => {
+  let reviewCalls = 0;
+  const { repoPath, engine } = await initFixture(t, async (job, member) => {
+    if (member.id === 'reviewer') {
+      reviewCalls++;
+      return 'REVIEW: PASS';
+    }
+    await fs.writeFile(
+      path.join(job.workingDir, 'query.js'),
+      'const sql = "SELECT * FROM orders WHERE id = " + userId;\n',
+      'utf8',
+    );
+    return 'Wrote query';
+  });
+
+  const job = await engine.dispatch({
+    memberId: 'editor',
+    repoPath,
+    allowedFiles: ['query.js'],
+    verifyCommand: 'node -e "process.exit(0)"',
+    prompt: 'Write query.js',
+    team: { mode: 'fast', reviewerId: 'reviewer', gates: ['z-gate'], maxVerifyRepairs: 0 },
+  });
+  const waited = await engine.waitForJobs({ jobIds: [job.id], timeoutMs: 10_000 });
+  assert.equal(waited.jobs[0].team.stage, 'blocked');
+  assert.equal(reviewCalls, 0, 'reviewer must NOT be invoked when z-gate fails');
+  assert.equal(waited.jobs[0].proof.gates.passed, false);
+  assert.equal(waited.jobs[0].proof.gates.results[0].gate, 'z-gate');
+  assert.equal(waited.jobs[0].proof.gates.results[0].status, 'fail');
+});
+
+test('z-craft pre-review gate skips non-UI diffs, catches sloppy untracked UI files, passes clean UI edits, and blocks stale gate proof', async (t) => {
+  const { repoPath, engine } = await initFixture(t, async (job, member) => {
+    if (member.id === 'reviewer') return 'REVIEW: PASS';
+    if (job.prompt.includes('sloppy')) {
+      await fs.writeFile(path.join(job.workingDir, 'bad.css'), '.x { background: linear-gradient(red, blue); }\n', 'utf8');
+    } else if (job.prompt.includes('clean')) {
+      await fs.writeFile(path.join(job.workingDir, 'good.css'), '.x { border: 1px solid var(--border-default); }\n', 'utf8');
+    } else {
+      await fs.writeFile(path.join(job.workingDir, 'logic.js'), 'export const ok = 1;\n', 'utf8');
+    }
+    return 'Done';
+  });
+
+  // 1. Non-UI edit -> z-craft skipped, mission reaches ready
+  const nonUi = await engine.dispatch({
+    memberId: 'editor',
+    repoPath,
+    allowedFiles: ['logic.js'],
+    verifyCommand: 'node -e "process.exit(0)"',
+    prompt: 'Add logic.js',
+    team: { mode: 'fast', reviewerId: 'reviewer', gates: ['z-craft'] },
+  });
+  const w1 = await engine.waitForJobs({ jobIds: [nonUi.id], timeoutMs: 10_000 });
+  assert.equal(w1.jobs[0].team.stage, 'ready');
+  assert.equal(w1.jobs[0].proof.gates.results[0].status, 'skipped');
+
+  // 2. Sloppy untracked CSS -> z-craft blocks before review
+  const badUi = await engine.dispatch({
+    memberId: 'editor',
+    repoPath,
+    allowedFiles: ['bad.css'],
+    verifyCommand: 'node -e "process.exit(0)"',
+    prompt: 'Add sloppy CSS',
+    team: { mode: 'fast', reviewerId: 'reviewer', gates: ['z-craft'], maxVerifyRepairs: 0 },
+  });
+  const w2 = await engine.waitForJobs({ jobIds: [badUi.id], timeoutMs: 10_000 });
+  assert.equal(w2.jobs[0].team.stage, 'blocked');
+  assert.equal(w2.jobs[0].proof.gates.results[0].gate, 'z-craft');
+  assert.equal(w2.jobs[0].proof.gates.results[0].status, 'fail');
+
+  // 3. Clean CSS -> passes gate + review + verify; tampering worktree blocks finalize as stale
+  const goodUi = await engine.dispatch({
+    memberId: 'editor',
+    repoPath,
+    allowedFiles: ['good.css'],
+    verifyCommand: 'node -e "process.exit(0)"',
+    prompt: 'Add clean CSS',
+    team: { mode: 'fast', reviewerId: 'reviewer', gates: ['z-craft'] },
+  });
+  const w3 = await engine.waitForJobs({ jobIds: [goodUi.id], timeoutMs: 10_000 });
+  assert.equal(w3.jobs[0].team.stage, 'ready');
+  assert.equal(w3.jobs[0].proof.gates.results[0].status, 'pass');
+
+  const wt = engine.getJob(goodUi.id).workingDir;
+  await fs.writeFile(path.join(wt, 'good.css'), '.tampered { background: linear-gradient(red, blue); }\n', 'utf8');
+  await assert.rejects(() => engine.finalize(goodUi.id, { action: 'merge' }), /changed after review|stale|gate/i);
+});

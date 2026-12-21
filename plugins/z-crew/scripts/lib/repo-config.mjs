@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { validateGatesList } from './runtime-bridge.mjs';
 
 const SECRET_RE = /(^|\/)(\.env(\..+)?|.*\.(pem|key|p12|pfx|jks)|.*secret.*|id_rsa|id_ed25519)$/;
 const SAFE_ENV_TEMPLATE_RE = /(^|\/)\.env\.(example|sample|template)$/;
@@ -105,6 +106,10 @@ export function loadRepoConfig(repoRoot) {
     if (parsed.promptAppend !== undefined && typeof parsed.promptAppend !== 'string') {
       throw new Error("Invalid .zcrew.json field 'promptAppend': expected a string.");
     }
+    if (parsed.enrichBrief !== undefined && typeof parsed.enrichBrief !== 'boolean') {
+      throw new Error("Invalid .zcrew.json field 'enrichBrief': expected a boolean.");
+    }
+    const gates = parsed.gates !== undefined ? validateGatesList(parsed.gates, ".zcrew.json field 'gates'") : [];
 
     config = {
       verifyCommand: parsed.verifyCommand?.trim() || null,
@@ -114,6 +119,8 @@ export function loadRepoConfig(repoRoot) {
       setupCommand: parsed.setupCommand?.trim() || null,
       cleanupCommand: parsed.cleanupCommand?.trim() || null,
       promptAppend: parsed.promptAppend?.trim() || null,
+      gates,
+      enrichBrief: Boolean(parsed.enrichBrief),
     };
   }
 

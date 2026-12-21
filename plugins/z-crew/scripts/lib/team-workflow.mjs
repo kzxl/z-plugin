@@ -1,5 +1,7 @@
-import { discardWorktree, snapshotWorktree } from './git-worktree.mjs';
+import { discardWorktree, getWorktreeDiff, snapshotWorktree } from './git-worktree.mjs';
 import { runShellCommand } from './process-utils.mjs';
+import { loadRepoConfig } from './repo-config.mjs';
+import { runPreReviewGates, validateGatesList } from './runtime-bridge.mjs';
 
 const VALID_TEAM_MODES = new Set(['fast', 'collaborative']);
 const VALID_VERIFY_ORDERS = new Set(['before_review', 'after_review']);
@@ -65,6 +67,7 @@ export function planTeam(input) {
       ? input.team.maxReviewRepairs
       : 1;
   const reviewerFallback = input.team.reviewerFallback ?? (mode === 'collaborative');
+  const gates = input.team.gates !== undefined ? validateGatesList(input.team.gates, 'team.gates') : null;
 
   return {
     kind: 'root',
@@ -80,6 +83,8 @@ export function planTeam(input) {
     reviewerId: reviewerId?.trim() ?? null,
     challengerId: challengerId?.trim() ?? null,
     reviewerFallback: Boolean(reviewerFallback),
+    gates,
+    preReviewGates: null,
     originalPrompt: input.prompt,
     preflightId: null,
     preflight: null,
@@ -499,10 +504,75 @@ async function startReview(engine, root) {
     return;
   }
   const tree = root.verifiedTree || (await snapshotWorktree(root.workingDir));
-  const reviewId = `${root.id}-review-${root.team.round}`;
-  const team = { ...root.team, stage: 'reviewing', reviewId, tree, note: null };
-  if (!engine.updateAndEmitJob(root.id, { team }, root.team)) return;
-  engine.emitAndStoreEvent(root.id, 'team', `Handing revision ${team.round} to a separate reviewer.`, { reviewId });
+  let effectiveGates = [];
+  if (Array.isArray(root.team.gates)) {
+    effectiveGates = root.team.gates;
+  } else {
+    try {
+      effectiveGates = loadRepoConfig(root.repoPath).config?.gates ?? [];
+    } catch {
+      effectiveGates = [];
+    }
+  }
+  let currentRoot = root;
+  if (effectiveGates.length > 0) {
+    const diff = await getWorktreeDiff(root.workingDir, 200_000, {
+      baseRef: root.baseCommit || root.baseBranch,
+    });
+    const gateRes = await runPreReviewGates({
+      worktreePath: root.workingDir,
+      baseRef: diff.mergeBase || root.baseCommit,
+      diffText: diff.diffText,
+      changedFiles: diff.changedFiles,
+      treeHash: diff.treeHash,
+      gates: effectiveGates,
+      commitMessage: root.title,
+    });
+    const gatedTeam = { ...root.team, preReviewGates: gateRes, tree: diff.treeHash };
+    const saved = engine.updateAndEmitJob(root.id, { team: gatedTeam }, root.team);
+    if (!saved) return;
+    currentRoot = saved;
+    const summaryText = gateRes.results
+      .map((r) => `${r.gate}:${r.status}${r.findingsCount ? `(${r.findingsCount})` : ''}`)
+      .join(', ');
+    engine.emitAndStoreEvent(
+      root.id,
+      'team',
+      `Pre-review gates ${gateRes.passed ? 'passed' : 'failed'}: ${summaryText}`,
+      { preReviewGates: gateRes },
+    );
+    if (!gateRes.passed) {
+      const details = gateRes.results
+        .filter((r) => r.status === 'fail')
+        .flatMap((r) => [`[${r.gate}] ${r.summary}`, ...r.findings.map((f) => `- ${f}`)])
+        .join('\n');
+      if ((gatedTeam.verifyRepairs ?? 0) < (gatedTeam.maxVerifyRepairs ?? 0)) {
+        const nextTeam = {
+          ...gatedTeam,
+          stage: 'editing',
+          round: gatedTeam.round + 1,
+          repairs: (gatedTeam.repairs ?? 0) + 1,
+          verifyRepairs: (gatedTeam.verifyRepairs ?? 0) + 1,
+          preReviewGates: gateRes,
+          note: `Pre-review gate failed; auto-repair attempt ${(gatedTeam.verifyRepairs ?? 0) + 1}/${gatedTeam.maxVerifyRepairs}.`,
+        };
+        await engine.resume(
+          root.id,
+          { feedback: `Deterministic pre-review gates failed before reviewer handoff. Fix these issues:\n${details}` },
+          gatedTeam,
+          { nextTeam },
+        );
+        return;
+      }
+      blockTeam(engine, currentRoot, `Pre-review gate(s) failed before review:\n${details.slice(0, 1500)}`);
+      return;
+    }
+  }
+
+  const reviewId = `${currentRoot.id}-review-${currentRoot.team.round}`;
+  const team = { ...currentRoot.team, stage: 'reviewing', reviewId, tree, note: null };
+  if (!engine.updateAndEmitJob(currentRoot.id, { team }, currentRoot.team)) return;
+  engine.emitAndStoreEvent(currentRoot.id, 'team', `Handing revision ${team.round} to a separate reviewer.`, { reviewId });
 
   const excludeIds = new Set([root.memberId, ...root.attempts.map((attempt) => attempt.memberId)]);
   const originalPrompt = team.originalPrompt || root.prompt;
@@ -521,8 +591,14 @@ async function startReview(engine, root) {
       'Start your final response with exactly one decision line: REVIEW: PASS or REVIEW: CHANGES. If changes are needed, list actionable findings below it.',
     );
   }
-  if (root.verifyExitCode === 0) {
-    promptLines.push('', `Verification already passed on this exact tree (exit 0): ${root.verifyCommand}`);
+  if (currentRoot.verifyExitCode === 0) {
+    promptLines.push('', `Verification already passed on this exact tree (exit 0): ${currentRoot.verifyCommand}`);
+  }
+  if (currentRoot.team.preReviewGates?.results?.length) {
+    promptLines.push('', 'Deterministic pre-review gates passed on this tree:');
+    for (const g of currentRoot.team.preReviewGates.results) {
+      promptLines.push(`- ${g.gate}: ${g.status} (${g.summary})`);
+    }
   }
   if (Array.isArray(team.suggestions) && team.suggestions.length > 0) {
     promptLines.push('', 'Pre-flight suggestions (non-binding considerations):');

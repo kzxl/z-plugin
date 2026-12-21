@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import {
   abortRebaseIfNeeded,
   getBranchHead,
+  getWorktreeDiff,
   mergeWorktree,
   rebaseWorktreeOnto,
   snapshotWorktree,
 } from './git-worktree.mjs';
 import { runShellCommand } from './process-utils.mjs';
 import { canonicalRepoPath } from './repo-config.mjs';
+import { runPreReviewGates } from './runtime-bridge.mjs';
 import { isTeamActive } from './team-workflow.mjs';
 
 const VALID_QUEUE_STRATEGIES = new Set(['merge', 'squash']);
@@ -539,6 +541,58 @@ export class RefineryQueue {
           rebasedPatch.team = { ...job.team, tree: rebaseRes.treeHash };
         }
         job = this.engine.updateAndEmitJob(job.id, rebasedPatch);
+      }
+
+      if (job.team?.kind === 'root' && job.team.preReviewGates) {
+        const prevGates = job.team.preReviewGates;
+        const gateNames = Array.isArray(prevGates.results) ? prevGates.results.map((r) => r.gate) : [];
+        if (gateNames.length > 0 && (rebaseRes.rebased || prevGates.treeHash !== rebaseRes.treeHash)) {
+          const diff = await getWorktreeDiff(job.workingDir, 200_000, { baseRef: rebaseRes.targetHead });
+          const gateRes = await runPreReviewGates({
+            worktreePath: job.workingDir,
+            baseRef: diff.mergeBase || rebaseRes.targetHead,
+            diffText: diff.diffText,
+            changedFiles: diff.changedFiles,
+            treeHash: rebaseRes.treeHash,
+            gates: gateNames,
+            commitMessage,
+          });
+          job = this.engine.updateAndEmitJob(job.id, {
+            team: { ...job.team, preReviewGates: gateRes, tree: rebaseRes.treeHash },
+          });
+          if (!gateRes.passed) {
+            const msg = 'Refinery post-rebase pre-review gate failed. Worktree preserved for resume.';
+            this.engine.updateAndEmitJob(job.id, {
+              status: 'failed',
+              errorKind: 'gate_failed',
+              errorMessage: msg,
+              team: { ...job.team, stage: 'blocked', blockedAt: 'reviewing', note: msg },
+              finishedAt: new Date().toISOString(),
+            });
+            const failed = this.engine.db.updateMergeQueueItem(item.id, {
+              status: 'failed',
+              errorKind: 'gate_failed',
+              errorMessage: msg,
+              ownerPid: null,
+              finishedAt: new Date().toISOString(),
+            });
+            this.engine.emitAndStoreEvent(job.id, 'error', msg, { preReviewGates: gateRes, mergeQueueItemId: item.id });
+            this.emitItem(failed);
+            return;
+          }
+        } else if (!prevGates.passed) {
+          const msg = 'Cannot merge. Pre-review gate proof did not pass.';
+          const failed = this.engine.db.updateMergeQueueItem(item.id, {
+            status: 'failed',
+            errorKind: 'gate_failed',
+            errorMessage: msg,
+            ownerPid: null,
+            finishedAt: new Date().toISOString(),
+          });
+          this.engine.emitAndStoreEvent(job.id, 'error', msg, { mergeQueueItemId: item.id });
+          this.emitItem(failed);
+          return;
+        }
       }
 
       const currentTargetHead = await getBranchHead(job.repoPath, item.targetBranch);

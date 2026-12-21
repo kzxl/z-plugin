@@ -199,6 +199,7 @@ export function buildProofOfWork(job, diffInfo = null) {
     },
     review,
     deliberation,
+    gates: team?.preReviewGates ?? null,
     attemptsCount: Array.isArray(job?.attempts) ? job.attempts.length : 0,
     usage: job?.usage ?? null,
     finalizeStrategy: job?.finalizeStrategy ?? null,
@@ -1125,6 +1126,7 @@ export class CrewEngine extends EventEmitter {
         repairs: teamHandoff ? (job.team.repairs ?? 0) + 1 : 0,
         verifyRepairs: teamHandoff ? (job.team.verifyRepairs ?? 0) : 0,
         reviewRepairs: teamHandoff ? (job.team.reviewRepairs ?? 0) : 0,
+        preReviewGates: null,
         pendingDecision: null,
         ownerPid: process.pid,
       };
@@ -1754,6 +1756,15 @@ export class CrewEngine extends EventEmitter {
         throw new Error('Cannot merge because the team stage has already changed.');
       }
       const expectedTree = job.team?.kind === 'root' ? merging.tree : (job.verifiedTree ?? undefined);
+      if (
+        input.action === 'merge' &&
+        job.team?.kind === 'root' &&
+        job.team.preReviewGates &&
+        (!job.team.preReviewGates.passed || (expectedTree && job.team.preReviewGates.treeHash !== expectedTree))
+      ) {
+        if (merging) this.updateAndEmitJob(jobId, { team: job.team }, merging);
+        throw new Error('Cannot merge. Pre-review gate proof failed or is stale for the current worktree tree.');
+      }
       let mergeRes;
       try {
         mergeRes = await mergeWorktree(

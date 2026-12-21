@@ -198,6 +198,11 @@ const TOOLS = [
             maxVerifyRepairs: { type: 'integer', minimum: 0, maximum: 5 },
             maxReviewRepairs: { type: 'integer', minimum: 0, maximum: 5 },
             reviewerFallback: { type: 'boolean' },
+            gates: {
+              type: 'array',
+              items: { type: 'string', enum: ['z-gate', 'z-craft'] },
+              description: 'Optional fixed allowlist of deterministic pre-review gates run before calling the reviewer LLM.',
+            },
           },
         },
         allowFallback: { type: 'boolean', description: 'Automatically fail over on quota/auth/sandbox/runtime errors (default: true).' },
