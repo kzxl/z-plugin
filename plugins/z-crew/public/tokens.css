@@ -1,0 +1,192 @@
+:root {
+  /* Typography */
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+
+  --type-display: 28px;
+  --type-h1: 20px;
+  --type-h2: 16px;
+  --type-body: 14px;
+  --type-caption: 12px;
+  --type-micro: 11px;
+
+  /* ── Spacing ── */
+  --space-2xs: 2px;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-2xl: 32px;
+
+  /* Row heights */
+  --row-web: 36px;
+  --row-web-compact: 32px;
+
+  /* Radii */
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-pill: 9999px;
+
+  /* Elevation */
+  --elevation-0: none;
+  --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --elevation-overlay: 0 8px 24px rgba(0, 0, 0, 0.12);
+
+  /* Motion */
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-data: 300ms;
+
+  /* Light Mode Brand & Neutrals */
+  --brand-primary: #005496;
+  --brand-primary-hover: #004077;
+  --brand-fg: #005496;
+  --brand-on-solid: #ffffff;
+  --brand-bg: rgba(0, 84, 150, 0.1);
+  --brand-border: rgba(0, 84, 150, 0.25);
+
+  --bg-canvas: #f4f6f9;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f8fafc;
+  --bg-hover: #f1f5f9;
+  --modal-scrim: rgba(15, 23, 42, 0.48);
+
+  --border-subtle: #edf2f7;
+  --border-default: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --border-input: #7f8ba0;
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #607085;
+  --text-disabled: #94a3b8;
+
+  /* Light Mode Semantic States */
+  --success-fg: #1f7a40;
+  --success-solid: #1f7a40;
+  --success-bg: #e9f2ec;
+  --success-border: rgba(31, 122, 64, 0.25);
+
+  --warning-fg: #936025;
+  --warning-solid: #936025;
+  --warning-bg: #f4efe9;
+  --warning-border: rgba(147, 96, 37, 0.25);
+
+  --danger-fg: #c63131;
+  --danger-solid: #c63131;
+  --danger-bg: #f9eaea;
+  --danger-border: rgba(198, 49, 49, 0.25);
+
+  --info-fg: #267299;
+  --info-solid: #267299;
+  --info-bg: #e9f1f5;
+  --info-border: rgba(38, 114, 153, 0.25);
+
+  /* Tactical HQ Floor & Workstation Tokens (Light) */
+  --floor-bg: #eef2f7;
+  --floor-grid: rgba(15, 23, 42, 0.055);
+  --desk-bg: #ffffff;
+  --desk-surface: #f1f5f9;
+  --desk-border: #cbd5e1;
+  --desk-active-border: #005496;
+  --desk-verify-border: #267299;
+  --desk-cooldown-border: #c63131;
+  --bubble-bg: #ffffff;
+  --bubble-border: #cbd5e1;
+
+  /* Diff Viewer Tokens (Light) */
+  --diff-add-bg: #e6f4ea;
+  --diff-add-fg: #14532d;
+  --diff-del-bg: #fce8e8;
+  --diff-del-fg: #7f1d1d;
+  --diff-hunk-bg: #e7f0f7;
+  --diff-hunk-fg: #1d4e6d;
+  --diff-file-bg: #e2e8f0;
+  --diff-file-fg: #0f172a;
+
+  /* Operator Driver Accents (Light, muted) */
+  --driver-claude: #9a5b32;
+  --driver-codex: #1f7a5c;
+  --driver-opencode: #365f9c;
+  --driver-grok: #4b5563;
+  --driver-gemini: #2f6f8f;
+  --driver-generic: #5f5b78;
+}
+
+[data-theme="dark"] {
+  --brand-primary: #537bb4;
+  --brand-primary-hover: #7595c3;
+  --brand-fg: #7595c3;
+  --brand-on-solid: #0d0f13;
+  --brand-bg: rgba(117, 149, 195, 0.12);
+  --brand-border: rgba(117, 149, 195, 0.28);
+
+  --bg-canvas: #0d0f13;
+  --bg-surface: #151822;
+  --bg-elevated: #1a1e2a;
+  --bg-hover: #222736;
+  --modal-scrim: rgba(0, 0, 0, 0.64);
+
+  --border-subtle: #1c212c;
+  --border-default: #242934;
+  --border-strong: #363c4c;
+  --border-input: #68728a;
+
+  --text-primary: #e6e8ee;
+  --text-secondary: #9aa1b2;
+  --text-muted: #868ea0;
+  --text-disabled: #5d6678;
+
+  --success-fg: #5ba171;
+  --success-solid: #4f8c62;
+  --success-bg: rgba(91, 161, 113, 0.12);
+  --success-border: rgba(91, 161, 113, 0.25);
+
+  --warning-fg: #c29f55;
+  --warning-solid: #c29f55;
+  --warning-bg: rgba(194, 159, 85, 0.12);
+  --warning-border: rgba(194, 159, 85, 0.25);
+
+  --danger-fg: #cc7d7d;
+  --danger-solid: #b84a4a;
+  --danger-bg: rgba(204, 125, 125, 0.12);
+  --danger-border: rgba(204, 125, 125, 0.25);
+
+  --info-fg: #7595c3;
+  --info-solid: #537bb4;
+  --info-bg: rgba(117, 149, 195, 0.12);
+  --info-border: rgba(117, 149, 195, 0.25);
+
+  /* Tactical HQ Floor & Workstation Tokens (Dark Tactical Default) */
+  --floor-bg: #0b0e14;
+  --floor-grid: rgba(148, 163, 184, 0.06);
+  --desk-bg: #121722;
+  --desk-surface: #181f2e;
+  --desk-border: #263042;
+  --desk-active-border: #5a94c9;
+  --desk-verify-border: #c29f55;
+  --desk-cooldown-border: #b84a4a;
+  --bubble-bg: #1a2232;
+  --bubble-border: #334155;
+
+  /* Diff Viewer Tokens (Dark) */
+  --diff-add-bg: rgba(79, 140, 98, 0.16);
+  --diff-add-fg: #8fd1a3;
+  --diff-del-bg: rgba(184, 74, 74, 0.18);
+  --diff-del-fg: #e5a3a3;
+  --diff-hunk-bg: rgba(83, 123, 180, 0.14);
+  --diff-hunk-fg: #9cc0e6;
+  --diff-file-bg: #1d2433;
+  --diff-file-fg: #e6e8ee;
+
+  /* Operator Driver Accents (Dark, muted tactical) */
+  --driver-claude: #c9885b;
+  --driver-codex: #5ba18a;
+  --driver-opencode: #7595c3;
+  --driver-grok: #9aa1b2;
+  --driver-gemini: #64a5bf;
+  --driver-generic: #938db5;
+}

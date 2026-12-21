@@ -1,0 +1,403 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CrewDb } from '../scripts/lib/db.mjs';
+import { CrewEngine } from '../scripts/lib/crew-engine.mjs';
+import { getDriver, VALID_DRIVER_IDS } from '../scripts/lib/drivers.mjs';
+import { classifyFailure } from '../scripts/lib/error-classifier.mjs';
+import { startHttpServer } from '../scripts/lib/http-server.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const mcpServerPath = path.resolve(__dirname, '..', 'scripts', 'mcp-server.mjs');
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'zcrew-test-'));
+
+let passed = 0;
+function check(cond, msg) {
+  assert.ok(cond, msg);
+  passed++;
+}
+
+async function waitForJobTerminal(engine, jobId, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const job = engine.getJob(jobId);
+    if (job && !['queued', 'running', 'verifying'].includes(job.status)) {
+      return job;
+    }
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  throw new Error(`Timed out waiting for job ${jobId}`);
+}
+
+function initTempGitRepo(name) {
+  const repoDir = path.join(tmpRoot, name);
+  fs.mkdirSync(repoDir, { recursive: true });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, windowsHide: true });
+  execFileSync('git', ['config', 'user.email', 'test@zcrew.local'], { cwd: repoDir, windowsHide: true });
+  execFileSync('git', ['config', 'user.name', 'Z-Crew Test'], { cwd: repoDir, windowsHide: true });
+  fs.writeFileSync(path.join(repoDir, 'README.md'), '# Temp Repo\n', 'utf8');
+  execFileSync('git', ['add', 'README.md'], { cwd: repoDir, windowsHide: true });
+  execFileSync('git', ['commit', '-m', 'chore: initial commit'], { cwd: repoDir, windowsHide: true });
+  return repoDir;
+}
+
+try {
+  console.log('1. Drivers construction & parsing verification');
+  {
+    check(VALID_DRIVER_IDS.includes('grok-cli'), 'grok-cli driver registered');
+    check(VALID_DRIVER_IDS.includes('codex-cli'), 'codex-cli driver registered');
+    check(VALID_DRIVER_IDS.includes('generic-cli'), 'generic-cli driver registered');
+
+    const codexNew = getDriver('codex-cli').buildInvocation(
+      { prompt: 'hi', promptFilePath: '/tmp/p.md', cwd: '/tmp', permissionMode: 'auto_edit', model: 'gpt-6-luna' },
+      'codex.exe',
+      {},
+    );
+    check(codexNew.args.includes('-s') && codexNew.args.includes('workspace-write'), 'codex auto_edit uses -s workspace-write');
+    check(!codexNew.args.includes('--full-auto'), 'codex does not use deprecated --full-auto');
+    check(codexNew.args.includes('-m') && codexNew.args.includes('gpt-6-luna'), 'codex passes model');
+
+    const codexRo = getDriver('codex-cli').buildInvocation(
+      { prompt: 'hi', promptFilePath: '/tmp/p.md', cwd: '/tmp', permissionMode: 'read_only' },
+      'codex.exe',
+      {},
+    );
+    check(codexRo.args.includes('read-only'), 'codex read_only maps to read-only');
+
+    const codexResume = getDriver('codex-cli').buildInvocation(
+      { prompt: 'follow up', promptFilePath: '/tmp/p.md', cwd: '/tmp', permissionMode: 'auto_edit', sessionId: 'thread-123' },
+      'codex.exe',
+      {},
+    );
+    check(codexResume.args[0] === 'exec' && codexResume.args[1] === 'resume' && codexResume.args[2] === 'thread-123', 'codex native resume uses exec resume <sessionId>');
+
+    const grokInv = getDriver('grok-cli').buildInvocation(
+      { prompt: 'hi', promptFilePath: '/tmp/prompt.md', cwd: '/tmp', permissionMode: 'read_only', model: 'grok-code', sessionId: 'sess-9' },
+      'grok.exe',
+      {},
+    );
+    check(grokInv.args.includes('--prompt-file') && grokInv.args.includes('/tmp/prompt.md'), 'grok uses --prompt-file');
+    check(grokInv.args.includes('--output-format') && grokInv.args.includes('stream-json'), 'grok requests stream-json');
+    check(grokInv.args.includes('plan'), 'grok maps read_only to plan');
+    check(grokInv.args.includes('-r') && grokInv.args.includes('sess-9'), 'grok resumes with -r');
+
+    const genInv = getDriver('generic-cli').buildInvocation(
+      { prompt: 'do work', promptFilePath: '/tmp/p.md', cwd: '/repo', permissionMode: 'auto_edit', model: 'm1' },
+      'mycli.exe',
+      { customArgs: ['run', '--file', '{promptFile}', '--model', '{model}', '--dir', '{cwd}'] },
+    );
+    check(genInv.args.join(' ') === 'run --file /tmp/p.md --model m1 --dir /repo', 'generic-cli expands template tokens');
+    check(genInv.stdinText === undefined, 'generic-cli skips stdin when prompt token is used');
+
+    const parsedCodex = getDriver('codex-cli').parseOutputLine(JSON.stringify({ type: 'thread.started', thread_id: 'tid-abc' }));
+    check(parsedCodex.sessionId === 'tid-abc', 'codex parser extracts thread_id');
+
+    const parsedGrok = getDriver('grok-cli').parseOutputLine(JSON.stringify({ type: 'result', session_id: 'g-1', result: 'GROK_OK' }));
+    check(parsedGrok.sessionId === 'g-1' && parsedGrok.finalText === 'GROK_OK', 'grok parser extracts result & session');
+
+    const opencodeInv = getDriver('opencode-cli').buildInvocation(
+      { prompt: 'hi', promptFilePath: '/tmp/p.md', cwd: '/tmp', permissionMode: 'auto_edit' },
+      'opencode.cmd',
+      {},
+    );
+    const fIdx = opencodeInv.args.indexOf('-f');
+    const sepIdx = opencodeInv.args.indexOf('--');
+    check(fIdx >= 0 && sepIdx === fIdx + 2, 'opencode-cli separates variadic -f from message with --');
+  }
+
+  console.log('2. Error classifier verification');
+  {
+    const rl = classifyFailure({ exitCode: 1, stderrTail: 'HTTP 429 rate limit reached' });
+    check(rl.kind === 'rate_limit' && rl.retryable && rl.cooldownSec > 0, 'rate_limit classified with cooldown');
+    const bal = classifyFailure({ exitCode: 1, stderrTail: 'API error (status 402 Payment Required): Grok Build usage balance exhausted' });
+    check(bal.kind === 'rate_limit' && bal.retryable && bal.cooldownSec > 0, '402 balance exhausted classified as rate_limit with cooldown');
+    const auth = classifyFailure({ exitCode: 1, stderrTail: 'Error: Not signed in. run grok login' });
+    check(auth.kind === 'auth_error' && auth.retryable && auth.cooldownSec > 0, 'auth_error classified with cooldown');
+    const sb = classifyFailure({ exitCode: 1, stderrTail: 'helper_unknown_error: setup refresh had errors' });
+    check(sb.kind === 'sandbox_error' && sb.retryable, 'sandbox_error classified');
+    const vf = classifyFailure({ verificationFailed: true, errorMessage: 'exit 1' });
+    check(vf.kind === 'verification_failed' && !vf.retryable, 'verification_failed is non-retryable');
+  }
+
+  console.log('3. Roster CRUD, validation & fallback cleanup');
+  {
+    const db = new CrewDb(path.join(tmpRoot, 'db-roster'));
+    const engine = new CrewEngine(db);
+    const defaults = await engine.listRoster();
+    check(defaults.length === 6, `seeded 6 default members (got ${defaults.length})`);
+    check(defaults.some((m) => m.id === 'grok-scout'), 'default roster includes grok-scout');
+    check(defaults.some((m) => m.id === 'opencode-dev'), 'default roster includes opencode-dev');
+
+    await assert.rejects(() => engine.addMember({ id: 'Bad ID!', driver: 'mock' }), /Invalid member id/);
+    await assert.rejects(() => engine.addMember({ id: 'custom-bad', driver: 'generic-cli' }), /requires binaryOverride/);
+
+    const added = await engine.addMember({
+      id: 'custom-tool',
+      displayName: 'Custom Tool',
+      driver: 'generic-cli',
+      binaryOverride: process.execPath,
+      roles: ['Script', 'docs'],
+      customArgs: ['-v'],
+      fallbackTo: 'codex-dev',
+    });
+    check(added.id === 'custom-tool' && added.available && added.roles.includes('script'), 'added generic-cli member with normalized roles');
+    await assert.rejects(() => engine.addMember({ id: 'custom-tool', driver: 'mock' }), /already exists/);
+
+    const holder = await engine.addMember({ id: 'holder', driver: 'mock', fallbackTo: 'custom-tool', roles: ['mockrole'] });
+    check(holder.fallbackTo === 'custom-tool', 'holder points to custom-tool');
+    await engine.removeMember('custom-tool');
+    const holderAfter = (await engine.listRoster()).find((m) => m.id === 'holder');
+    check(holderAfter.fallbackTo === null, 'removeMember clears dangling fallbackTo pointer');
+    db.close();
+  }
+
+  console.log('4. Smart role routing, auto-fallback & cycle protection');
+  {
+    const db = new CrewDb(path.join(tmpRoot, 'db-route'), { seedDefaults: false });
+    const engine = new CrewEngine(db);
+    const workDir = path.join(tmpRoot, 'route-work');
+    fs.mkdirSync(workDir, { recursive: true });
+
+    await engine.addMember({ id: 'm-a', driver: 'mock', roles: ['fix'], priority: 10, maxConcurrency: 1, fallbackTo: 'm-b' });
+    await engine.addMember({ id: 'm-b', driver: 'mock', roles: ['fix'], priority: 20, maxConcurrency: 2, fallbackTo: 'm-a' });
+
+    // 4a. Auto-fallback on rate_limit -> m-a enters cooldown -> m-b completes with verifyCommand
+    const fbJob = await engine.dispatch({
+      role: 'fix',
+      repoPath: workDir,
+      isolation: 'direct',
+      prompt: 'Run task [MOCK_FAIL:rate_limit]',
+      verifyCommand: 'node -e "process.exit(0)"',
+    });
+    // m-b will also see [MOCK_FAIL:rate_limit], so test one-way fail by using a second pair below.
+    const fbCycle = await waitForJobTerminal(engine, fbJob.id);
+    check(fbCycle.status === 'failed', 'cycle A->B->A terminates cleanly without infinite loop');
+    check(fbCycle.attempts.length === 2, `cycle tried each unique member once (got ${fbCycle.attempts.length})`);
+
+    // Clear cooldowns and verify explicit pre-flight reroute when primary is disabled/in cooldown
+    await engine.updateMember('m-a', { clearCooldown: true, enabled: false });
+    await engine.updateMember('m-b', { clearCooldown: true });
+    const okJob = await engine.dispatch({
+      memberId: 'm-a',
+      repoPath: workDir,
+      isolation: 'direct',
+      prompt: 'Hello from fallback [MOCK_WRITE:routed.txt=ok]',
+      allowFallback: true,
+    });
+    const okDone = await waitForJobTerminal(engine, okJob.id);
+    check(okDone.status === 'completed' && okDone.memberId === 'm-b', 'disabled primary reroutes to fallbackTo m-b');
+    check(fs.existsSync(path.join(workDir, 'routed.txt')), 'fallback worker wrote file');
+
+    // 4b. Verification failure does NOT trigger fallback
+    const verifyFailJob = await engine.dispatch({
+      memberId: 'm-b',
+      repoPath: workDir,
+      isolation: 'direct',
+      prompt: 'Do work',
+      verifyCommand: 'node -e "process.exit(1)"',
+      allowFallback: true,
+    });
+    const vfDone = await waitForJobTerminal(engine, verifyFailJob.id);
+    check(vfDone.status === 'failed' && vfDone.errorKind === 'verification_failed', 'verify failure reports verification_failed');
+    check(vfDone.attempts.length === 1, 'verify failure does not blindly re-run on fallback member');
+
+    // 4c. Unreachable role member throws cleanly when no sibling has the role
+    await engine.addMember({ id: 'm-missing', driver: 'generic-cli', binaryOverride: 'definitely-nonexistent-cli-xyz', roles: ['backup-test'], fallbackTo: 'm-b', priority: 1 });
+    await engine.updateMember('m-missing', { enabled: true });
+    await assert.rejects(
+      () =>
+        engine.dispatch({
+          role: 'backup-test',
+          repoPath: workDir,
+          isolation: 'direct',
+          prompt: 'Should reject cleanly',
+        }),
+      /No healthy crew member available/,
+    );
+    check(true, 'unreachable role member throws cleanly when no sibling has the role');
+    db.close();
+  }
+
+  // Test mid-run failover cleanly using a tiny Node script that fails with 429 on first member, mock succeeds on second
+  console.log('4d. Mid-run failover (rate_limit -> cooldown -> backup succeeds)');
+  {
+    const failScript = path.join(tmpRoot, 'fail-429.mjs');
+    fs.writeFileSync(failScript, 'process.stderr.write("HTTP 429 rate limit exceeded\\n"); process.exit(1);\n', 'utf8');
+    const db = new CrewDb(path.join(tmpRoot, 'db-midfb'), { seedDefaults: false });
+    const engine = new CrewEngine(db);
+    const workDir = path.join(tmpRoot, 'midfb-work');
+    fs.mkdirSync(workDir, { recursive: true });
+
+    await engine.addMember({
+      id: 'primary-429',
+      driver: 'generic-cli',
+      binaryOverride: process.execPath,
+      customArgs: [failScript],
+      roles: ['coder'],
+      priority: 10,
+      fallbackTo: 'backup-ok',
+    });
+    await engine.addMember({
+      id: 'backup-ok',
+      driver: 'mock',
+      roles: ['coder'],
+      priority: 20,
+    });
+
+    const job = await engine.dispatch({
+      role: 'coder',
+      repoPath: workDir,
+      isolation: 'direct',
+      prompt: 'Implement feature [MOCK_WRITE:saved.txt=recovered]',
+      verifyCommand: 'node -e "process.exit(0)"',
+    });
+    const done = await waitForJobTerminal(engine, job.id);
+    check(done.status === 'completed', `mid-run failover succeeded (got ${done.status}: ${done.errorMessage})`);
+    check(done.memberId === 'backup-ok', 'final owner is backup-ok');
+    check(done.attempts.length === 2, 'attempts records both primary failure and backup success');
+    check(done.attempts[0].errorKind === 'rate_limit', 'attempt 1 classified as rate_limit');
+    check(fs.existsSync(path.join(workDir, 'saved.txt')), 'backup wrote saved.txt');
+    const primaryAfter = (await engine.listRoster()).find((m) => m.id === 'primary-429');
+    check(primaryAfter.cooldownActive === true, 'primary-429 placed on cooldown after rate_limit');
+    const events = engine.getEvents(job.id, 0, 50);
+    check(events.some((e) => e.kind === 'fallback'), 'fallback event logged in job stream');
+    db.close();
+  }
+
+  console.log('5. Git worktree lifecycle (diff, resume, merge, discard)');
+  {
+    const repoDir = initTempGitRepo('wt-repo');
+    const db = new CrewDb(path.join(tmpRoot, 'db-wt'), { seedDefaults: false });
+    const engine = new CrewEngine(db);
+    await engine.addMember({ id: 'wt-worker', driver: 'mock', roles: ['dev'] });
+
+    const j1 = await engine.dispatch({
+      memberId: 'wt-worker',
+      repoPath: repoDir,
+      isolation: 'worktree',
+      prompt: 'Write greeting [MOCK_WRITE:hello.txt=from-z-crew] [MOCK_WRITE:nested/sub/item.txt=deep]',
+    });
+    const j1Done = await waitForJobTerminal(engine, j1.id);
+    check(j1Done.status === 'completed' && j1Done.branchName.startsWith('crew/'), 'worktree job completed on crew/ branch');
+    const diff = await engine.getDiff(j1.id);
+    check(diff.changedFiles.includes('hello.txt'), 'getDiff lists hello.txt');
+    check(diff.changedFiles.includes('nested/sub/item.txt'), 'getDiff lists nested untracked file via -uall');
+    check(diff.diffText.includes('+deep'), 'getDiff includes nested untracked file content');
+
+    const j1Resumed = await engine.resume(j1.id, { feedback: 'Also write [MOCK_WRITE:extra.txt=round2]' });
+    check(j1Resumed.status === 'queued', 'resume re-queues job');
+    const j1AfterResume = await waitForJobTerminal(engine, j1.id);
+    check(j1AfterResume.status === 'completed' && j1AfterResume.changedFilesCount === 3, 'resumed job wrote extra.txt');
+
+    const merged = await engine.finalize(j1.id, { action: 'merge' });
+    check(merged.status === 'merged' && Boolean(merged.mergedCommit), 'finalize merge succeeded');
+    check(fs.existsSync(path.join(repoDir, 'hello.txt')), 'hello.txt merged into main repo');
+    check(fs.existsSync(path.join(repoDir, 'extra.txt')), 'extra.txt merged into main repo');
+
+    const j2 = await engine.dispatch({
+      memberId: 'wt-worker',
+      repoPath: repoDir,
+      isolation: 'worktree',
+      prompt: 'Temp [MOCK_WRITE:throwaway.txt=bye]',
+    });
+    await waitForJobTerminal(engine, j2.id);
+    const discarded = await engine.finalize(j2.id, { action: 'discard' });
+    check(discarded.status === 'discarded', 'finalize discard succeeded');
+    check(!fs.existsSync(path.join(repoDir, 'throwaway.txt')), 'discarded file not in main repo');
+    db.close();
+  }
+
+  console.log('6. HTTP REST API + MCP stdio JSON-RPC integration');
+  {
+    const dataDir = path.join(tmpRoot, 'db-http');
+    const db = new CrewDb(dataDir, { seedDefaults: true });
+    const engine = new CrewEngine(db);
+    const srv = await startHttpServer(engine, { port: 0 });
+    try {
+      const health = await (await fetch(`${srv.url}/api/health`)).json();
+      check(health.ok && health.service === 'z-crew', 'HTTP /api/health responds ok');
+
+      const uiHtml = await (await fetch(`${srv.url}/`)).text();
+      check(uiHtml.includes('Z-Crew Tactical HQ'), 'Web UI serves index.html');
+
+      const addRes = await fetch(`${srv.url}/api/roster`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'api-mock', driver: 'mock', roles: ['smoke'], priority: 5 }),
+      });
+      check(addRes.status === 201, 'POST /api/roster creates member');
+
+      // Talk to MCP server over stdio attached to srv.port
+      const child = spawn(process.execPath, [mcpServerPath], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, ZCREW_PORT: String(srv.port), ZCREW_DATA_DIR: dataDir },
+      });
+
+      const pending = new Map();
+      let buf = '';
+      let nextId = 1;
+      child.stdout.on('data', (chunk) => {
+        buf += chunk;
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line);
+          if (msg.id && pending.has(msg.id)) {
+            pending.get(msg.id)(msg);
+            pending.delete(msg.id);
+          }
+        }
+      });
+
+      const rpc = (method, params) =>
+        new Promise((resolve, reject) => {
+          const id = nextId++;
+          const timer = setTimeout(() => reject(new Error(`MCP timeout: ${method}`)), 8000);
+          pending.set(id, (msg) => {
+            clearTimeout(timer);
+            resolve(msg);
+          });
+          child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+        });
+
+      const init = await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+      check(init.result?.serverInfo?.name === 'z-crew', 'MCP initialize returns z-crew');
+      const list = await rpc('tools/list', {});
+      const toolNames = (list.result?.tools || []).map((t) => t.name);
+      check(toolNames.length === 12, `MCP exposes 12 tools (got ${toolNames.length})`);
+      check(toolNames.includes('zcrew_roster_add') && toolNames.includes('zcrew_dispatch'), 'MCP exposes roster & dispatch tools');
+
+      const rosterCall = await rpc('tools/call', { name: 'zcrew_roster_list', arguments: {} });
+      const rosterPayload = JSON.parse(rosterCall.result.content[0].text);
+      check(rosterPayload.some((m) => m.id === 'api-mock'), 'MCP zcrew_roster_list sees api-mock');
+
+      const dispWork = path.join(tmpRoot, 'mcp-work');
+      fs.mkdirSync(dispWork, { recursive: true });
+      const dispCall = await rpc('tools/call', {
+        name: 'zcrew_dispatch',
+        arguments: { role: 'smoke', repoPath: dispWork, isolation: 'direct', prompt: 'Hi [MOCK_WRITE:mcp.txt=done]' },
+      });
+      const dispPayload = JSON.parse(dispCall.result.content[0].text);
+      check(dispPayload.memberId === 'api-mock', 'MCP zcrew_dispatch routed by role to api-mock');
+      const mcpDone = await waitForJobTerminal(engine, dispPayload.jobId);
+      check(mcpDone.status === 'completed' && fs.existsSync(path.join(dispWork, 'mcp.txt')), 'MCP dispatched job completed');
+
+      const rmCall = await rpc('tools/call', { name: 'zcrew_roster_remove', arguments: { id: 'api-mock' } });
+      check(!rmCall.result.isError, 'MCP zcrew_roster_remove removed api-mock');
+
+      child.stdin.end();
+      await new Promise((r) => child.once('close', r));
+    } finally {
+      await srv.close();
+      db.close();
+    }
+  }
+
+  console.log(`\nPASS: z-crew test suite (${passed} assertions)`);
+} finally {
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+}

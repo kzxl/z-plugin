@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "z-crew": {
+      "command": "node",
+      "args": [
+        "./scripts/mcp-server.mjs"
+      ]
+    }
+  }
+}

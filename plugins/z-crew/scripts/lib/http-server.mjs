@@ -1,0 +1,277 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '..', '..', 'public');
+
+function sendJson(res, status, body) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(body));
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  let total = 0;
+  const MAX_BODY = 1024 * 1024;
+  for await (const chunk of req) {
+    const buf = Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_BODY) {
+      throw new Error('Request body exceeds 1MB limit.');
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  return JSON.parse(raw);
+}
+
+function getContentType(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  switch (ext) {
+    case '.html':
+      return 'text/html; charset=utf-8';
+    case '.css':
+      return 'text/css; charset=utf-8';
+    case '.js':
+    case '.mjs':
+      return 'application/javascript; charset=utf-8';
+    case '.json':
+      return 'application/json; charset=utf-8';
+    case '.svg':
+      return 'image/svg+xml';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+export async function startHttpServer(engine, options = {}) {
+  const port = options.port ?? (Number(process.env.ZCREW_PORT) || 4789);
+  const publicDir = path.resolve(options.publicDir ?? DEFAULT_PUBLIC_DIR);
+  const sseClients = new Set();
+
+  const broadcast = (eventName, data) => {
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const client of sseClients) {
+      try {
+        client.write(frame);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  };
+
+  const onJobUpdated = (job) => broadcast('job_updated', job);
+  const onJobEvent = (evt) => broadcast('job_event', evt);
+  const onRosterUpdated = (roster) => broadcast('roster_updated', roster);
+
+  engine.on('job_updated', onJobUpdated);
+  engine.on('job_event', onJobEvent);
+  engine.on('roster_updated', onRosterUpdated);
+
+  const heartbeat = setInterval(() => {
+    for (const client of sseClients) {
+      try {
+        client.write(': heartbeat\n\n');
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, 25_000);
+  heartbeat.unref?.();
+
+  let actualPort = port;
+
+  const server = http.createServer(async (req, res) => {
+    const method = req.method ?? 'GET';
+    const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const pathname = parsedUrl.pathname;
+
+    try {
+      if (method === 'GET' && pathname === '/api/health') {
+        return sendJson(res, 200, {
+          ok: true,
+          service: 'z-crew',
+          pid: process.pid,
+          port: actualPort,
+          version: '1.19.0',
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/drivers') {
+        return sendJson(res, 200, engine.listDrivers());
+      }
+
+      if (method === 'GET' && pathname === '/api/roster') {
+        const refresh = parsedUrl.searchParams.get('refresh') === '1';
+        return sendJson(res, 200, await engine.listRoster(refresh));
+      }
+
+      if (method === 'POST' && pathname === '/api/roster') {
+        const body = await readJsonBody(req);
+        const created = await engine.addMember(body);
+        return sendJson(res, 201, created);
+      }
+
+      if (method === 'POST' && pathname === '/api/roster/health') {
+        return sendJson(res, 200, await engine.probeHealth());
+      }
+
+      const rosterMatch = pathname.match(/^\/api\/roster\/([^/]+?)(?:\/(health))?$/);
+      if (rosterMatch) {
+        const memberId = decodeURIComponent(rosterMatch[1]);
+        const sub = rosterMatch[2];
+        if (sub === 'health' && method === 'POST') {
+          const results = await engine.probeHealth(memberId);
+          return sendJson(res, 200, results[0]);
+        }
+        if (!sub && method === 'PATCH') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, await engine.updateMember(memberId, body));
+        }
+        if (!sub && method === 'DELETE') {
+          return sendJson(res, 200, await engine.removeMember(memberId));
+        }
+      }
+
+      if (method === 'GET' && pathname === '/api/jobs') {
+        return sendJson(
+          res,
+          200,
+          engine.listJobs({
+            status: parsedUrl.searchParams.get('status') ?? undefined,
+            memberId: parsedUrl.searchParams.get('memberId') ?? parsedUrl.searchParams.get('agent') ?? undefined,
+            search: parsedUrl.searchParams.get('search') ?? undefined,
+            limit: parsedUrl.searchParams.has('limit') ? Number(parsedUrl.searchParams.get('limit')) : undefined,
+          }),
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/jobs') {
+        const body = await readJsonBody(req);
+        if (!body.repoPath || typeof body.repoPath !== 'string') {
+          return sendJson(res, 400, { error: 'repoPath is required.' });
+        }
+        if (!body.prompt || typeof body.prompt !== 'string') {
+          return sendJson(res, 400, { error: 'prompt is required.' });
+        }
+        const job = await engine.dispatch(body);
+        return sendJson(res, 201, job);
+      }
+
+      if (method === 'GET' && pathname === '/api/events') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+        });
+        res.write(': connected\n\n');
+        sseClients.add(res);
+        req.on('close', () => sseClients.delete(res));
+        return;
+      }
+
+      const jobMatch = pathname.match(/^\/api\/jobs\/([^/]+?)(?:\/(diff|resume|cancel|finalize))?$/);
+      if (jobMatch) {
+        const jobId = decodeURIComponent(jobMatch[1]);
+        const sub = jobMatch[2];
+
+        if (method === 'GET' && !sub) {
+          const job = engine.getJob(jobId);
+          if (!job) return sendJson(res, 404, { error: `Job not found: ${jobId}` });
+          const tail = parsedUrl.searchParams.has('tail') ? Number(parsedUrl.searchParams.get('tail')) : 200;
+          const after = parsedUrl.searchParams.has('after') ? Number(parsedUrl.searchParams.get('after')) : 0;
+          return sendJson(res, 200, { job, events: engine.getEvents(jobId, after, tail) });
+        }
+        if (method === 'GET' && sub === 'diff') {
+          const maxChars = parsedUrl.searchParams.has('maxChars') ? Number(parsedUrl.searchParams.get('maxChars')) : 40_000;
+          return sendJson(res, 200, await engine.getDiff(jobId, maxChars));
+        }
+        if (method === 'POST' && sub === 'resume') {
+          const body = await readJsonBody(req);
+          if (!body.feedback || typeof body.feedback !== 'string') {
+            return sendJson(res, 400, { error: 'feedback is required.' });
+          }
+          return sendJson(res, 200, await engine.resume(jobId, body));
+        }
+        if (method === 'POST' && sub === 'cancel') {
+          return sendJson(res, 200, await engine.cancel(jobId));
+        }
+        if (method === 'POST' && sub === 'finalize') {
+          const body = await readJsonBody(req);
+          if (body.action !== 'merge' && body.action !== 'discard') {
+            return sendJson(res, 400, { error: "action must be 'merge' or 'discard'." });
+          }
+          return sendJson(res, 200, await engine.finalize(jobId, body));
+        }
+      }
+
+      if (pathname.startsWith('/api/')) {
+        return sendJson(res, 404, { error: 'API route not found' });
+      }
+
+      if (method !== 'GET' && method !== 'HEAD') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+
+      const relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      const candidate = path.resolve(publicDir, relPath);
+      if (!candidate.startsWith(publicDir + path.sep) && candidate !== path.join(publicDir, 'index.html')) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+
+      if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+
+      res.writeHead(200, { 'Content-Type': getContentType(candidate) });
+      fs.createReadStream(candidate).pipe(res);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = /not found|does not exist/i.test(msg) ? 404 : /already exists|invalid|required|cannot/i.test(msg) ? 400 : 500;
+      sendJson(res, status, { error: msg });
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      const addr = server.address();
+      actualPort = typeof addr === 'object' && addr ? addr.port : port;
+      resolve();
+    });
+  });
+
+  return {
+    server,
+    port: actualPort,
+    url: `http://127.0.0.1:${actualPort}`,
+    async close() {
+      clearInterval(heartbeat);
+      engine.removeListener('job_updated', onJobUpdated);
+      engine.removeListener('job_event', onJobEvent);
+      engine.removeListener('roster_updated', onRosterUpdated);
+      for (const client of sseClients) {
+        try {
+          client.end();
+        } catch {
+          // ignore
+        }
+      }
+      sseClients.clear();
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}

@@ -1,0 +1,602 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export const DEFAULT_ROSTER_SEED = Object.freeze([
+  {
+    id: 'claude-lead',
+    displayName: 'Claude Lead',
+    driver: 'claude-cli',
+    binaryOverride: null,
+    model: null,
+    roles: ['architecture', 'refactor', 'backend', 'review'],
+    systemPrompt: null,
+    defaultPermission: 'auto_edit',
+    maxConcurrency: 1,
+    priority: 10,
+    fallbackTo: 'codex-dev',
+    customArgs: [],
+    env: {},
+    enabled: true,
+  },
+  {
+    id: 'codex-dev',
+    displayName: 'Codex Dev',
+    driver: 'codex-cli',
+    binaryOverride: null,
+    model: null,
+    roles: ['bugfix', 'test', 'crud', 'backend', 'frontend'],
+    systemPrompt: null,
+    defaultPermission: 'auto_edit',
+    maxConcurrency: 2,
+    priority: 20,
+    fallbackTo: 'claude-lead',
+    customArgs: [],
+    env: {},
+    enabled: true,
+  },
+  {
+    id: 'codex-reviewer',
+    displayName: 'Codex Reviewer',
+    driver: 'codex-cli',
+    binaryOverride: null,
+    model: null,
+    roles: ['review', 'audit'],
+    systemPrompt: 'Focus strictly on finding real bugs, security risks, edge cases, and regressions. Do not edit files.',
+    defaultPermission: 'read_only',
+    maxConcurrency: 2,
+    priority: 25,
+    fallbackTo: 'claude-lead',
+    customArgs: [],
+    env: {},
+    enabled: true,
+  },
+  {
+    id: 'grok-scout',
+    displayName: 'Grok Scout',
+    driver: 'grok-cli',
+    binaryOverride: null,
+    model: null,
+    roles: ['research', 'docs', 'review'],
+    systemPrompt: null,
+    defaultPermission: 'auto_edit',
+    maxConcurrency: 2,
+    priority: 30,
+    fallbackTo: 'gemini-scout',
+    customArgs: [],
+    env: {},
+    enabled: true,
+  },
+  {
+    id: 'opencode-dev',
+    displayName: 'OpenCode Dev',
+    driver: 'opencode-cli',
+    binaryOverride: null,
+    model: null,
+    roles: ['bugfix', 'crud', 'frontend', 'script'],
+    systemPrompt: null,
+    defaultPermission: 'auto_edit',
+    maxConcurrency: 2,
+    priority: 35,
+    fallbackTo: 'codex-dev',
+    customArgs: [],
+    env: {},
+    enabled: true,
+  },
+  {
+    id: 'gemini-scout',
+    displayName: 'Gemini Scout',
+    driver: 'gemini-cli',
+    binaryOverride: null,
+    model: null,
+    roles: ['research', 'docs', 'explore'],
+    systemPrompt: null,
+    defaultPermission: 'read_only',
+    maxConcurrency: 2,
+    priority: 40,
+    fallbackTo: 'codex-dev',
+    customArgs: [],
+    env: {},
+    enabled: true,
+  },
+]);
+
+function safeParseJson(raw, fallback) {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(String(raw));
+  } catch {
+    return fallback;
+  }
+}
+
+function mapMemberRow(row) {
+  return {
+    id: String(row.id),
+    displayName: String(row.display_name),
+    driver: String(row.driver),
+    binaryOverride: row.binary_override ? String(row.binary_override) : null,
+    model: row.model ? String(row.model) : null,
+    roles: safeParseJson(row.roles_json, []),
+    systemPrompt: row.system_prompt ? String(row.system_prompt) : null,
+    defaultPermission: String(row.default_permission || 'auto_edit'),
+    maxConcurrency: Number(row.max_concurrency ?? 1),
+    priority: Number(row.priority ?? 50),
+    fallbackTo: row.fallback_to ? String(row.fallback_to) : null,
+    customArgs: safeParseJson(row.custom_args_json, []),
+    env: safeParseJson(row.env_json, {}),
+    enabled: Number(row.enabled) !== 0,
+    cooldownUntil: row.cooldown_until ? String(row.cooldown_until) : null,
+    lastError: row.last_error ? String(row.last_error) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapJobRow(row) {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    memberId: String(row.member_id),
+    driver: String(row.driver),
+    requestedRole: row.requested_role ? String(row.requested_role) : null,
+    allowFallback: Number(row.allow_fallback ?? 1) !== 0,
+    attempts: safeParseJson(row.attempts_json, []),
+    errorKind: row.error_kind ? String(row.error_kind) : null,
+    repoPath: String(row.repo_path),
+    workingDir: String(row.working_dir),
+    worktreePath: row.worktree_path ? String(row.worktree_path) : null,
+    branchName: row.branch_name ? String(row.branch_name) : null,
+    baseBranch: row.base_branch ? String(row.base_branch) : null,
+    isolation: String(row.isolation),
+    permissionMode: String(row.permission_mode),
+    model: row.model ? String(row.model) : null,
+    prompt: String(row.prompt),
+    allowedFilesJson: row.allowed_files_json ? String(row.allowed_files_json) : null,
+    verifyCommand: row.verify_command ? String(row.verify_command) : null,
+    status: String(row.status),
+    sessionId: row.session_id ? String(row.session_id) : null,
+    summary: row.summary ? String(row.summary) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    exitCode: row.exit_code === null || row.exit_code === undefined ? null : Number(row.exit_code),
+    verifyExitCode:
+      row.verify_exit_code === null || row.verify_exit_code === undefined ? null : Number(row.verify_exit_code),
+    verifyOutput: row.verify_output ? String(row.verify_output) : null,
+    changedFilesCount: Number(row.changed_files_count ?? 0),
+    createdAt: String(row.created_at),
+    startedAt: row.started_at ? String(row.started_at) : null,
+    finishedAt: row.finished_at ? String(row.finished_at) : null,
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export class CrewDb {
+  constructor(dataDir, options = {}) {
+    this.dataDir = path.resolve(dataDir);
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    fs.mkdirSync(path.join(this.dataDir, 'prompts'), { recursive: true });
+    fs.mkdirSync(path.join(this.dataDir, 'logs'), { recursive: true });
+    fs.mkdirSync(path.join(this.dataDir, 'worktrees'), { recursive: true });
+
+    const dbPath = path.join(this.dataDir, 'z-crew.db');
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+    this.initSchema();
+
+    if (options.seedDefaults !== false) {
+      this.seedDefaultRosterIfEmpty();
+    }
+  }
+
+  initSchema() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS crew_members (
+        id TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        driver TEXT NOT NULL,
+        binary_override TEXT,
+        model TEXT,
+        roles_json TEXT NOT NULL,
+        system_prompt TEXT,
+        default_permission TEXT NOT NULL DEFAULT 'auto_edit',
+        max_concurrency INTEGER NOT NULL DEFAULT 1,
+        priority INTEGER NOT NULL DEFAULT 50,
+        fallback_to TEXT,
+        custom_args_json TEXT,
+        env_json TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        cooldown_until TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        driver TEXT NOT NULL,
+        requested_role TEXT,
+        allow_fallback INTEGER NOT NULL DEFAULT 1,
+        attempts_json TEXT NOT NULL DEFAULT '[]',
+        error_kind TEXT,
+        repo_path TEXT NOT NULL,
+        working_dir TEXT NOT NULL,
+        worktree_path TEXT,
+        branch_name TEXT,
+        base_branch TEXT,
+        isolation TEXT NOT NULL,
+        permission_mode TEXT NOT NULL,
+        model TEXT,
+        prompt TEXT NOT NULL,
+        allowed_files_json TEXT,
+        verify_command TEXT,
+        status TEXT NOT NULL,
+        session_id TEXT,
+        summary TEXT,
+        error_message TEXT,
+        exit_code INTEGER,
+        verify_exit_code INTEGER,
+        verify_output TEXT,
+        changed_files_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS job_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id TEXT NOT NULL,
+        ts TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL,
+        data_json TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_job_events_job_seq ON job_events(job_id, id);
+      CREATE INDEX IF NOT EXISTS idx_jobs_updated ON jobs(updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_jobs_member_status ON jobs(member_id, status);
+    `);
+  }
+
+  seedDefaultRosterIfEmpty() {
+    const row = this.db.prepare('SELECT COUNT(*) AS cnt FROM crew_members').get();
+    if (Number(row?.cnt ?? 0) > 0) return;
+    for (const member of DEFAULT_ROSTER_SEED) {
+      this.createMember(member);
+    }
+  }
+
+  createMember(member) {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(`
+        INSERT INTO crew_members (
+          id, display_name, driver, binary_override, model, roles_json, system_prompt,
+          default_permission, max_concurrency, priority, fallback_to, custom_args_json,
+          env_json, enabled, cooldown_until, last_error, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        member.id,
+        member.displayName,
+        member.driver,
+        member.binaryOverride ?? null,
+        member.model ?? null,
+        JSON.stringify(member.roles ?? []),
+        member.systemPrompt ?? null,
+        member.defaultPermission ?? 'auto_edit',
+        Number(member.maxConcurrency ?? 1),
+        Number(member.priority ?? 50),
+        member.fallbackTo ?? null,
+        JSON.stringify(member.customArgs ?? []),
+        JSON.stringify(member.env ?? {}),
+        member.enabled === false ? 0 : 1,
+        member.cooldownUntil ?? null,
+        member.lastError ?? null,
+        now,
+        now,
+      );
+    return this.getMember(member.id);
+  }
+
+  getMember(id) {
+    const row = this.db.prepare('SELECT * FROM crew_members WHERE id = ?').get(id);
+    return row ? mapMemberRow(row) : null;
+  }
+
+  listMembers() {
+    const rows = this.db
+      .prepare('SELECT * FROM crew_members ORDER BY priority ASC, id ASC')
+      .all();
+    return rows.map(mapMemberRow);
+  }
+
+  updateMember(id, patch) {
+    const sets = [];
+    const values = [];
+
+    const setIf = (col, val) => {
+      if (val === undefined) return;
+      sets.push(`${col} = ?`);
+      values.push(val);
+    };
+
+    setIf('display_name', patch.displayName);
+    setIf('driver', patch.driver);
+    if ('binaryOverride' in patch) setIf('binary_override', patch.binaryOverride ?? null);
+    if ('model' in patch) setIf('model', patch.model ?? null);
+    if (patch.roles !== undefined) setIf('roles_json', JSON.stringify(patch.roles));
+    if ('systemPrompt' in patch) setIf('system_prompt', patch.systemPrompt ?? null);
+    setIf('default_permission', patch.defaultPermission);
+    if (patch.maxConcurrency !== undefined) setIf('max_concurrency', Number(patch.maxConcurrency));
+    if (patch.priority !== undefined) setIf('priority', Number(patch.priority));
+    if ('fallbackTo' in patch) setIf('fallback_to', patch.fallbackTo ?? null);
+    if (patch.customArgs !== undefined) setIf('custom_args_json', JSON.stringify(patch.customArgs));
+    if (patch.env !== undefined) setIf('env_json', JSON.stringify(patch.env));
+    if (patch.enabled !== undefined) setIf('enabled', patch.enabled ? 1 : 0);
+    if ('cooldownUntil' in patch) setIf('cooldown_until', patch.cooldownUntil ?? null);
+    if ('lastError' in patch) setIf('last_error', patch.lastError ?? null);
+
+    sets.push('updated_at = ?');
+    values.push(new Date().toISOString());
+    values.push(id);
+
+    this.db.prepare(`UPDATE crew_members SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+    return this.getMember(id);
+  }
+
+  deleteMember(id) {
+    this.db.prepare('UPDATE crew_members SET fallback_to = NULL, updated_at = ? WHERE fallback_to = ?').run(
+      new Date().toISOString(),
+      id,
+    );
+    const res = this.db.prepare('DELETE FROM crew_members WHERE id = ?').run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  countActiveJobsByMember(memberId) {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE member_id = ? AND status IN ('queued', 'running', 'verifying')")
+      .get(memberId);
+    return Number(row?.cnt ?? 0);
+  }
+
+  getActiveJobCounts() {
+    const rows = this.db
+      .prepare(
+        "SELECT member_id, COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'running', 'verifying') GROUP BY member_id",
+      )
+      .all();
+    const counts = {};
+    for (const row of rows) {
+      counts[String(row.member_id)] = Number(row.cnt ?? 0);
+    }
+    return counts;
+  }
+
+  createJob(job) {
+    this.db
+      .prepare(`
+        INSERT INTO jobs (
+          id, title, member_id, driver, requested_role, allow_fallback, attempts_json, error_kind,
+          repo_path, working_dir, worktree_path, branch_name, base_branch,
+          isolation, permission_mode, model, prompt, allowed_files_json, verify_command,
+          status, session_id, summary, error_message, exit_code, verify_exit_code, verify_output,
+          changed_files_count, created_at, started_at, finished_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?
+        )
+      `)
+      .run(
+        job.id,
+        job.title,
+        job.memberId,
+        job.driver,
+        job.requestedRole ?? null,
+        job.allowFallback === false ? 0 : 1,
+        JSON.stringify(job.attempts ?? []),
+        job.errorKind ?? null,
+        job.repoPath,
+        job.workingDir,
+        job.worktreePath ?? null,
+        job.branchName ?? null,
+        job.baseBranch ?? null,
+        job.isolation,
+        job.permissionMode,
+        job.model ?? null,
+        job.prompt,
+        job.allowedFilesJson ?? null,
+        job.verifyCommand ?? null,
+        job.status,
+        job.sessionId ?? null,
+        job.summary ?? null,
+        job.errorMessage ?? null,
+        job.exitCode ?? null,
+        job.verifyExitCode ?? null,
+        job.verifyOutput ?? null,
+        job.changedFilesCount ?? 0,
+        job.createdAt,
+        job.startedAt ?? null,
+        job.finishedAt ?? null,
+        job.updatedAt,
+      );
+    return this.getJob(job.id);
+  }
+
+  updateJob(id, patch) {
+    const columnMap = {
+      title: 'title',
+      memberId: 'member_id',
+      driver: 'driver',
+      requestedRole: 'requested_role',
+      errorKind: 'error_kind',
+      repoPath: 'repo_path',
+      workingDir: 'working_dir',
+      worktreePath: 'worktree_path',
+      branchName: 'branch_name',
+      baseBranch: 'base_branch',
+      isolation: 'isolation',
+      permissionMode: 'permission_mode',
+      model: 'model',
+      prompt: 'prompt',
+      allowedFilesJson: 'allowed_files_json',
+      verifyCommand: 'verify_command',
+      status: 'status',
+      sessionId: 'session_id',
+      summary: 'summary',
+      errorMessage: 'error_message',
+      exitCode: 'exit_code',
+      verifyExitCode: 'verify_exit_code',
+      verifyOutput: 'verify_output',
+      changedFilesCount: 'changed_files_count',
+      startedAt: 'started_at',
+      finishedAt: 'finished_at',
+      updatedAt: 'updated_at',
+    };
+
+    const sets = [];
+    const values = [];
+
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) continue;
+      if (key === 'allowFallback') {
+        sets.push('allow_fallback = ?');
+        values.push(value ? 1 : 0);
+        continue;
+      }
+      if (key === 'attempts') {
+        sets.push('attempts_json = ?');
+        values.push(JSON.stringify(value));
+        continue;
+      }
+      const col = columnMap[key];
+      if (!col) continue;
+      sets.push(`${col} = ?`);
+      values.push(value);
+    }
+
+    if (!('updatedAt' in patch)) {
+      sets.push('updated_at = ?');
+      values.push(new Date().toISOString());
+    }
+
+    if (sets.length > 0) {
+      values.push(id);
+      this.db.prepare(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+    }
+
+    const updated = this.getJob(id);
+    if (!updated) throw new Error(`Job not found: ${id}`);
+    return updated;
+  }
+
+  getJob(id) {
+    const row = this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id);
+    return row ? mapJobRow(row) : null;
+  }
+
+  listJobs(filter = {}) {
+    const clauses = [];
+    const params = [];
+
+    if (filter.status && filter.status !== 'all') {
+      if (filter.status === 'active') {
+        clauses.push("status IN ('queued', 'running', 'verifying')");
+      } else {
+        clauses.push('status = ?');
+        params.push(filter.status);
+      }
+    }
+
+    const memberFilter = filter.memberId || filter.agent;
+    if (memberFilter && memberFilter !== 'all') {
+      clauses.push('member_id = ?');
+      params.push(memberFilter);
+    }
+
+    if (filter.search && filter.search.trim().length > 0) {
+      clauses.push('(LOWER(title) LIKE ? OR LOWER(id) LIKE ? OR LOWER(prompt) LIKE ?)');
+      const term = `%${filter.search.trim().toLowerCase()}%`;
+      params.push(term, term, term);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.min(Math.max(Number(filter.limit) || 100, 1), 500);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`SELECT * FROM jobs ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params);
+    return rows.map(mapJobRow);
+  }
+
+  appendEvent(event) {
+    const res = this.db
+      .prepare('INSERT INTO job_events (job_id, ts, kind, text, data_json) VALUES (?, ?, ?, ?, ?)')
+      .run(
+        event.jobId,
+        event.ts,
+        event.kind,
+        event.text,
+        event.data ? JSON.stringify(event.data) : null,
+      );
+    return {
+      seq: Number(res.lastInsertRowid),
+      ...event,
+    };
+  }
+
+  getEvents(jobId, afterId = 0, limit = 200) {
+    const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 1000);
+    const rows = this.db
+      .prepare(
+        `SELECT id, job_id, ts, kind, text, data_json
+         FROM job_events
+         WHERE job_id = ? AND id > ?
+         ORDER BY id DESC
+         LIMIT ?`,
+      )
+      .all(jobId, Number(afterId) || 0, safeLimit);
+
+    return rows.reverse().map((row) => ({
+      seq: Number(row.id),
+      jobId: String(row.job_id),
+      ts: String(row.ts),
+      kind: String(row.kind),
+      text: String(row.text),
+      data: row.data_json ? safeParseJson(row.data_json, undefined) : undefined,
+    }));
+  }
+
+  close() {
+    this.db.close();
+  }
+}
+
+export function resolveDefaultDataDir() {
+  return process.env.ZCREW_DATA_DIR
+    ? path.resolve(process.env.ZCREW_DATA_DIR)
+    : path.join(os.homedir(), '.z-crew');
+}
+
+export function writePromptFile(dataDir, jobId, turn, content) {
+  const dir = path.join(dataDir, 'prompts');
+  fs.mkdirSync(dir, { recursive: true });
+  const filePath = path.join(dir, `${jobId}-turn-${turn}.md`);
+  fs.writeFileSync(filePath, content, 'utf8');
+  return filePath;
+}
+
+export function appendRawLog(dataDir, jobId, chunk) {
+  const dir = path.join(dataDir, 'logs');
+  fs.mkdirSync(dir, { recursive: true });
+  const filePath = path.join(dir, `${jobId}.log`);
+  fs.appendFileSync(filePath, chunk, 'utf8');
+}
