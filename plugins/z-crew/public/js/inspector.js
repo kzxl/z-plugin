@@ -23,6 +23,7 @@ import {
 
 let selectJobSeq = 0;
 let loadDiffSeq = 0;
+let lastDiffInfo = null;
 
 let handlers = {
   onOpenConfirm: () => {},
@@ -40,6 +41,7 @@ export function applyDrawerWidth() {
 
 export function closeInspector() {
   state.selectedJobId = null;
+  lastDiffInfo = null;
   state.drawerExpanded = false;
   els.inspectorDrawer.classList.remove('is-expanded');
   els.expandDrawerBtn.setAttribute('aria-pressed', 'false');
@@ -385,6 +387,83 @@ function renderBriefTab(job) {
   els.briefOutput.textContent = job.prompt || '';
 }
 
+function addProofChip(label, variant = '', title = '') {
+  const chip = document.createElement('span');
+  chip.className = `proof-chip${variant ? ` is-${variant}` : ''}`;
+  chip.textContent = label;
+  if (title) chip.title = title;
+  els.inspProofStrip.appendChild(chip);
+}
+
+function renderProofStrip(job, diffInfo = null) {
+  if (!els.inspProofStrip) return;
+  els.inspProofStrip.innerHTML = '';
+  const activeDiff = diffInfo && diffInfo.jobId === job.id ? diffInfo : null;
+
+  if (job.baseCommit) {
+    addProofChip(`base ${job.baseCommit.slice(0, 7)}`, '', `Base commit: ${job.baseCommit}`);
+  } else if (job.baseBranch) {
+    addProofChip(`base ${job.baseBranch}`, '', `Base branch: ${job.baseBranch}`);
+  }
+
+  if (job.verifiedTree) {
+    const matched = activeDiff?.treeHash ? activeDiff.treeHash === job.verifiedTree : null;
+    if (matched === false) {
+      addProofChip('tree drifted', 'fail', `Verified ${job.verifiedTree.slice(0, 7)} != current ${activeDiff.treeHash.slice(0, 7)}`);
+    } else {
+      addProofChip(`tree ${job.verifiedTree.slice(0, 7)}`, 'ok', `Verified tree: ${job.verifiedTree}`);
+    }
+  } else if (activeDiff?.treeHash) {
+    addProofChip(`tree ${activeDiff.treeHash.slice(0, 7)}`, '', `Current tree: ${activeDiff.treeHash}`);
+  }
+
+  const outCount = activeDiff?.outOfScopeFiles?.length ?? 0;
+  if (outCount > 0) {
+    addProofChip(`scope ${outCount} out`, 'warn', activeDiff.outOfScopeFiles.join(', '));
+  } else if (Array.isArray(job.allowedFiles) && job.allowedFiles.length > 0 && activeDiff) {
+    addProofChip('scope ok', 'ok', `Allowed: ${job.allowedFiles.join(', ')}`);
+  }
+
+  if (activeDiff?.mergeability) {
+    const m = activeDiff.mergeability;
+    if (m.status === 'clean') {
+      addProofChip('merge clean', 'ok', 'Preflight merge-tree clean');
+    } else if (m.status === 'conflict') {
+      addProofChip(`conflict (${m.conflictFiles.length})`, 'fail', m.conflictFiles.join(', '));
+    } else {
+      addProofChip('merge unknown', 'warn', m.reason || 'Unable to verify mergeability');
+    }
+  }
+
+  const vStage = getVerifyStage(job);
+  if (vStage !== 'skipped') {
+    addProofChip(
+      vStage === 'done' ? 'verify pass' : vStage === 'fail' ? 'verify fail' : 'verify pending',
+      vStage === 'done' ? 'ok' : vStage === 'fail' ? 'fail' : 'info',
+      job.verifyCommand || '',
+    );
+  }
+
+  if (job.usage && job.usage.totalTokens > 0) {
+    const costPart = typeof job.usage.costUsd === 'number' ? ` · $${job.usage.costUsd.toFixed(4)}` : '';
+    addProofChip(
+      `${job.usage.totalTokens.toLocaleString()} tok${costPart}`,
+      'info',
+      `in:${job.usage.inputTokens} out:${job.usage.outputTokens} cached:${job.usage.cachedTokens}`,
+    );
+  }
+
+  if (job.finalizeStrategy && job.mergedCommit) {
+    addProofChip(
+      `${job.finalizeStrategy} ${job.mergedCommit.slice(0, 7)}`,
+      job.status === 'kept' ? 'info' : 'ok',
+      `Finalized commit: ${job.mergedCommit}`,
+    );
+  }
+
+  els.inspProofStrip.hidden = els.inspProofStrip.children.length === 0;
+}
+
 export function renderInspector() {
   const job = state.jobs.find((j) => j.id === state.selectedJobId);
   if (!job) {
@@ -407,16 +486,17 @@ export function renderInspector() {
     .join(' / ');
 
   renderMissionStepper(job);
+  renderProofStrip(job, lastDiffInfo);
 
   const active = isJobActive(job);
   const pendingTeam = job.team?.kind === 'root' && !['ready', 'blocked'].includes(job.team.stage);
-  const canFinalize = !active && !pendingTeam && job.isolation === 'worktree' && !['merged', 'discarded'].includes(job.status);
+  const canFinalize = !active && !pendingTeam && job.isolation === 'worktree' && !['merged', 'kept', 'discarded'].includes(job.status);
   els.cancelJobBtn.hidden = !active;
   els.mergeJobBtn.hidden = !canFinalize || (job.team?.kind === 'root' && !isJobReadyMerge(job));
   els.finalizeDivider.hidden = !canFinalize;
   els.discardJobBtn.hidden = !canFinalize;
 
-  const canResume = !active && !pendingTeam && job.team?.kind !== 'review' && !['merged', 'discarded'].includes(job.status);
+  const canResume = !active && !pendingTeam && job.team?.kind !== 'review' && !['merged', 'kept', 'discarded'].includes(job.status);
   els.resumeBtn.disabled = !canResume;
   els.resumeInput.disabled = !canResume;
 
@@ -461,6 +541,7 @@ export async function loadDiff(jobId) {
   state.currentDiffFiles = [];
   els.diffFilesInfo.textContent = 'Loading diff...';
   els.diffScopeBadge.hidden = true;
+  if (els.diffMergeBadge) els.diffMergeBadge.hidden = true;
   els.diffFileJump.hidden = true;
   els.diffOutput.innerHTML = '';
   const loading = document.createElement('div');
@@ -470,10 +551,33 @@ export async function loadDiff(jobId) {
   try {
     const diff = await api(`/api/jobs/${encodeURIComponent(jobId)}/diff`);
     if (seq !== loadDiffSeq || state.selectedJobId !== jobId) return;
+    lastDiffInfo = { jobId, ...diff };
     state.currentDiffText = diff.diffText || '';
     state.currentDiffFiles = diff.changedFiles || [];
     els.diffFilesInfo.textContent = `${state.currentDiffFiles.length} file(s)${diff.truncated ? ' (truncated)' : ''}`;
+    if (els.diffMergeBadge) {
+      const m = diff.mergeability;
+      if (m?.status === 'clean') {
+        els.diffMergeBadge.hidden = false;
+        els.diffMergeBadge.className = 'badge badge-success';
+        els.diffMergeBadge.textContent = 'Merge Clean';
+        els.diffMergeBadge.title = 'Preflight merge-tree check passed';
+      } else if (m?.status === 'conflict') {
+        els.diffMergeBadge.hidden = false;
+        els.diffMergeBadge.className = 'badge badge-danger';
+        els.diffMergeBadge.textContent = `Conflict (${m.conflictFiles.length})`;
+        els.diffMergeBadge.title = m.conflictFiles.join(', ');
+      } else if (m?.status === 'unknown') {
+        els.diffMergeBadge.hidden = false;
+        els.diffMergeBadge.className = 'badge badge-warning';
+        els.diffMergeBadge.textContent = 'Merge Unknown';
+        els.diffMergeBadge.title = m.reason || 'Mergeability could not be checked';
+      } else {
+        els.diffMergeBadge.hidden = true;
+      }
+    }
     const job = state.jobs.find((j) => j.id === jobId);
+    if (job) renderProofStrip(job, lastDiffInfo);
     renderDiffViewer(diff.diffText, job, state.currentDiffFiles);
   } catch (err) {
     if (seq !== loadDiffSeq || state.selectedJobId !== jobId) return;
@@ -650,19 +754,21 @@ export function bindInspectorEvents() {
         ? `Verification command did not pass (${verifyLabel}). Confirm before merging.`
         : '';
     handlers.onOpenConfirm(
-      'Merge Worktree Branch',
-      `Merge mission ${id} branch into its base branch and clean up the worktree?`,
-      async () => {
+      'Finalize Worktree Branch',
+      `Finalize mission ${id} branch into its base branch or keep the branch?`,
+      async (strategy = 'merge') => {
         await api(`/api/jobs/${encodeURIComponent(id)}/finalize`, {
           method: 'POST',
-          body: JSON.stringify({ action: 'merge' }),
+          body: JSON.stringify({ action: 'merge', strategy }),
         });
         playSfx('merge');
-        showToast(`Merged ${id}.`);
+        showToast(strategy === 'keep_branch' ? `Kept branch for ${id}.` : `Finalized ${id} (${strategy}).`);
       },
       {
-        okLabel: warning ? 'Merge Anyway' : 'Merge Branch',
+        okLabel: warning ? 'Finalize Anyway' : 'Finalize Branch',
         okVariant: warning ? 'danger' : 'primary',
+        showStrategy: true,
+        defaultStrategy: 'merge',
         details: [
           `Branch: ${job?.branchName || 'unknown'} -> ${job?.baseBranch || 'base'}`,
           `Changed files: ${job?.changedFilesCount ?? 0}`,

@@ -127,6 +127,7 @@ export const els = {
   expandDrawerBtn: document.getElementById('expandDrawerBtn'),
   closeDrawerBtn: document.getElementById('closeDrawerBtn'),
   missionStepper: document.getElementById('missionStepper'),
+  inspProofStrip: document.getElementById('inspProofStrip'),
   teamStageNote: document.getElementById('teamStageNote'),
   inspAttemptsBox: document.getElementById('inspAttemptsBox'),
   tabStream: document.getElementById('tabStream'),
@@ -140,6 +141,7 @@ export const els = {
   eventList: document.getElementById('eventList'),
   diffFilesInfo: document.getElementById('diffFilesInfo'),
   diffScopeBadge: document.getElementById('diffScopeBadge'),
+  diffMergeBadge: document.getElementById('diffMergeBadge'),
   diffExpandAllBtn: document.getElementById('diffExpandAllBtn'),
   diffCollapseAllBtn: document.getElementById('diffCollapseAllBtn'),
   copyDiffBtn: document.getElementById('copyDiffBtn'),
@@ -209,6 +211,8 @@ export const els = {
   confirmTitle: document.getElementById('confirmTitle'),
   confirmMessage: document.getElementById('confirmMessage'),
   confirmDetails: document.getElementById('confirmDetails'),
+  confirmStrategyWrap: document.getElementById('confirmStrategyWrap'),
+  confirmStrategySelect: document.getElementById('confirmStrategySelect'),
   confirmWarning: document.getElementById('confirmWarning'),
   confirmCancelBtn: document.getElementById('confirmCancelBtn'),
   confirmOkBtn: document.getElementById('confirmOkBtn'),
@@ -220,7 +224,7 @@ export const cooldownInitialMs = new Map();
 
 export function statusBadgeClass(status) {
   if (status === 'completed' || status === 'merged') return 'badge-success';
-  if (status === 'running' || status === 'verifying' || status === 'queued') return 'badge-info';
+  if (status === 'kept' || status === 'running' || status === 'verifying' || status === 'queued') return 'badge-info';
   if (status === 'cancelled' || status === 'discarded') return 'badge-warning';
   if (status === 'failed') return 'badge-danger';
   return '';
@@ -248,7 +252,7 @@ export function getVerifyStage(job) {
 
 export function getPipelineStages(job) {
   if (job.team?.kind === 'root') {
-    if (job.status === 'merged') return ['done', 'done', 'done', 'done'];
+    if (job.status === 'merged' || job.status === 'kept') return ['done', 'done', 'done', 'done'];
     const team = job.team;
     const order = ['editing', 'reviewing', 'testing', 'ready'];
     const stage = team.stage === 'blocked' ? team.blockedAt : team.stage;
@@ -262,7 +266,7 @@ export function getPipelineStages(job) {
     const hasMerge = job.isolation === 'worktree';
     return ['done', 'done', getVerifyStage(job), hasMerge ? 'active' : 'done'];
   }
-  if (job.status === 'merged') return ['done', 'done', getVerifyStage(job), 'done'];
+  if (job.status === 'merged' || job.status === 'kept') return ['done', 'done', getVerifyStage(job), 'done'];
   if (job.status === 'failed') {
     return job.errorKind === 'verification_failed'
       ? ['done', 'done', 'fail', 'pending']

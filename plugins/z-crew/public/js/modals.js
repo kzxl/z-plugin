@@ -231,7 +231,15 @@ export function openMemberModal(member = null) {
 }
 
 export function openConfirm(title, message, action, options = {}) {
-  const { okLabel = 'Confirm', okVariant = 'danger', details = [], warning = '', warningDanger = false } = options;
+  const {
+    okLabel = 'Confirm',
+    okVariant = 'danger',
+    details = [],
+    warning = '',
+    warningDanger = false,
+    showStrategy = false,
+    defaultStrategy = 'merge',
+  } = options;
   state.confirmAction = action;
   els.confirmTitle.textContent = title;
   els.confirmMessage.textContent = message;
@@ -239,6 +247,9 @@ export function openConfirm(title, message, action, options = {}) {
   els.confirmOkBtn.className = `btn btn-sm ${okVariant === 'primary' ? 'btn-primary' : 'btn-danger'}`;
   els.confirmOkBtn.disabled = false;
   els.confirmCancelBtn.disabled = false;
+
+  els.confirmStrategyWrap.hidden = !showStrategy;
+  els.confirmStrategySelect.value = defaultStrategy;
 
   if (Array.isArray(details) && details.length > 0) {
     els.confirmDetails.hidden = false;
@@ -449,8 +460,10 @@ export function bindModalEvents() {
     els.confirmCancelBtn.disabled = true;
     els.confirmOkBtn.textContent = 'Working...';
     try {
-      await action();
+      const selectedStrategy = els.confirmStrategyWrap.hidden ? undefined : els.confirmStrategySelect.value;
+      await action(selectedStrategy);
       els.confirmModal.hidden = true;
+      els.confirmStrategyWrap.hidden = true;
       state.confirmAction = null;
     } catch (err) {
       els.confirmWarning.hidden = false;

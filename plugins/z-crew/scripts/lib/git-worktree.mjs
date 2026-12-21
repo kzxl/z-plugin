@@ -29,77 +29,148 @@ export async function isGitRepo(repoPath) {
 export async function assertGitRepo(repoPath) {
   const { stdout: topOut } = await runGit(['rev-parse', '--show-toplevel'], repoPath);
   const root = path.resolve(topOut.trim());
-  await runGit(['rev-parse', '--verify', 'HEAD'], root);
+  const { stdout: headOut } = await runGit(['rev-parse', '--verify', 'HEAD'], root);
   const { stdout: branchOut } = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], root);
-  return { root, currentBranch: branchOut.trim() };
+  return { root, currentBranch: branchOut.trim(), headCommit: headOut.trim() };
+}
+
+const VALID_FINALIZE_STRATEGIES = new Set(['merge', 'squash', 'keep_branch']);
+
+export function normalizeAllowedFiles(allowedFiles = []) {
+  if (!Array.isArray(allowedFiles)) return [];
+  return allowedFiles
+    .filter((file) => typeof file === 'string' && file.trim())
+    .map((file) => file.trim().replaceAll('\\', '/').replace(/^(\.\/)+/, ''));
+}
+
+export function findOutOfScopeFiles(files = [], allowedFiles = []) {
+  const scope = normalizeAllowedFiles(allowedFiles);
+  if (!scope.length) return [];
+  const ci = process.platform === 'win32';
+  const normalizedScope = scope.map((allowed) => (ci ? allowed.toLowerCase() : allowed));
+  return files.filter((file) => {
+    if (!file) return false;
+    const normFile = String(file).replaceAll('\\', '/').replace(/^(\.\/)+/, '');
+    const cmpFile = ci ? normFile.toLowerCase() : normFile;
+    return !normalizedScope.some((allowed) =>
+      allowed === cmpFile || (allowed.endsWith('/') && cmpFile.startsWith(allowed)),
+    );
+  });
 }
 
 export async function createWorktree(repoRoot, dataDir, jobId, baseBranch) {
   const info = await assertGitRepo(repoRoot);
   const targetBase = baseBranch ? validateSafeArg(baseBranch, 'baseBranch') : info.currentBranch;
   const startPoint = targetBase === 'HEAD' ? 'HEAD' : targetBase;
+  const { stdout: baseCommitRaw } = await runGit(['rev-parse', '--verify', `${startPoint}^{commit}`], info.root);
+  const baseCommit = baseCommitRaw.trim();
   const branchName = `crew/${validateSafeArg(jobId, 'jobId')}`;
   const worktreePath = path.join(dataDir, 'worktrees', jobId);
 
   fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
-  await runGit(['worktree', 'add', '-b', branchName, worktreePath, startPoint], info.root);
+  await runGit(['worktree', 'add', '-b', branchName, worktreePath, baseCommit], info.root);
 
   return {
     worktreePath,
     branchName,
     baseBranch: targetBase === 'HEAD' ? info.currentBranch : targetBase,
+    baseCommit,
   };
 }
 
-export async function getWorktreeDiff(workDir, maxChars = 40_000) {
+export async function checkMergeability(repoRoot, targetRef, candidateTreeOrCommit, mergeBase) {
+  try {
+    const { stdout: targetRaw } = await runGit(['rev-parse', '--verify', `${targetRef}^{commit}`], repoRoot);
+    const targetCommit = targetRaw.trim();
+    const args = ['merge-tree', '--write-tree', '--name-only', '-z', '--no-messages'];
+    if (mergeBase) args.push(`--merge-base=${mergeBase}`);
+    args.push(targetCommit, candidateTreeOrCommit);
+    await runGit(args, repoRoot);
+    return { status: 'clean', conflictFiles: [] };
+  } catch (err) {
+    if (err?.code === 1 && typeof err.stdout === 'string') {
+      const tokens = err.stdout.split('\0');
+      const conflicts = new Set();
+      // Index 0 is the resulting tree OID; file paths follow until the first empty token.
+      for (let i = 1; i < tokens.length; i++) {
+        const entry = tokens[i];
+        if (!entry) break;
+        conflicts.add(entry);
+      }
+      return { status: 'conflict', conflictFiles: Array.from(conflicts).sort() };
+    }
+    return {
+      status: 'unknown',
+      conflictFiles: [],
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function getWorktreeDiff(workDir, maxChars = 40_000, options = {}) {
   const { stdout: statusRaw } = await runGit(['status', '--porcelain', '-uall'], workDir);
   const statusText = statusRaw.trimEnd();
-  const statusLines = statusText ? statusText.split(/\r?\n/) : [];
-  const changedFiles = statusLines.map((line) => line.slice(3).trim()).filter(Boolean);
+  const { stdout: headRaw } = await runGit(['rev-parse', '--verify', 'HEAD'], workDir);
+  const headCommit = headRaw.trim();
 
-  const { stdout: trackedDiff } = await runGit(['diff', 'HEAD'], workDir);
-  let combined = trackedDiff;
-
-  const untracked = statusLines
-    .filter((line) => line.startsWith('?? '))
-    .map((line) => line.slice(3).trim())
-    .filter(Boolean);
-
-  for (const relPath of untracked) {
-    if (combined.length >= maxChars) break;
-    const absPath = path.resolve(workDir, relPath);
-    if (!absPath.startsWith(path.resolve(workDir))) continue;
+  let mergeBase = headCommit;
+  const baseRef = options.baseRef ? String(options.baseRef).trim() : null;
+  if (baseRef) {
     try {
-      const stat = fs.statSync(absPath);
-      if (!stat.isFile()) continue;
-      if (stat.size > 16 * 1024) {
-        combined += `\n--- /dev/null\n+++ b/${relPath}\n[untracked file omitted: ${stat.size} bytes]\n`;
-        continue;
-      }
-      const buf = fs.readFileSync(absPath);
-      if (buf.includes(0)) {
-        combined += `\n--- /dev/null\n+++ b/${relPath}\n[binary untracked file]\n`;
-        continue;
-      }
-      const lines = buf.toString('utf8').split(/\r?\n/);
-      const body = lines.map((l) => `+${l}`).join('\n');
-      combined += `\ndiff --git a/${relPath} b/${relPath}\nnew file mode 100644\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,${lines.length} @@\n${body}\n`;
+      const { stdout: mbRaw } = await runGit(['merge-base', baseRef, headCommit], workDir);
+      if (mbRaw.trim()) mergeBase = mbRaw.trim();
     } catch {
-      // Skip unreadable paths
+      mergeBase = headCommit;
     }
   }
 
+  const treeHash = await snapshotWorktree(workDir);
+  const { stdout: namesRaw } = await runGit(
+    ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', mergeBase, treeHash, '--'],
+    workDir,
+  );
+  const changedFiles = namesRaw.split('\0').filter(Boolean);
+
+  let combined = '';
   let truncated = false;
+  try {
+    const { stdout: diffRaw } = await runGit(
+      ['diff', '--no-ext-diff', '--ignore-submodules=none', mergeBase, treeHash, '--'],
+      workDir,
+    );
+    combined = diffRaw;
+  } catch {
+    try {
+      const { stdout: statRaw } = await runGit(['diff', '--stat', mergeBase, treeHash, '--'], workDir);
+      combined = `${statRaw}\n\n[diff omitted: exceeded max buffer]`;
+    } catch {
+      combined = '[diff omitted: exceeded max buffer]';
+    }
+    truncated = true;
+  }
+
   if (combined.length > maxChars) {
     combined = `${combined.slice(0, maxChars)}\n\n... [diff truncated at ${maxChars} chars]`;
     truncated = true;
   }
 
+  const outOfScopeFiles = findOutOfScopeFiles(changedFiles, options.allowedFiles);
+  const mergeability =
+    options.repoRoot && options.targetBranch
+      ? await checkMergeability(options.repoRoot, options.targetBranch, treeHash, mergeBase)
+      : null;
+
   return {
     changedFiles,
+    outOfScopeFiles,
     statusText,
     diffText: combined.trim(),
     truncated,
+    baseCommit: baseRef,
+    mergeBase,
+    headCommit,
+    treeHash,
+    mergeability,
   };
 }
 
@@ -130,9 +201,7 @@ async function assertMergeScope(worktreePath, targetCommit, headCommit, tree, al
     ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', base.trim(), tree, '--'],
     worktreePath,
   );
-  const outside = stdout.split('\0').filter((file) => file && !allowedFiles.some((allowed) =>
-    allowed === file || (allowed.endsWith('/') && file.startsWith(allowed)),
-  ));
+  const outside = findOutOfScopeFiles(stdout.split('\0').filter(Boolean), allowedFiles);
   if (outside.length) {
     throw Object.assign(
       new Error(`Merge blocked. Files outside the assigned scope: ${outside.map((file) => JSON.stringify(file)).join(', ')}. Worktree preserved.`),
@@ -141,87 +210,7 @@ async function assertMergeScope(worktreePath, targetCommit, headCommit, tree, al
   }
 }
 
-export async function mergeWorktree(repoRoot, worktreePath, branchName, targetBranch, commitMessage, allowedFiles = [], expectedTree) {
-  const safeTarget = validateSafeArg(targetBranch, 'targetBranch');
-  const safeBranch = validateSafeArg(branchName, 'branchName');
-  if (!Array.isArray(allowedFiles) || allowedFiles.some((file) => typeof file !== 'string')) {
-    throw new Error('Invalid allowedFiles. Expected a list of repository paths.');
-  }
-  const scope = allowedFiles.map((file) => file.replaceAll('\\', '/').replace(/^(\.\/)+/, ''));
-
-  const { stdout: wtStatus } = await runGit(['status', '--porcelain', '--untracked-files=normal'], worktreePath);
-  const hasChanges = Boolean(wtStatus.trim());
-  let mergeRef = safeBranch;
-  let targetCommit;
-  if (scope.length || expectedTree) {
-    const { stdout: checkout } = await runGit(['symbolic-ref', '-q', 'HEAD'], worktreePath);
-    if (checkout.trim() !== `refs/heads/${safeBranch}`) {
-      throw new Error(`Merge blocked. Restore the job branch ${safeBranch} in its worktree before merging.`);
-    }
-    const { stdout: target } = await runGit(['rev-parse', '--verify', `${safeTarget}^{commit}`], repoRoot);
-    const { stdout: workerHead } = await runGit(['rev-parse', '--verify', 'HEAD'], worktreePath);
-    targetCommit = target.trim();
-    mergeRef = workerHead.trim();
-    const tree = hasChanges ? await snapshotWorktree(worktreePath) : `${mergeRef}^{tree}`;
-    if (scope.length) await assertMergeScope(worktreePath, targetCommit, mergeRef, tree, scope);
-    if (expectedTree) {
-      const { stdout: candidate } = await runGit(['rev-parse', '--verify', tree], worktreePath);
-      if (candidate.trim() !== expectedTree) throw new Error('Cannot merge. Worktree changed after review and verification. Resume the team mission.');
-    }
-  }
-
-  if (hasChanges) {
-    await runGit(['add', '-A'], worktreePath);
-    await runGit(['commit', '-m', commitMessage], worktreePath);
-    if (scope.length || expectedTree) {
-      const { stdout: committed } = await runGit(['rev-parse', '--verify', `refs/heads/${safeBranch}`], worktreePath);
-      mergeRef = committed.trim();
-      if (scope.length) await assertMergeScope(worktreePath, targetCommit, mergeRef, mergeRef, scope);
-      if (expectedTree) {
-        const { stdout: committedTree } = await runGit(['rev-parse', '--verify', `${mergeRef}^{tree}`], worktreePath);
-        if (committedTree.trim() !== expectedTree) throw new Error('Cannot merge. The commit differs from the reviewed tree. Resume the team mission.');
-      }
-    }
-  }
-
-  const { stdout: mainStatus } = await runGit(['status', '--porcelain', '-uno'], repoRoot);
-  if (mainStatus.trim().length > 0) {
-    throw new Error(
-      'Repository working tree has uncommitted changes. Commit or stash changes in the main repo before merging.',
-    );
-  }
-
-  const { stdout: currentMainBranch } = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
-  if (currentMainBranch.trim() !== safeTarget && safeTarget !== 'HEAD') {
-    await runGit(['checkout', safeTarget], repoRoot);
-  }
-
-  if (scope.length) {
-    const { stdout: targetHead } = await runGit(['rev-parse', '--verify', 'HEAD'], repoRoot);
-    if (targetHead.trim() !== targetCommit) {
-      await assertMergeScope(worktreePath, targetHead.trim(), mergeRef, mergeRef, scope);
-    }
-  }
-
-  try {
-    await runGit(['merge', '--no-ff', mergeRef, '-m', commitMessage], repoRoot);
-  } catch (err) {
-    try {
-      await runGit(['merge', '--abort'], repoRoot);
-    } catch {
-      // Ignore if merge did not start
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Merge conflict or failure merging ${safeBranch} into ${safeTarget}. Worktree preserved. ${msg}`);
-  }
-
-  const { stdout: headSha } = await runGit(['rev-parse', 'HEAD'], repoRoot);
-  await discardWorktree(repoRoot, worktreePath, safeBranch, false);
-
-  return { mergedCommit: headSha.trim() };
-}
-
-export async function discardWorktree(repoRoot, worktreePath, branchName, forceBranchDelete = true) {
+async function removeWorktreeDirectory(repoRoot, worktreePath) {
   try {
     await runGit(['worktree', 'remove', '--force', worktreePath], repoRoot);
   } catch {
@@ -234,6 +223,165 @@ export async function discardWorktree(repoRoot, worktreePath, branchName, forceB
       // Ignore prune error
     }
   }
+}
+
+export async function mergeWorktree(
+  repoRoot,
+  worktreePath,
+  branchName,
+  targetBranch,
+  commitMessage,
+  allowedFiles = [],
+  expectedTree,
+  options = {},
+) {
+  const safeTarget = validateSafeArg(targetBranch, 'targetBranch');
+  const safeBranch = validateSafeArg(branchName, 'branchName');
+  const strategy = options?.strategy ?? 'merge';
+  const allowBranchSwitch = Boolean(options?.allowBranchSwitch);
+  const baseCommit = options?.baseCommit ? String(options.baseCommit).trim() : null;
+
+  if (!VALID_FINALIZE_STRATEGIES.has(strategy)) {
+    throw new Error(`Invalid finalize strategy '${strategy}'. Expected merge, squash, or keep_branch.`);
+  }
+  if (!Array.isArray(allowedFiles) || allowedFiles.some((file) => typeof file !== 'string')) {
+    throw new Error('Invalid allowedFiles. Expected a list of repository paths.');
+  }
+  const scope = normalizeAllowedFiles(allowedFiles);
+
+  const { stdout: wtStatus } = await runGit(['status', '--porcelain', '--untracked-files=normal'], worktreePath);
+  const hasChanges = Boolean(wtStatus.trim());
+  const { stdout: checkout } = await runGit(['symbolic-ref', '-q', 'HEAD'], worktreePath);
+  if (checkout.trim() !== `refs/heads/${safeBranch}`) {
+    throw new Error(`Merge blocked. Restore the job branch ${safeBranch} in its worktree before merging.`);
+  }
+  const { stdout: workerHead } = await runGit(['rev-parse', '--verify', 'HEAD'], worktreePath);
+  let mergeRef = workerHead.trim();
+  const candidateTree = hasChanges ? await snapshotWorktree(worktreePath) : `${mergeRef}^{tree}`;
+  let targetCommit;
+
+  if (scope.length || expectedTree) {
+    const targetLookupRef = strategy === 'keep_branch' && baseCommit ? baseCommit : safeTarget;
+    const { stdout: target } = await runGit(['rev-parse', '--verify', `${targetLookupRef}^{commit}`], repoRoot);
+    targetCommit = target.trim();
+    if (scope.length) await assertMergeScope(worktreePath, targetCommit, mergeRef, candidateTree, scope);
+    if (expectedTree) {
+      const { stdout: candidate } = await runGit(['rev-parse', '--verify', candidateTree], worktreePath);
+      if (candidate.trim() !== expectedTree) {
+        throw new Error('Cannot merge. Worktree changed after review and verification. Resume the team mission.');
+      }
+    }
+  }
+
+  let targetHead = null;
+  if (strategy !== 'keep_branch') {
+    const { stdout: mainStatus } = await runGit(['status', '--porcelain', '-uno'], repoRoot);
+    if (mainStatus.trim().length > 0) {
+      throw new Error(
+        'Repository working tree has uncommitted changes. Commit or stash changes in the main repo before merging.',
+      );
+    }
+
+    const { stdout: currentMainBranch } = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
+    const activeBranch = currentMainBranch.trim();
+    if (safeTarget !== 'HEAD' && activeBranch !== safeTarget) {
+      if (!allowBranchSwitch) {
+        throw Object.assign(
+          new Error(
+            `Merge blocked. Main repository is on branch '${activeBranch}', not target branch '${safeTarget}'. Switch branches manually, pass allowBranchSwitch: true, or use strategy 'keep_branch'.`,
+          ),
+          { code: 'BRANCH_MISMATCH' },
+        );
+      }
+      await runGit(['checkout', safeTarget], repoRoot);
+    }
+
+    const { stdout: targetHeadRaw } = await runGit(['rev-parse', '--verify', 'HEAD'], repoRoot);
+    targetHead = targetHeadRaw.trim();
+    if (scope.length && targetCommit && targetHead !== targetCommit) {
+      await assertMergeScope(worktreePath, targetHead, mergeRef, candidateTree, scope);
+    }
+
+    let preflightBase = baseCommit;
+    try {
+      const { stdout: mbRaw } = await runGit(['merge-base', targetHead, mergeRef], repoRoot);
+      if (mbRaw.trim()) preflightBase = mbRaw.trim();
+    } catch {
+      // Keep fallback baseCommit
+    }
+    const preflight = await checkMergeability(repoRoot, targetHead, candidateTree, preflightBase);
+    if (preflight.status === 'conflict') {
+      throw Object.assign(
+        new Error(
+          `Merge conflict predicted merging ${safeBranch} into ${safeTarget}: ${preflight.conflictFiles.join(', ')}. Worktree preserved.`,
+        ),
+        { code: 'MERGE_CONFLICT', conflictFiles: preflight.conflictFiles },
+      );
+    }
+  }
+
+  if (hasChanges) {
+    await runGit(['add', '-A'], worktreePath);
+    await runGit(['commit', '-m', commitMessage], worktreePath);
+    const { stdout: committed } = await runGit(['rev-parse', '--verify', `refs/heads/${safeBranch}`], worktreePath);
+    mergeRef = committed.trim();
+    if (scope.length || expectedTree) {
+      const postTarget = targetHead ?? targetCommit;
+      if (scope.length && postTarget) await assertMergeScope(worktreePath, postTarget, mergeRef, mergeRef, scope);
+      if (expectedTree) {
+        const { stdout: committedTree } = await runGit(['rev-parse', '--verify', `${mergeRef}^{tree}`], worktreePath);
+        if (committedTree.trim() !== expectedTree) {
+          throw new Error('Cannot merge. The commit differs from the reviewed tree. Resume the team mission.');
+        }
+      }
+    }
+  }
+
+  if (strategy === 'keep_branch') {
+    await removeWorktreeDirectory(repoRoot, worktreePath);
+    return { mergedCommit: mergeRef, strategy: 'keep_branch', branchName: safeBranch };
+  }
+
+  if (strategy === 'squash') {
+    try {
+      await runGit(['merge', '--squash', mergeRef], repoRoot);
+      const { stdout: staged } = await runGit(['diff', '--cached', '--name-only'], repoRoot);
+      if (!staged.trim()) {
+        throw new Error(`Squash merge blocked: ${safeBranch} has no changes relative to ${safeTarget}. Worktree preserved.`);
+      }
+      await runGit(['commit', '-m', commitMessage], repoRoot);
+    } catch (err) {
+      try {
+        await runGit(['reset', '--merge'], repoRoot);
+      } catch {
+        // Ignore if index was clean
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith('Squash merge blocked:')) throw err;
+      throw new Error(`Merge conflict or failure squashing ${safeBranch} into ${safeTarget}. Worktree preserved. ${msg}`);
+    }
+  } else {
+    try {
+      await runGit(['merge', '--no-ff', mergeRef, '-m', commitMessage], repoRoot);
+    } catch (err) {
+      try {
+        await runGit(['merge', '--abort'], repoRoot);
+      } catch {
+        // Ignore if merge did not start
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Merge conflict or failure merging ${safeBranch} into ${safeTarget}. Worktree preserved. ${msg}`);
+    }
+  }
+
+  const { stdout: headSha } = await runGit(['rev-parse', 'HEAD'], repoRoot);
+  await discardWorktree(repoRoot, worktreePath, safeBranch, strategy === 'squash');
+
+  return { mergedCommit: headSha.trim(), strategy };
+}
+
+export async function discardWorktree(repoRoot, worktreePath, branchName, forceBranchDelete = true) {
+  await removeWorktreeDirectory(repoRoot, worktreePath);
 
   try {
     await runGit(['branch', forceBranchDelete ? '-D' : '-d', branchName], repoRoot);

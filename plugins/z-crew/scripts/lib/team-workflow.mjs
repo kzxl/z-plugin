@@ -142,6 +142,7 @@ async function finishReview(engine, root, review) {
   }
   if (engine.updateAndEmitJob(root.id, {
     ...evidence,
+    verifiedTree: testing.tree,
     status: 'completed',
     finishedAt: new Date().toISOString(),
     team: { ...testing, stage: 'ready' },

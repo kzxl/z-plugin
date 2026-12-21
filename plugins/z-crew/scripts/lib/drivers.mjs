@@ -349,12 +349,14 @@ export const DRIVERS = Object.freeze({
       resume: true,
       modelSelect: true,
       permissionModes: ['read_only', 'auto_edit', 'full'],
-      notes: 'Uses opencode run --format json -f <promptFile> with optional -s session.',
+      notes: 'Uses opencode run --format json -f <promptFile> (--agent plan for read_only, --auto for full) with optional -s session.',
     },
     buildInvocation(req, resolvedCommand) {
       const args = ['run', '--format', 'json'];
-      if (req.permissionMode === 'full') {
-        args.push('--dangerously-skip-permissions');
+      if (req.permissionMode === 'read_only') {
+        args.push('--agent', 'plan');
+      } else if (req.permissionMode === 'full') {
+        args.push('--auto');
       }
       if (req.model) {
         args.push('-m', validateSafeArg(req.model, 'model'));
@@ -378,6 +380,7 @@ export const DRIVERS = Object.freeze({
             ? obj.session_id
             : undefined;
       let finalText;
+      let usage;
 
       if (obj.type === 'text' && obj.part && typeof obj.part === 'object' && typeof obj.part.text === 'string') {
         finalText = obj.part.text.trim();
@@ -385,13 +388,17 @@ export const DRIVERS = Object.freeze({
       } else if (obj.type === 'tool_use') {
         const part = obj.part && typeof obj.part === 'object' ? obj.part : obj;
         events.push({ kind: 'tool_call', text: `Tool: ${String(part.tool ?? part.name ?? 'tool_use')}`, data: part });
-      } else if (obj.type === 'step_finish' && obj.part?.tokens) {
-        events.push({ kind: 'usage', text: 'Step finished', data: obj.part.tokens });
+      } else if (obj.type === 'step_finish' && (obj.part?.tokens || typeof obj.part?.cost === 'number')) {
+        usage = {
+          ...(obj.part?.tokens && typeof obj.part.tokens === 'object' ? obj.part.tokens : {}),
+          ...(typeof obj.part?.cost === 'number' ? { total_cost_usd: obj.part.cost } : {}),
+        };
+        events.push({ kind: 'usage', text: 'Step finished', data: usage });
       } else if (obj.type === 'error') {
         events.push({ kind: 'error', text: JSON.stringify(obj) });
       }
 
-      return { events, sessionId, finalText };
+      return { events, sessionId, finalText, usage };
     },
   },
 
@@ -545,4 +552,51 @@ export function resolveMemberBinaryName(member) {
 
 export function ensureMockWorkerExists() {
   return fs.existsSync(path.join(__dirname, 'mock-worker.mjs'));
+}
+
+function toFiniteNonNeg(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+export function normalizeUsage(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const inputTokens = toFiniteNonNeg(raw.inputTokens ?? raw.input_tokens ?? raw.input ?? raw.prompt_tokens);
+  const outputTokens = toFiniteNonNeg(raw.outputTokens ?? raw.output_tokens ?? raw.output ?? raw.completion_tokens);
+  const cachedTokens = toFiniteNonNeg(
+    raw.cachedTokens ?? raw.cached_input_tokens ?? raw.cache_read_input_tokens ?? raw.cache?.read,
+  );
+  const reasoningTokens = toFiniteNonNeg(
+    raw.reasoningTokens ?? raw.reasoning_output_tokens ?? raw.reasoning,
+  );
+  const explicitTotal = raw.totalTokens ?? raw.total_tokens ?? raw.total;
+  const totalTokens =
+    typeof explicitTotal === 'number' && Number.isFinite(explicitTotal) && explicitTotal >= 0
+      ? explicitTotal
+      : inputTokens + outputTokens;
+  const explicitCost = raw.costUsd ?? raw.total_cost_usd ?? raw.cost;
+  const costUsd =
+    typeof explicitCost === 'number' && Number.isFinite(explicitCost) && explicitCost >= 0
+      ? explicitCost
+      : null;
+
+  return { inputTokens, outputTokens, cachedTokens, reasoningTokens, totalTokens, costUsd };
+}
+
+export function mergeUsage(prev, next) {
+  const a = normalizeUsage(prev);
+  const b = normalizeUsage(next);
+  if (!a) return b;
+  if (!b) return a;
+  const costUsd =
+    a.costUsd === null && b.costUsd === null
+      ? null
+      : Number(((a.costUsd ?? 0) + (b.costUsd ?? 0)).toFixed(6));
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cachedTokens: a.cachedTokens + b.cachedTokens,
+    reasoningTokens: a.reasoningTokens + b.reasoningTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
+    costUsd,
+  };
 }

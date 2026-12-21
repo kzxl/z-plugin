@@ -374,13 +374,15 @@ try {
       const uiEntryJs = await (await fetch(`${srv.url}/app.js`)).text();
       check(uiEntryJs.includes('./js/main.js'), 'Web UI app.js loads ES module main.js');
 
-      const [mainJs, floorJs, inspectorJs, spritesJs, trackerJs, dockJs] = await Promise.all([
+      const [mainJs, floorJs, inspectorJs, spritesJs, trackerJs, dockJs, sseJs, viewsJs] = await Promise.all([
         (await fetch(`${srv.url}/js/main.js`)).text(),
         (await fetch(`${srv.url}/js/floor.js`)).text(),
         (await fetch(`${srv.url}/js/inspector.js`)).text(),
         (await fetch(`${srv.url}/js/sprites.js`)).text(),
         (await fetch(`${srv.url}/js/quest-tracker.js`)).text(),
         (await fetch(`${srv.url}/js/command-dock.js`)).text(),
+        (await fetch(`${srv.url}/js/sse.js`)).text(),
+        (await fetch(`${srv.url}/js/views.js`)).text(),
       ]);
       check(
         mainJs.includes('isImeComposing') &&
@@ -392,10 +394,13 @@ try {
           inspectorJs.includes('loadDiffSeq') &&
           inspectorJs.includes('diff-file-group') &&
           inspectorJs.includes('isFileInScope') &&
+          inspectorJs.includes('renderProofStrip') &&
           spritesJs.includes('createWorkstationSprite') &&
           trackerJs.includes('Merge Verified') &&
-          dockJs.includes('rememberRepo'),
-        'Web UI ES modules expose RPG FX, IME guard, race guards, scope warnings, wave merge & repo picker',
+          dockJs.includes('rememberRepo') &&
+          sseJs.includes('evt.seq ?? evt.id') &&
+          viewsJs.includes('tr.draggable = !job.team'),
+        'Web UI ES modules expose RPG FX, IME guard, race guards, scope warnings, proof strip, seq dedupe & team drag guard',
       );
       const uiCss = await (await fetch(`${srv.url}/app.css`)).text();
       check(
@@ -497,8 +502,10 @@ try {
         getPayload.waveId === 'wave-smoke-1' &&
           getPayload.parentTitle === 'Smoke Wave Operation' &&
           Array.isArray(getPayload.allowedFiles) &&
-          getPayload.allowedFiles[0] === 'mcp.txt',
-        'MCP zcrew_get_job returns waveId, parentTitle, and allowedFiles',
+          getPayload.allowedFiles[0] === 'mcp.txt' &&
+          getPayload.proof &&
+          getPayload.proof.verify?.status === 'skipped',
+        'MCP zcrew_get_job returns waveId, parentTitle, allowedFiles, and proof packet',
       );
 
       // Legacy DB auto-migration test (missing wave_id & parent_title)

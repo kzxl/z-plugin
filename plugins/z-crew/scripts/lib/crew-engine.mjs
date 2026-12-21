@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { getDriver, listDrivers, resolveMemberBinaryName, VALID_DRIVER_IDS } from './drivers.mjs';
+import { getDriver, listDrivers, mergeUsage, normalizeUsage, resolveMemberBinaryName, VALID_DRIVER_IDS } from './drivers.mjs';
 import { classifyFailure } from './error-classifier.mjs';
 import { advanceTeam, isTeamActive, planTeam } from './team-workflow.mjs';
 import { appendRawLog, writePromptFile } from './db.mjs';
@@ -14,6 +14,7 @@ import {
   getWorktreeDiff,
   isGitRepo,
   mergeWorktree,
+  snapshotWorktree,
 } from './git-worktree.mjs';
 import {
   getFreshWindowsPath,
@@ -90,6 +91,59 @@ function buildTaskBrief({ prompt, workingDir, allowedFiles, isResume, priorSumma
   return `${lines.join('\n')}\n`;
 }
 
+export function buildProofOfWork(job, diffInfo = null) {
+  const allowedFiles = Array.isArray(job?.allowedFiles) ? job.allowedFiles : [];
+  const outOfScopeFiles = diffInfo?.outOfScopeFiles ?? [];
+  const treeHash = diffInfo?.treeHash ?? null;
+  const verifiedTree = job?.verifiedTree ?? null;
+  const verifiedTreeMatches = verifiedTree && treeHash ? verifiedTree === treeHash : null;
+  const verifyConfigured = Boolean(job?.verifyCommand);
+  const verifyExitCode = job?.verifyExitCode ?? null;
+  const verifyStatus = !verifyConfigured
+    ? 'skipped'
+    : verifyExitCode === 0
+      ? 'pass'
+      : verifyExitCode === null
+        ? 'pending'
+        : 'fail';
+  const team = job?.team?.kind === 'root' ? job.team : null;
+  const review = team
+    ? {
+        stage: team.stage,
+        round: team.round ?? 1,
+        repairs: team.repairs ?? 0,
+        reviewerId: team.reviewerId ?? null,
+        reviewId: team.reviewId ?? null,
+        note: team.note ?? null,
+      }
+    : null;
+
+  return {
+    baseBranch: job?.baseBranch ?? null,
+    baseCommit: job?.baseCommit ?? null,
+    headCommit: diffInfo?.headCommit ?? null,
+    mergeBase: diffInfo?.mergeBase ?? null,
+    treeHash,
+    verifiedTree,
+    verifiedTreeMatches,
+    changedFilesCount: diffInfo?.changedFiles?.length ?? job?.changedFilesCount ?? 0,
+    allowedFiles,
+    outOfScopeFiles,
+    scopeOk: outOfScopeFiles.length === 0,
+    mergeability: diffInfo?.mergeability ?? null,
+    verify: {
+      configured: verifyConfigured,
+      exitCode: verifyExitCode,
+      status: verifyStatus,
+    },
+    review,
+    attemptsCount: Array.isArray(job?.attempts) ? job.attempts.length : 0,
+    usage: job?.usage ?? null,
+    finalizeStrategy: job?.finalizeStrategy ?? null,
+    mergedCommit: job?.mergedCommit ?? null,
+  };
+}
+
 export class CrewEngine extends EventEmitter {
   constructor(db) {
     super();
@@ -97,7 +151,6 @@ export class CrewEngine extends EventEmitter {
     this.active = new Map();
     this.turnCounters = new Map();
     this.resolvedPathCache = new Map();
-    this.pendingCounts = new Map();
     this.teamTests = new Map();
     this.stopping = false;
   }
@@ -107,7 +160,7 @@ export class CrewEngine extends EventEmitter {
   }
 
   getLiveActiveCount(memberId, dbCounts) {
-    return (dbCounts[memberId] ?? 0) + (this.pendingCounts.get(memberId) ?? 0);
+    return dbCounts[memberId] ?? 0;
   }
 
   async resolveMemberCommand(member, refresh = false, freshWinPath) {
@@ -467,7 +520,7 @@ export class CrewEngine extends EventEmitter {
     this.emit('job_updated', updated);
     if (
       patch.status &&
-      ['completed', 'failed', 'merged', 'cancelled', 'discarded'].includes(patch.status)
+      ['completed', 'failed', 'merged', 'kept', 'cancelled', 'discarded'].includes(patch.status)
     ) {
       void this.listRoster(false).then((roster) => this.emit('roster_updated', roster));
     }
@@ -522,6 +575,7 @@ export class CrewEngine extends EventEmitter {
     let worktreePath = null;
     let branchName = null;
     let baseBranch = input.baseBranch ?? null;
+    let baseCommit = null;
 
     if (requestedIsolation === 'worktree') {
       const wt = await createWorktree(repoPath, this.db.dataDir, jobId, input.baseBranch);
@@ -529,9 +583,11 @@ export class CrewEngine extends EventEmitter {
       worktreePath = wt.worktreePath;
       branchName = wt.branchName;
       baseBranch = wt.baseBranch;
+      baseCommit = wt.baseCommit;
     } else if (gitAvailable) {
       const info = await assertGitRepo(repoPath);
       baseBranch = info.currentBranch;
+      baseCommit = info.headCommit;
     }
 
     const permissionMode = input.permissionMode ?? (team?.kind === 'root' ? 'auto_edit' : member.defaultPermission ?? 'auto_edit');
@@ -549,6 +605,7 @@ export class CrewEngine extends EventEmitter {
       worktreePath,
       branchName,
       baseBranch,
+      baseCommit,
       isolation: requestedIsolation,
       permissionMode,
       model: input.model?.trim() || member.model || null,
@@ -565,6 +622,10 @@ export class CrewEngine extends EventEmitter {
       exitCode: null,
       verifyExitCode: null,
       verifyOutput: null,
+      verifiedTree: null,
+      finalizeStrategy: null,
+      mergedCommit: null,
+      usage: null,
       changedFilesCount: 0,
       createdAt: now,
       startedAt: null,
@@ -604,7 +665,7 @@ export class CrewEngine extends EventEmitter {
     if (job.status === 'queued' || job.status === 'running' || job.status === 'verifying') {
       throw new Error(`Cannot resume job ${jobId} while status is '${job.status}'.`);
     }
-    if (job.status === 'merged' || job.status === 'discarded') {
+    if (job.status === 'merged' || job.status === 'kept' || job.status === 'discarded') {
       throw new Error(`Cannot resume finalized job ${jobId} (status '${job.status}').`);
     }
     if (job.team?.kind === 'review' || (isTeamActive(job.team) && !teamHandoff)) {
@@ -619,6 +680,7 @@ export class CrewEngine extends EventEmitter {
       errorMessage: null,
       errorKind: null,
       exitCode: null,
+      verifiedTree: null,
       finishedAt: null,
     };
     if (input.verifyCommand !== undefined) {
@@ -762,6 +824,7 @@ export class CrewEngine extends EventEmitter {
     let lastMessageText = '';
     let finalResultText = '';
     let spawnErrorMsg = '';
+    let attemptUsage = null;
     const stderrLines = [];
     const stdoutLines = [];
 
@@ -788,6 +851,9 @@ export class CrewEngine extends EventEmitter {
       if (parsed.sessionId && parsed.sessionId !== latestSessionId) {
         latestSessionId = parsed.sessionId;
         this.updateAndEmitJob(jobId, { sessionId: latestSessionId });
+      }
+      if (parsed.usage) {
+        attemptUsage = mergeUsage(attemptUsage, normalizeUsage(parsed.usage));
       }
       if (parsed.finalText) {
         finalResultText = parsed.finalText;
@@ -840,6 +906,7 @@ export class CrewEngine extends EventEmitter {
         spawnErrorMsg ||
         (execState.timedOut ? `Worker exceeded timeout (${timeoutSec}s).` : exitCode !== 0 ? `Worker exited with code ${exitCode}.` : ''),
       summary: rawSummary ? rawSummary.slice(0, 2000) : null,
+      usage: attemptUsage,
       durationMs: Date.now() - startMs,
     };
   }
@@ -862,6 +929,7 @@ export class CrewEngine extends EventEmitter {
     const visited = new Set([currentMember.id]);
     if (job.team?.reviewerId) visited.add(job.team.reviewerId);
     const attempts = Array.isArray(job.attempts) ? [...job.attempts] : [];
+    let jobUsage = job.usage ?? null;
     let failoverNote = null;
     let effectiveModelOverride = modelOverride;
 
@@ -876,6 +944,9 @@ export class CrewEngine extends EventEmitter {
         effectiveModelOverride,
         failoverNote,
       );
+      if (result.usage) {
+        jobUsage = mergeUsage(jobUsage, result.usage);
+      }
 
       if (result.cancelled) {
         await this.refreshChangedFilesCount(jobId, job.workingDir);
@@ -885,6 +956,7 @@ export class CrewEngine extends EventEmitter {
           errorKind: 'cancelled',
           summary: result.summary ?? null,
           attempts,
+          usage: jobUsage,
           finishedAt: new Date().toISOString(),
         });
         return;
@@ -898,6 +970,7 @@ export class CrewEngine extends EventEmitter {
           model: effectiveModelOverride || currentMember.model || null,
           exitCode: 0,
           errorKind: null,
+          usage: result.usage ?? null,
           durationMs: result.durationMs,
         });
 
@@ -908,6 +981,7 @@ export class CrewEngine extends EventEmitter {
             exitCode: 0,
             summary: result.summary,
             attempts,
+            usage: jobUsage,
           });
           this.emitAndStoreEvent(jobId, 'verify', `Running verification: ${latestJob.verifyCommand}`);
 
@@ -921,13 +995,23 @@ export class CrewEngine extends EventEmitter {
 
           await this.refreshChangedFilesCount(jobId, latestJob.workingDir);
           const passed = verifyRes.exitCode === 0 && !verifyRes.timedOut;
+          let verifiedTree = null;
+          if (passed && (await isGitRepo(latestJob.workingDir))) {
+            try {
+              verifiedTree = await snapshotWorktree(latestJob.workingDir);
+            } catch {
+              verifiedTree = null;
+            }
+          }
           this.updateAndEmitJob(jobId, {
             status: passed ? 'completed' : 'failed',
             verifyExitCode: verifyRes.exitCode,
             verifyOutput: verifyRes.output.slice(0, 8000),
+            verifiedTree,
             errorKind: passed ? null : 'verification_failed',
             errorMessage: passed ? null : `Verification command failed with exit code ${verifyRes.exitCode}.`,
             attempts,
+            usage: jobUsage,
             finishedAt: new Date().toISOString(),
           });
           return;
@@ -939,6 +1023,7 @@ export class CrewEngine extends EventEmitter {
           exitCode: 0,
           summary: result.summary,
           attempts,
+          usage: jobUsage,
           finishedAt: new Date().toISOString(),
         });
         return;
@@ -961,6 +1046,7 @@ export class CrewEngine extends EventEmitter {
         exitCode: result.exitCode,
         errorKind: classification.kind,
         errorMessage: result.errorMessage || classification.reason,
+        usage: result.usage ?? null,
         durationMs: result.durationMs,
       });
 
@@ -1000,7 +1086,7 @@ export class CrewEngine extends EventEmitter {
           failoverNote = `Previous worker '${currentMember.id}' failed (${classification.kind}: ${classification.reason}). Take over and complete the task cleanly in this workspace.`;
           currentMember = nextMember;
           effectiveModelOverride = null; // use fallback member's own model
-          this.updateAndEmitJob(jobId, { attempts });
+          this.updateAndEmitJob(jobId, { attempts, usage: jobUsage });
           continue;
         }
       }
@@ -1013,6 +1099,7 @@ export class CrewEngine extends EventEmitter {
         errorMessage: result.errorMessage || classification.reason,
         summary: result.summary,
         attempts,
+        usage: jobUsage,
         finishedAt: new Date().toISOString(),
       });
       return;
@@ -1023,7 +1110,10 @@ export class CrewEngine extends EventEmitter {
     try {
       const git = await isGitRepo(workingDir);
       if (!git) return;
-      const diff = await getWorktreeDiff(workingDir, 4096);
+      const job = this.db.getJob(jobId);
+      const diff = await getWorktreeDiff(workingDir, 4096, {
+        baseRef: job?.baseCommit || job?.baseBranch,
+      });
       this.updateAndEmitJob(jobId, { changedFilesCount: diff.changedFiles.length });
     } catch {
       // Ignore diff count error during cleanup
@@ -1065,21 +1155,38 @@ export class CrewEngine extends EventEmitter {
     if (!fs.existsSync(job.workingDir)) {
       return {
         changedFiles: [],
+        outOfScopeFiles: [],
         statusText: '',
         diffText: `[Working directory removed after status '${job.status}']`,
         truncated: false,
+        baseCommit: job.baseCommit ?? null,
+        mergeBase: null,
+        headCommit: null,
+        treeHash: null,
+        mergeability: null,
       };
     }
     const git = await isGitRepo(job.workingDir);
     if (!git) {
       return {
         changedFiles: [],
+        outOfScopeFiles: [],
         statusText: '',
         diffText: '[Working directory is not a git repository]',
         truncated: false,
+        baseCommit: job.baseCommit ?? null,
+        mergeBase: null,
+        headCommit: null,
+        treeHash: null,
+        mergeability: null,
       };
     }
-    return getWorktreeDiff(job.workingDir, maxChars);
+    return getWorktreeDiff(job.workingDir, maxChars, {
+      baseRef: job.baseCommit || job.baseBranch,
+      repoRoot: job.isolation === 'worktree' ? job.repoPath : undefined,
+      targetBranch: job.isolation === 'worktree' ? job.baseBranch || 'HEAD' : undefined,
+      allowedFiles: job.allowedFiles,
+    });
   }
 
   async finalize(jobId, input) {
@@ -1091,7 +1198,7 @@ export class CrewEngine extends EventEmitter {
     if (job.isolation !== 'worktree' || !job.worktreePath || !job.branchName) {
       throw new Error(`Job ${jobId} was not run in worktree isolation; nothing to merge or discard.`);
     }
-    if (job.status === 'merged' || job.status === 'discarded') {
+    if (job.status === 'merged' || job.status === 'kept' || job.status === 'discarded') {
       throw new Error(`Job ${jobId} is already finalized ('${job.status}').`);
     }
     if (isTeamActive(job.team) || (job.team?.kind === 'root' && input.action === 'merge' && job.team.stage !== 'ready')) {
@@ -1107,34 +1214,70 @@ export class CrewEngine extends EventEmitter {
       });
     }
 
+    const strategy = input.strategy ?? 'merge';
+    const allowBranchSwitch = Boolean(input.allowBranchSwitch);
     const targetBranch = job.baseBranch || 'HEAD';
     const commitMessage = input.commitMessage?.trim() || `feat(z-crew): ${job.title} (${job.id})`;
     const merging = job.team?.kind === 'root' ? { ...job.team, stage: 'merging', ownerPid: process.pid } : null;
     if (merging && !this.updateAndEmitJob(jobId, { team: merging }, job.team)) {
       throw new Error('Cannot merge because the team stage has already changed.');
     }
+    const expectedTree = job.team?.kind === 'root' ? merging.tree : (job.verifiedTree ?? undefined);
     let mergeRes;
     try {
       mergeRes = await mergeWorktree(
-        job.repoPath, job.worktreePath, job.branchName, targetBranch, commitMessage,
-        job.allowedFiles, merging?.tree,
+        job.repoPath,
+        job.worktreePath,
+        job.branchName,
+        targetBranch,
+        commitMessage,
+        job.allowedFiles,
+        expectedTree,
+        { strategy, allowBranchSwitch, baseCommit: job.baseCommit },
       );
     } catch (error) {
       if (merging) this.updateAndEmitJob(jobId, { team: job.team }, merging);
       throw error;
     }
 
+    if (strategy === 'keep_branch') {
+      this.emitAndStoreEvent(
+        jobId,
+        'status',
+        `Kept branch ${job.branchName} (${mergeRes.mergedCommit.slice(0, 8)}) and removed worktree`,
+      );
+      const updated = this.updateAndEmitJob(
+        jobId,
+        {
+          status: 'kept',
+          finalizeStrategy: 'keep_branch',
+          mergedCommit: mergeRes.mergedCommit,
+          worktreePath: null,
+          finishedAt: job.finishedAt ?? new Date().toISOString(),
+          team: merging ? { ...merging, stage: 'ready' } : undefined,
+        },
+        merging ?? undefined,
+      );
+      return { ...updated, mergedCommit: mergeRes.mergedCommit, strategy: 'keep_branch' };
+    }
+
     this.emitAndStoreEvent(
       jobId,
       'status',
-      `Merged ${job.branchName} into ${targetBranch} (${mergeRes.mergedCommit.slice(0, 8)})`,
+      `${strategy === 'squash' ? 'Squashed' : 'Merged'} ${job.branchName} into ${targetBranch} (${mergeRes.mergedCommit.slice(0, 8)})`,
     );
-    const updated = this.updateAndEmitJob(jobId, {
-      status: 'merged',
-      finishedAt: job.finishedAt ?? new Date().toISOString(),
-      team: merging ? { ...merging, stage: 'ready' } : undefined,
-    }, merging ?? undefined);
-    return { ...updated, mergedCommit: mergeRes.mergedCommit };
+    const updated = this.updateAndEmitJob(
+      jobId,
+      {
+        status: 'merged',
+        finalizeStrategy: strategy,
+        mergedCommit: mergeRes.mergedCommit,
+        finishedAt: job.finishedAt ?? new Date().toISOString(),
+        team: merging ? { ...merging, stage: 'ready' } : undefined,
+      },
+      merging ?? undefined,
+    );
+    return { ...updated, mergedCommit: mergeRes.mergedCommit, strategy };
   }
 
   async shutdown() {

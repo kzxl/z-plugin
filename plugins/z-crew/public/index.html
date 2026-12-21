@@ -313,6 +313,7 @@
             </div>
 
             <div id="missionStepper" class="mission-stepper" aria-label="Mission pipeline stages"></div>
+            <div id="inspProofStrip" class="proof-strip" aria-label="Proof of work summary" hidden></div>
             <p id="teamStageNote" class="inspector-note team-stage-note" role="status" hidden></p>
             <div id="inspAttemptsBox" class="failover-chain" hidden></div>
 
@@ -348,6 +349,7 @@
                 <div class="row-actions min-w-0">
                   <span id="diffFilesInfo" class="inspector-note"></span>
                   <span id="diffScopeBadge" class="badge badge-warning" hidden>Out of Scope</span>
+                  <span id="diffMergeBadge" class="badge" hidden></span>
                 </div>
                 <div class="row-actions">
                   <button id="diffExpandAllBtn" class="btn btn-ghost btn-sm" type="button">Expand All</button>
@@ -579,6 +581,14 @@
         <div class="modal-body">
           <p id="confirmMessage" class="m-0"></p>
           <div id="confirmDetails" class="confirm-details" hidden></div>
+          <label id="confirmStrategyWrap" class="form-field" hidden>
+            <span class="form-label">Finalize Strategy</span>
+            <select id="confirmStrategySelect" class="select">
+              <option value="merge">Merge (--no-ff)</option>
+              <option value="squash">Squash Commit</option>
+              <option value="keep_branch">Keep Branch Only</option>
+            </select>
+          </label>
           <div id="confirmWarning" class="confirm-warning" role="alert" hidden></div>
         </div>
         <div class="modal-footer">

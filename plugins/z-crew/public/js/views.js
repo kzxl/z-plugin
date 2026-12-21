@@ -82,7 +82,7 @@ export function renderJobsTable() {
   for (const job of rows) {
     const tr = document.createElement('tr');
     tr.className = `data-row${job.id === state.selectedJobId ? ' is-selected' : ''}`;
-    tr.draggable = true;
+    tr.draggable = !job.team;
     tr.addEventListener('dragstart', (e) => {
       e.dataTransfer?.setData('text/zcrew-job', job.id);
       if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy';

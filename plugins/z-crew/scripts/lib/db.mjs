@@ -149,6 +149,7 @@ function mapJobRow(row) {
     worktreePath: row.worktree_path ? String(row.worktree_path) : null,
     branchName: row.branch_name ? String(row.branch_name) : null,
     baseBranch: row.base_branch ? String(row.base_branch) : null,
+    baseCommit: row.base_commit ? String(row.base_commit) : null,
     isolation: String(row.isolation),
     permissionMode: String(row.permission_mode),
     model: row.model ? String(row.model) : null,
@@ -167,6 +168,10 @@ function mapJobRow(row) {
     verifyExitCode:
       row.verify_exit_code === null || row.verify_exit_code === undefined ? null : Number(row.verify_exit_code),
     verifyOutput: row.verify_output ? String(row.verify_output) : null,
+    verifiedTree: row.verified_tree ? String(row.verified_tree) : null,
+    finalizeStrategy: row.finalize_strategy ? String(row.finalize_strategy) : null,
+    mergedCommit: row.merged_commit ? String(row.merged_commit) : null,
+    usage: safeParseJson(row.usage_json, null),
     changedFilesCount: Number(row.changed_files_count ?? 0),
     createdAt: String(row.created_at),
     startedAt: row.started_at ? String(row.started_at) : null,
@@ -230,6 +235,7 @@ export class CrewDb {
         worktree_path TEXT,
         branch_name TEXT,
         base_branch TEXT,
+        base_commit TEXT,
         isolation TEXT NOT NULL,
         permission_mode TEXT NOT NULL,
         model TEXT,
@@ -246,6 +252,10 @@ export class CrewDb {
         exit_code INTEGER,
         verify_exit_code INTEGER,
         verify_output TEXT,
+        verified_tree TEXT,
+        finalize_strategy TEXT,
+        merged_commit TEXT,
+        usage_json TEXT,
         changed_files_count INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         started_at TEXT,
@@ -275,6 +285,11 @@ export class CrewDb {
     if (!jobCols.has('wave_id')) this.db.exec('ALTER TABLE jobs ADD COLUMN wave_id TEXT');
     if (!jobCols.has('parent_title')) this.db.exec('ALTER TABLE jobs ADD COLUMN parent_title TEXT');
     if (!jobCols.has('team_json')) this.db.exec('ALTER TABLE jobs ADD COLUMN team_json TEXT');
+    if (!jobCols.has('base_commit')) this.db.exec('ALTER TABLE jobs ADD COLUMN base_commit TEXT');
+    if (!jobCols.has('verified_tree')) this.db.exec('ALTER TABLE jobs ADD COLUMN verified_tree TEXT');
+    if (!jobCols.has('finalize_strategy')) this.db.exec('ALTER TABLE jobs ADD COLUMN finalize_strategy TEXT');
+    if (!jobCols.has('merged_commit')) this.db.exec('ALTER TABLE jobs ADD COLUMN merged_commit TEXT');
+    if (!jobCols.has('usage_json')) this.db.exec('ALTER TABLE jobs ADD COLUMN usage_json TEXT');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_jobs_wave ON jobs(wave_id)');
   }
 
@@ -400,7 +415,7 @@ export class CrewDb {
         SELECT
           member_id,
           COUNT(*) AS total_jobs,
-          SUM(CASE WHEN status IN ('completed', 'merged') THEN 1 ELSE 0 END) AS wins,
+          SUM(CASE WHEN status IN ('completed', 'merged', 'kept') THEN 1 ELSE 0 END) AS wins,
           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS fails,
           SUM(CASE WHEN verify_exit_code = 0 THEN 1 ELSE 0 END) AS verify_pass,
           SUM(CASE WHEN verify_exit_code IS NOT NULL THEN 1 ELSE 0 END) AS verify_total,
@@ -446,15 +461,17 @@ export class CrewDb {
       .prepare(`
         INSERT INTO jobs (
           id, title, member_id, driver, requested_role, allow_fallback, attempts_json, error_kind,
-          repo_path, working_dir, worktree_path, branch_name, base_branch,
+          repo_path, working_dir, worktree_path, branch_name, base_branch, base_commit,
           isolation, permission_mode, model, prompt, allowed_files_json, wave_id, parent_title, team_json, verify_command,
           status, session_id, summary, error_message, exit_code, verify_exit_code, verify_output,
+          verified_tree, finalize_strategy, merged_commit, usage_json,
           changed_files_count, created_at, started_at, finished_at, updated_at
         ) SELECT
           ?, ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
           ?, ?, ?, ?, ?
         WHERE (SELECT COUNT(*) FROM jobs WHERE member_id = ? AND status IN ('queued', 'running', 'verifying'))
            < (SELECT max_concurrency FROM crew_members WHERE id = ? AND enabled = 1)
@@ -473,6 +490,7 @@ export class CrewDb {
         job.worktreePath ?? null,
         job.branchName ?? null,
         job.baseBranch ?? null,
+        job.baseCommit ?? null,
         job.isolation,
         job.permissionMode,
         job.model ?? null,
@@ -489,6 +507,10 @@ export class CrewDb {
         job.exitCode ?? null,
         job.verifyExitCode ?? null,
         job.verifyOutput ?? null,
+        job.verifiedTree ?? null,
+        job.finalizeStrategy ?? null,
+        job.mergedCommit ?? null,
+        job.usage ? JSON.stringify(job.usage) : null,
         job.changedFilesCount ?? 0,
         job.createdAt,
         job.startedAt ?? null,
@@ -512,6 +534,7 @@ export class CrewDb {
       worktreePath: 'worktree_path',
       branchName: 'branch_name',
       baseBranch: 'base_branch',
+      baseCommit: 'base_commit',
       isolation: 'isolation',
       permissionMode: 'permission_mode',
       model: 'model',
@@ -527,6 +550,9 @@ export class CrewDb {
       exitCode: 'exit_code',
       verifyExitCode: 'verify_exit_code',
       verifyOutput: 'verify_output',
+      verifiedTree: 'verified_tree',
+      finalizeStrategy: 'finalize_strategy',
+      mergedCommit: 'merged_commit',
       changedFilesCount: 'changed_files_count',
       startedAt: 'started_at',
       finishedAt: 'finished_at',
@@ -550,6 +576,11 @@ export class CrewDb {
       }
       if (key === 'team') {
         sets.push('team_json = ?');
+        values.push(value ? JSON.stringify(value) : null);
+        continue;
+      }
+      if (key === 'usage') {
+        sets.push('usage_json = ?');
         values.push(value ? JSON.stringify(value) : null);
         continue;
       }

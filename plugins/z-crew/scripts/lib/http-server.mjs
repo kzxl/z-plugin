@@ -2,10 +2,25 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildProofOfWork } from './crew-engine.mjs';
 import { recoverTeamMissions } from './team-workflow.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '..', '..', 'public');
+const VALID_FINALIZE_STRATEGIES = new Set(['merge', 'squash', 'keep_branch']);
+
+function loadPluginVersion() {
+  try {
+    const metaPath = path.resolve(__dirname, '..', '..', 'plugin.json');
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      if (typeof meta?.version === 'string' && meta.version.trim()) return meta.version.trim();
+    }
+  } catch {
+    // use fallback version
+  }
+  return '1.19.0';
+}
 
 function sendJson(res, status, body) {
   res.writeHead(status, {
@@ -87,6 +102,8 @@ export async function startHttpServer(engine, options = {}) {
   heartbeat.unref?.();
 
   let actualPort = port;
+  const version = loadPluginVersion();
+  const startedAt = new Date().toISOString();
 
   const server = http.createServer(async (req, res) => {
     const method = req.method ?? 'GET';
@@ -100,7 +117,9 @@ export async function startHttpServer(engine, options = {}) {
           service: 'z-crew',
           pid: process.pid,
           port: actualPort,
-          version: '1.19.0',
+          version,
+          dataDir: engine.db.dataDir,
+          startedAt,
         });
       }
 
@@ -187,7 +206,7 @@ export async function startHttpServer(engine, options = {}) {
           if (!job) return sendJson(res, 404, { error: `Job not found: ${jobId}` });
           const tail = parsedUrl.searchParams.has('tail') ? Number(parsedUrl.searchParams.get('tail')) : 200;
           const after = parsedUrl.searchParams.has('after') ? Number(parsedUrl.searchParams.get('after')) : 0;
-          return sendJson(res, 200, { job, events: engine.getEvents(jobId, after, tail) });
+          return sendJson(res, 200, { job, proof: buildProofOfWork(job), events: engine.getEvents(jobId, after, tail) });
         }
         if (method === 'GET' && sub === 'diff') {
           const maxChars = parsedUrl.searchParams.has('maxChars') ? Number(parsedUrl.searchParams.get('maxChars')) : 40_000;
@@ -208,7 +227,19 @@ export async function startHttpServer(engine, options = {}) {
           if (body.action !== 'merge' && body.action !== 'discard') {
             return sendJson(res, 400, { error: "action must be 'merge' or 'discard'." });
           }
-          return sendJson(res, 200, await engine.finalize(jobId, body));
+          if (body.strategy !== undefined && !VALID_FINALIZE_STRATEGIES.has(body.strategy)) {
+            return sendJson(res, 400, { error: "strategy must be 'merge', 'squash', or 'keep_branch'." });
+          }
+          return sendJson(
+            res,
+            200,
+            await engine.finalize(jobId, {
+              action: body.action,
+              commitMessage: body.commitMessage,
+              strategy: body.strategy,
+              allowBranchSwitch: body.allowBranchSwitch,
+            }),
+          );
         }
       }
 
@@ -242,6 +273,12 @@ export async function startHttpServer(engine, options = {}) {
       const msg = err instanceof Error ? err.message : String(err);
       if (err?.code === 'WORKTREE_SCOPE') {
         return sendJson(res, 409, { error: msg, outOfScopeFiles: err.outside });
+      }
+      if (err?.code === 'MERGE_CONFLICT') {
+        return sendJson(res, 409, { error: msg, conflictFiles: err.conflictFiles });
+      }
+      if (err?.code === 'BRANCH_MISMATCH') {
+        return sendJson(res, 409, { error: msg, code: 'BRANCH_MISMATCH' });
       }
       const status = /not found|does not exist/i.test(msg) ? 404 : /already exists|invalid|required|cannot/i.test(msg) ? 400 : 500;
       sendJson(res, status, { error: msg });

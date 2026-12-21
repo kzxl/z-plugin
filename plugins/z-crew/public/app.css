@@ -1488,6 +1488,38 @@ button.intake-item:hover { background: var(--brand-bg); }
 .step-item.is-active .step-dot { background: var(--info-solid); border-color: var(--info-solid); }
 .step-item.is-fail { color: var(--danger-fg); font-weight: 600; }
 .step-item.is-fail .step-dot { background: var(--danger-solid); border-color: var(--danger-solid); }
+
+/* ── Proof-of-Work Strip ── */
+.proof-strip {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 6px var(--space-md);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  font-variant-numeric: tabular-nums;
+}
+
+.proof-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--type-micro);
+  line-height: 1.4;
+}
+
+.proof-chip.is-ok { color: var(--success-fg); border-color: var(--success-border); background: var(--success-bg); }
+.proof-chip.is-warn { color: var(--warning-fg); border-color: var(--warning-border); background: var(--warning-bg); }
+.proof-chip.is-fail { color: var(--danger-fg); border-color: var(--danger-border); background: var(--danger-bg); }
+.proof-chip.is-info { color: var(--info-fg); border-color: var(--info-border); background: var(--info-bg); }
 .step-item.is-skipped .step-dot { border-style: dashed; }
 
 .step-bar { flex: 1; height: 1px; background: var(--border-default); }

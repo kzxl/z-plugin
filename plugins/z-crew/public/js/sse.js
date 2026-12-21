@@ -97,7 +97,8 @@ export function connectSse() {
     state.latestEventByJob.set(evt.jobId, evt.text);
     patchOperatorSpeechBubble(evt.jobId, evt.text);
     if (state.selectedJobId === evt.jobId) {
-      if (evt.id !== undefined && evt.id !== null && state.events.some((x) => x.id === evt.id)) return;
+      const evtKey = evt.seq ?? evt.id;
+      if (evtKey !== undefined && evtKey !== null && state.events.some((x) => (x.seq ?? x.id) === evtKey)) return;
       state.events.push(evt);
       while (state.events.length > 200) state.events.shift();
       appendStreamEvent(evt);
