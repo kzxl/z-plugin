@@ -189,8 +189,16 @@ const TOOLS = [
         verifyCommand: { type: 'string' },
         team: {
           type: 'object',
-          description: 'Run the complete team mission. The reviewer is separate from every editor. A verification command is required.',
-          properties: { reviewerId: { type: 'string', description: 'Reviewer ID. Omit to select an available agent with the review role.' } },
+          description: 'Run a team mission. Use mode "collaborative" for pre-flight challenge/supplements, verify-before-review, and bounded rebuttal.',
+          properties: {
+            mode: { type: 'string', enum: ['fast', 'collaborative'], description: 'Team deliberation mode (default: fast).' },
+            reviewerId: { type: 'string', description: 'Reviewer ID. Omit to select an available agent with the review role.' },
+            challengerId: { type: 'string', description: 'Optional read-only pre-flight challenger ID (collaborative mode).' },
+            verifyOrder: { type: 'string', enum: ['before_review', 'after_review'] },
+            maxVerifyRepairs: { type: 'integer', minimum: 0, maximum: 5 },
+            maxReviewRepairs: { type: 'integer', minimum: 0, maximum: 5 },
+            reviewerFallback: { type: 'boolean' },
+          },
         },
         allowFallback: { type: 'boolean', description: 'Automatically fail over on quota/auth/sandbox/runtime errors (default: true).' },
         queueIfBusy: { type: 'boolean', description: 'Enqueue into durable backlog when slots or path leases are busy (default: true). Set false to fail fast.' },
@@ -297,6 +305,22 @@ const TOOLS = [
       properties: {
         maxAgeDays: { type: 'number', minimum: 0, maximum: 3650, description: 'Minimum age in days before pruning finalized artifacts (default: 7).' },
         dryRun: { type: 'boolean', description: 'Preview eligible artifacts without deleting (default: false).' },
+      },
+    },
+  },
+  {
+    name: 'zcrew_team_decide',
+    description: 'Resolve a team mission paused in awaiting_decision (preflight challenge or review dispute).',
+    inputSchema: {
+      type: 'object',
+      required: ['jobId', 'decisionId', 'action'],
+      properties: {
+        jobId: { type: 'string' },
+        decisionId: { type: 'string' },
+        action: { type: 'string', enum: ['approve_spec', 'override_challenge', 'pick_option', 'request_fix', 'cancel'] },
+        optionId: { type: 'string' },
+        allowedFiles: { type: 'array', items: { type: 'string' }, description: 'Optional explicit scope widening approved by the decision.' },
+        note: { type: 'string' },
       },
     },
   },
@@ -414,6 +438,10 @@ async function callTool(name, args = {}) {
     case 'zcrew_finalize_job': {
       const { jobId, ...body } = args;
       return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/finalize`, { method: 'POST', body: JSON.stringify(body) });
+    }
+    case 'zcrew_team_decide': {
+      const { jobId, ...body } = args;
+      return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/decide`, { method: 'POST', body: JSON.stringify(body) });
     }
     case 'zcrew_gc':
       return apiFetch('/api/gc', { method: 'POST', body: JSON.stringify(args) });

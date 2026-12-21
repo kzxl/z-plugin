@@ -69,7 +69,12 @@ export function openJobDiffTab(jobId) {
 }
 
 function renderMissionStepper(job) {
-  const labels = job.team?.kind === 'root' ? ['Edit', 'Review', 'Test', 'Merge'] : ['Queued', 'Coding', 'Verify', 'Merge'];
+  const labels =
+    job.team?.kind === 'root'
+      ? job.team.verifyOrder === 'before_review'
+        ? ['Edit', 'Verify', 'Review', 'Merge']
+        : ['Edit', 'Review', 'Test', 'Merge']
+      : ['Queued', 'Coding', 'Verify', 'Merge'];
   const stages = getPipelineStages(job);
   const teamNote = job.team?.note;
   els.teamStageNote.hidden = !teamNote;
@@ -467,7 +472,117 @@ function renderProofStrip(job, diffInfo = null) {
     );
   }
 
+  if (job.team?.kind === 'root' && job.team.mode === 'collaborative') {
+    addProofChip(
+      `team ${job.team.stage}`,
+      job.team.stage === 'awaiting_decision' ? 'warn' : 'info',
+      `Dissent: ${job.team.dissent?.length ?? 0} · Decisions: ${job.team.decisions?.length ?? 0}`,
+    );
+  }
+  if (Array.isArray(job.team?.dissent) && job.team.dissent.length > 0) {
+    addProofChip(`dissent ${job.team.dissent.length}`, 'warn', 'Recorded editor/reviewer disagreements');
+  }
+
   els.inspProofStrip.hidden = els.inspProofStrip.children.length === 0;
+}
+
+function renderDecisionBox(job) {
+  if (!els.inspDecisionBox) return;
+  els.inspDecisionBox.innerHTML = '';
+  const pending = job.team?.stage === 'awaiting_decision' ? job.team.pendingDecision : null;
+  if (!pending) {
+    els.inspDecisionBox.hidden = true;
+    return;
+  }
+
+  els.inspDecisionBox.hidden = false;
+  const title = document.createElement('p');
+  title.className = 'decision-title';
+  title.textContent =
+    pending.kind === 'preflight_challenge'
+      ? 'Decision Needed: Pre-flight Challenge'
+      : 'Decision Needed: Review Dispute';
+  els.inspDecisionBox.appendChild(title);
+
+  const list = document.createElement('div');
+  list.className = 'decision-list';
+  if (pending.kind === 'preflight_challenge') {
+    for (const item of pending.items || []) {
+      const row = document.createElement('div');
+      const ev = (item.evidence || []).map((e) => `${e.kind}:${e.ref}`).join(', ');
+      row.textContent = `[${item.severity}] ${item.claim}${ev ? ` (${ev})` : ''}`;
+      list.appendChild(row);
+    }
+  } else {
+    for (const d of pending.disputed || []) {
+      const row = document.createElement('div');
+      row.textContent = `[${d.findingId}] Editor counter: ${d.rationale}`;
+      list.appendChild(row);
+    }
+  }
+  els.inspDecisionBox.appendChild(list);
+
+  const actions = document.createElement('div');
+  actions.className = 'decision-actions';
+  const sendDecision = async (action, optionId) => {
+    try {
+      await api(`/api/jobs/${encodeURIComponent(job.id)}/decide`, {
+        method: 'POST',
+        body: JSON.stringify({ decisionId: pending.id, action, optionId }),
+      });
+      showToast(`Decision applied: ${action}.`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  if (pending.kind === 'preflight_challenge') {
+    const approveBtn = document.createElement('button');
+    approveBtn.type = 'button';
+    approveBtn.className = 'btn btn-primary btn-sm';
+    approveBtn.textContent = 'Approve Spec';
+    approveBtn.addEventListener('click', () => void sendDecision('approve_spec'));
+    actions.appendChild(approveBtn);
+
+    for (const item of pending.items || []) {
+      for (const opt of item.options || []) {
+        const optBtn = document.createElement('button');
+        optBtn.type = 'button';
+        optBtn.className = 'btn btn-default btn-sm';
+        optBtn.textContent = `Pick: ${opt.summary.slice(0, 32)}`;
+        optBtn.title = opt.summary;
+        optBtn.addEventListener('click', () => void sendDecision('pick_option', opt.id));
+        actions.appendChild(optBtn);
+      }
+    }
+
+    const overrideBtn = document.createElement('button');
+    overrideBtn.type = 'button';
+    overrideBtn.className = 'btn btn-default btn-sm';
+    overrideBtn.textContent = 'Override';
+    overrideBtn.addEventListener('click', () => void sendDecision('override_challenge'));
+    actions.appendChild(overrideBtn);
+  } else {
+    const fixBtn = document.createElement('button');
+    fixBtn.type = 'button';
+    fixBtn.className = 'btn btn-primary btn-sm';
+    fixBtn.textContent = 'Side w/ Reviewer (Fix)';
+    fixBtn.addEventListener('click', () => void sendDecision('request_fix'));
+    const overrideBtn = document.createElement('button');
+    overrideBtn.type = 'button';
+    overrideBtn.className = 'btn btn-default btn-sm';
+    overrideBtn.textContent = 'Side w/ Editor';
+    overrideBtn.addEventListener('click', () => void sendDecision('override_challenge'));
+    actions.append(fixBtn, overrideBtn);
+  }
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'btn btn-danger btn-sm';
+  cancelBtn.textContent = 'Cancel Mission';
+  cancelBtn.addEventListener('click', () => void sendDecision('cancel'));
+  actions.appendChild(cancelBtn);
+  els.inspDecisionBox.appendChild(actions);
 }
 
 export function renderInspector() {
@@ -493,16 +608,17 @@ export function renderInspector() {
 
   renderMissionStepper(job);
   renderProofStrip(job, lastDiffInfo);
+  renderDecisionBox(job);
 
   const active = isJobActive(job);
-  const pendingTeam = job.team?.kind === 'root' && !['ready', 'blocked'].includes(job.team.stage);
-  const canFinalize = !active && !pendingTeam && job.isolation === 'worktree' && !['merged', 'kept', 'discarded'].includes(job.status);
+  const pendingTeam = job.team?.kind === 'root' && !['ready', 'blocked', 'awaiting_decision'].includes(job.team.stage);
+  const canFinalize = !active && !pendingTeam && job.team?.stage !== 'awaiting_decision' && job.isolation === 'worktree' && !['merged', 'kept', 'discarded'].includes(job.status);
   els.cancelJobBtn.hidden = !active;
   els.mergeJobBtn.hidden = !canFinalize || (job.team?.kind === 'root' && !isJobReadyMerge(job));
   els.finalizeDivider.hidden = !canFinalize;
   els.discardJobBtn.hidden = !canFinalize;
 
-  const canResume = !active && !pendingTeam && job.team?.kind !== 'review' && !['merged', 'kept', 'discarded'].includes(job.status);
+  const canResume = !active && !pendingTeam && job.team?.stage !== 'awaiting_decision' && job.team?.kind !== 'review' && !['merged', 'kept', 'discarded'].includes(job.status);
   els.resumeBtn.disabled = !canResume;
   els.resumeInput.disabled = !canResume;
 

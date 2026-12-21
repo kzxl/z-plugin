@@ -129,6 +129,7 @@ export const els = {
   closeDrawerBtn: document.getElementById('closeDrawerBtn'),
   missionStepper: document.getElementById('missionStepper'),
   inspProofStrip: document.getElementById('inspProofStrip'),
+  inspDecisionBox: document.getElementById('inspDecisionBox'),
   teamStageNote: document.getElementById('teamStageNote'),
   inspAttemptsBox: document.getElementById('inspAttemptsBox'),
   tabStream: document.getElementById('tabStream'),
@@ -179,6 +180,8 @@ export const els = {
   dispVerify: document.getElementById('dispVerify'),
   dispVerifyLabel: document.getElementById('dispVerifyLabel'),
   dispReviewer: document.getElementById('dispReviewer'),
+  teamModeField: document.getElementById('teamModeField'),
+  dispTeamMode: document.getElementById('dispTeamMode'),
   teamReviewerField: document.getElementById('teamReviewerField'),
   dispAllowedFiles: document.getElementById('dispAllowedFiles'),
   dispPrompt: document.getElementById('dispPrompt'),
@@ -241,7 +244,18 @@ export function isJobReadyMerge(job) {
 }
 
 export function getTeamStageLabel(team) {
-  return { editing: 'Editing', reviewing: 'Review', testing: 'Testing', ready: 'Ready', merging: 'Merging', blocked: 'Blocked' }[team?.stage] || '';
+  return {
+    preflight: 'Preflight',
+    editing: 'Editing',
+    verifying: 'Verify',
+    reviewing: 'Review',
+    editor_response: 'Response',
+    testing: 'Testing',
+    awaiting_decision: 'Decision',
+    ready: 'Ready',
+    merging: 'Merging',
+    blocked: 'Blocked',
+  }[team?.stage] || '';
 }
 
 export function getVerifyStage(job) {
@@ -255,9 +269,14 @@ export function getPipelineStages(job) {
   if (job.team?.kind === 'root') {
     if (job.status === 'merged' || job.status === 'kept') return ['done', 'done', 'done', 'done'];
     const team = job.team;
-    const order = ['editing', 'reviewing', 'testing', 'ready'];
+    const order = team.verifyOrder === 'before_review'
+      ? ['editing', 'verifying', 'reviewing', 'ready']
+      : ['editing', 'reviewing', 'testing', 'ready'];
     const stage = team.stage === 'blocked' ? team.blockedAt : team.stage;
-    const current = order.indexOf(stage === 'merging' ? 'ready' : stage);
+    if (stage === 'preflight') return ['active', 'pending', 'pending', 'pending'];
+    if (stage === 'awaiting_decision') return ['active', 'pending', 'pending', 'pending'];
+    const mapped = stage === 'editor_response' ? 'reviewing' : stage === 'merging' ? 'ready' : stage;
+    const current = order.indexOf(mapped);
     return order.map((_, i) => i < current ? 'done' : i > current ? 'pending' : team.stage === 'blocked' ? 'fail' : 'active');
   }
   if (job.status === 'queued') return ['active', 'pending', 'pending', 'pending'];

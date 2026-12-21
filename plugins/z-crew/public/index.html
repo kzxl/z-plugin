@@ -315,6 +315,7 @@
 
             <div id="missionStepper" class="mission-stepper" aria-label="Mission pipeline stages"></div>
             <div id="inspProofStrip" class="proof-strip" aria-label="Proof of work summary" hidden></div>
+            <div id="inspDecisionBox" class="decision-card" role="region" aria-label="Pending team decision" hidden></div>
             <p id="teamStageNote" class="inspector-note team-stage-note" role="status" hidden></p>
             <div id="inspAttemptsBox" class="failover-chain" hidden></div>
 
@@ -442,6 +443,13 @@
               <label class="form-field">
                 <span id="dispVerifyLabel" class="form-label">Verify Command (optional)</span>
                 <input id="dispVerify" class="input" type="text" placeholder="npm test" />
+              </label>
+              <label id="teamModeField" class="form-field form-col-span-2" hidden>
+                <span class="form-label">Team Mode</span>
+                <select id="dispTeamMode" class="select">
+                  <option value="fast">Fast (Edit -&gt; Review -&gt; Verify)</option>
+                  <option value="collaborative">Collaborative (Preflight Challenge + Verify -&gt; Review + Rebuttal)</option>
+                </select>
               </label>
               <label id="teamReviewerField" class="form-field form-col-span-2" hidden>
                 <span class="form-label">Independent Reviewer</span>

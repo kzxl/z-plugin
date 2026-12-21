@@ -8,7 +8,7 @@ import { classifyFailure } from './error-classifier.mjs';
 import { runArtifactGc } from './gc.mjs';
 import { isCommandTrusted, loadRepoConfig, loadTrustStore, revokeRepoTrust, trustRepoCommands } from './repo-config.mjs';
 import { CrewScheduler, findPathLeaseConflict } from './scheduler.mjs';
-import { advanceTeam, isTeamActive, planTeam } from './team-workflow.mjs';
+import { advanceTeam, decideTeam, isTeamActive, planTeam, startPreflight } from './team-workflow.mjs';
 import { appendRawLog, writePromptFile } from './db.mjs';
 import {
   assertGitRepo,
@@ -56,7 +56,7 @@ function isCooldownActive(cooldownUntil, nowMs = Date.now()) {
   return Number.isFinite(until) && until > nowMs;
 }
 
-function buildTaskBrief({
+export function buildTaskBrief({
   prompt,
   workingDir,
   allowedFiles,
@@ -67,6 +67,8 @@ function buildTaskBrief({
   workflowMarkdown,
   promptAppend,
   waveNotes,
+  teamSuggestions,
+  teamDirective,
 }) {
   const lines = [];
 
@@ -91,6 +93,17 @@ function buildTaskBrief({
       if (used + entry.length > 2000) break;
       lines.push(entry);
       used += entry.length;
+    }
+    lines.push('');
+  }
+
+  if (teamDirective || (Array.isArray(teamSuggestions) && teamSuggestions.length > 0)) {
+    lines.push('Pre-flight team considerations (original prompt remains authoritative):');
+    if (teamDirective) lines.push(`- Decision directive: ${teamDirective}`);
+    if (Array.isArray(teamSuggestions)) {
+      for (const s of teamSuggestions) {
+        lines.push(`- [${s.id}] ${s.claim}`);
+      }
     }
     lines.push('');
   }
@@ -144,12 +157,24 @@ export function buildProofOfWork(job, diffInfo = null) {
   const team = job?.team?.kind === 'root' ? job.team : null;
   const review = team
     ? {
+        mode: team.mode ?? 'fast',
         stage: team.stage,
+        verifyOrder: team.verifyOrder ?? 'after_review',
         round: team.round ?? 1,
         repairs: team.repairs ?? 0,
         reviewerId: team.reviewerId ?? null,
         reviewId: team.reviewId ?? null,
         note: team.note ?? null,
+      }
+    : null;
+  const deliberation = team
+    ? {
+        mode: team.mode ?? 'fast',
+        stage: team.stage,
+        pendingDecision: team.pendingDecision ?? null,
+        suggestionsCount: Array.isArray(team.suggestions) ? team.suggestions.length : 0,
+        decisions: Array.isArray(team.decisions) ? team.decisions : [],
+        dissent: Array.isArray(team.dissent) ? team.dissent : [],
       }
     : null;
 
@@ -172,6 +197,7 @@ export function buildProofOfWork(job, diffInfo = null) {
       status: verifyStatus,
     },
     review,
+    deliberation,
     attemptsCount: Array.isArray(job?.attempts) ? job.attempts.length : 0,
     usage: job?.usage ?? null,
     finalizeStrategy: job?.finalizeStrategy ?? null,
@@ -879,6 +905,10 @@ export class CrewEngine extends EventEmitter {
       queueSeq: job.queueSeq,
     });
 
+    if (team?.kind === 'root' && team.stage === 'preflight') {
+      void startPreflight(this, job);
+      return job;
+    }
     if (!queueIfBusy) {
       return this.scheduler.claimImmediatelyOrThrow(jobId);
     }
@@ -1029,16 +1059,22 @@ export class CrewEngine extends EventEmitter {
     }
   }
 
-  async resume(jobId, input, teamHandoff) {
+  async resume(jobId, input, teamHandoff, handoffOpts = {}) {
     const job = this.db.getJob(jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
-    if (job.status === 'queued' || job.status === 'running' || job.status === 'verifying') {
+    const isTeamVerifyingHandoff = Boolean(teamHandoff && job.status === 'verifying' && teamHandoff.stage === 'verifying');
+    const isTeamDecisionHandoff = Boolean(teamHandoff && job.status === 'queued' && teamHandoff.stage === 'awaiting_decision');
+    if (
+      (job.status === 'queued' && !isTeamDecisionHandoff) ||
+      job.status === 'running' ||
+      (job.status === 'verifying' && !isTeamVerifyingHandoff)
+    ) {
       throw new Error(`Cannot resume job ${jobId} while status is '${job.status}'.`);
     }
     if (job.status === 'merged' || job.status === 'kept' || job.status === 'discarded') {
       throw new Error(`Cannot resume finalized job ${jobId} (status '${job.status}').`);
     }
-    if (job.team?.kind === 'review' || (isTeamActive(job.team) && !teamHandoff)) {
+    if (job.team?.kind === 'review' || job.team?.kind === 'preflight' || (isTeamActive(job.team) && !teamHandoff)) {
       throw new Error('Cannot resume this step while the team controls its handoff.');
     }
     if (!fs.existsSync(job.workingDir)) {
@@ -1048,6 +1084,7 @@ export class CrewEngine extends EventEmitter {
     const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
     const prevOpts = job.dispatchOpts ?? {};
     const patch = {
+      ...(handoffOpts.extraPatch ?? {}),
       status: 'queued',
       errorMessage: null,
       errorKind: null,
@@ -1076,9 +1113,15 @@ export class CrewEngine extends EventEmitter {
       if (!(patch.verifyCommand ?? job.verifyCommand) || patch.verifyCommand === null) {
         throw new Error('A verification command is required for a team mission.');
       }
-      patch.team = {
-        kind: 'root', stage: 'editing', reviewerId: job.team.reviewerId,
-        round: job.team.round + 1, repairs: teamHandoff ? job.team.repairs + 1 : 0, ownerPid: process.pid,
+      patch.team = handoffOpts.nextTeam ?? {
+        ...job.team,
+        stage: 'editing',
+        round: job.team.round + 1,
+        repairs: teamHandoff ? (job.team.repairs ?? 0) + 1 : 0,
+        verifyRepairs: teamHandoff ? (job.team.verifyRepairs ?? 0) : 0,
+        reviewRepairs: teamHandoff ? (job.team.reviewRepairs ?? 0) : 0,
+        pendingDecision: null,
+        ownerPid: process.pid,
       };
       patch.verifyExitCode = null;
       patch.verifyOutput = null;
@@ -1158,6 +1201,8 @@ export class CrewEngine extends EventEmitter {
       workflowMarkdown: repoCfg.workflowMarkdown,
       promptAppend: repoCfg.config?.promptAppend,
       waveNotes,
+      teamSuggestions: job.team?.kind === 'root' ? job.team.acceptedSuggestions ?? job.team.suggestions : undefined,
+      teamDirective: job.team?.kind === 'root' ? job.team.directive : undefined,
     });
 
     const promptFilePath = writePromptFile(this.db.dataDir, jobId, turn, wrappedPrompt);
@@ -1380,7 +1425,7 @@ export class CrewEngine extends EventEmitter {
       return;
     }
 
-    const visited = new Set([currentMember.id]);
+    const visited = new Set([currentMember.id, ...(job.dispatchOpts?.excludeIds ?? [])]);
     if (job.team?.reviewerId) visited.add(job.team.reviewerId);
     const attempts = Array.isArray(job.attempts) ? [...job.attempts] : [];
     let jobUsage = job.usage ?? null;
@@ -1804,6 +1849,10 @@ export class CrewEngine extends EventEmitter {
     return revokeRepoTrust(this.db.dataDir, path.resolve(repoPath));
   }
 
+  decideTeam(jobId, input) {
+    return decideTeam(this, jobId, input);
+  }
+
   recoverOrphanedJobs() {
     const recovered = [];
     for (const job of this.db.listActiveExecutionJobs()) {
@@ -1850,8 +1899,9 @@ export class CrewEngine extends EventEmitter {
 
     const isSettled = (job) =>
       Boolean(job) &&
-      ['completed', 'failed', 'merged', 'kept', 'cancelled', 'discarded'].includes(job.status) &&
-      !isTeamActive(job.team);
+      (job.team?.stage === 'awaiting_decision' ||
+        (['completed', 'failed', 'merged', 'kept', 'cancelled', 'discarded'].includes(job.status) &&
+          !isTeamActive(job.team)));
 
     const snapshot = () => ids.map((id) => this.db.getJob(id)).filter(Boolean);
     const isDone = (list) => {

@@ -233,7 +233,7 @@ export async function startHttpServer(engine, options = {}) {
         return;
       }
 
-      const jobMatch = pathname.match(/^\/api\/jobs\/([^/]+?)(?:\/(diff|resume|cancel|finalize))?$/);
+      const jobMatch = pathname.match(/^\/api\/jobs\/([^/]+?)(?:\/(diff|resume|cancel|finalize|decide))?$/);
       if (jobMatch) {
         const jobId = decodeURIComponent(jobMatch[1]);
         const sub = jobMatch[2];
@@ -258,6 +258,10 @@ export async function startHttpServer(engine, options = {}) {
         }
         if (method === 'POST' && sub === 'cancel') {
           return sendJson(res, 200, await engine.cancel(jobId));
+        }
+        if (method === 'POST' && sub === 'decide') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, await engine.decideTeam(jobId, body));
         }
         if (method === 'POST' && sub === 'finalize') {
           const body = await readJsonBody(req);
@@ -317,7 +321,11 @@ export async function startHttpServer(engine, options = {}) {
       if (err?.code === 'BRANCH_MISMATCH') {
         return sendJson(res, 409, { error: msg, code: 'BRANCH_MISMATCH' });
       }
-      const status = /not found|does not exist/i.test(msg) ? 404 : /already exists|invalid|required|cannot/i.test(msg) ? 400 : 500;
+      const status = /not found|does not exist/i.test(msg)
+        ? 404
+        : /already exists|invalid|required|cannot|not awaiting|not valid|already changed/i.test(msg)
+          ? 400
+          : 500;
       sendJson(res, status, { error: msg });
     }
   });

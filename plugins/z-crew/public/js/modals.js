@@ -166,6 +166,7 @@ export function setDispatchMode(mode) {
   els.modeTeamBtn.classList.toggle('is-active', isTeam);
   els.singleModeFields.hidden = isBatch;
   els.batchModeFields.hidden = !isBatch;
+  if (els.teamModeField) els.teamModeField.hidden = !isTeam;
   els.teamReviewerField.hidden = !isTeam;
   els.dispIsolation.disabled = isTeam;
   if (isTeam) {
@@ -374,7 +375,12 @@ export function bindModalEvents() {
               role: els.dispRole.value.trim() || (isTeam ? 'bugfix' : undefined),
               title: els.dispTitle.value.trim() || undefined,
               verifyCommand: els.dispVerify.value.trim() || undefined,
-              team: isTeam ? { reviewerId: els.dispReviewer.value || undefined } : undefined,
+              team: isTeam
+                ? {
+                    mode: els.dispTeamMode?.value || 'fast',
+                    reviewerId: els.dispReviewer.value || undefined,
+                  }
+                : undefined,
               allowedFiles: allowedFiles.length > 0 ? allowedFiles : undefined,
               prompt,
             }),

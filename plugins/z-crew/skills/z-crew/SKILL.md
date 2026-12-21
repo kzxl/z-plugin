@@ -24,23 +24,30 @@ Coordinate heterogeneous CLI coding agents as a dynamic, resilient crew with zer
    - Keep `isolation: "worktree"` (default for git repos). If the main repo already has uncommitted **tracked** changes, commit/stash them before `worktree` merge, or use `isolation: "direct"` for a single sequential worker only. (Unrelated untracked files do not block `merge` unless they collide with a merged path.)
    - Call `zcrew_dispatch` with either `memberId` or `role` (auto-routes to the highest-priority healthy member below `maxConcurrency`).
    - Leave `allowFallback: true` so rate limits, quota exhaustion, auth failures, sandbox errors, or crashes automatically cool down the failing member and fail over along the `fallbackTo` chain or sibling role members.
-4. **Inspect & verify**:
-   - Poll `zcrew_get_job` (or watch the live SSE dashboard at `http://127.0.0.1:4789`).
-   - Inspect `zcrew_get_diff` before finalizing.
-5. **Iterate or finalize**:
+4. **Wait, inspect & verify**:
+   - Call `zcrew_wait` (`jobIds` or `waveId`, `mode: "all" | "any"`) instead of polling `zcrew_get_job` (or watch the live SSE dashboard at `http://127.0.0.1:4789`).
+   - Inspect `zcrew_get_job` (includes Proof-of-Work packet `proof` + `deliberation`) and `zcrew_get_diff` (base-aware diff from `merge-base`, scope check, and `git merge-tree` conflict preflight).
+5. **Iterate, decide, or finalize**:
+   - `zcrew_team_decide`: Resolve a collaborative team mission paused in `awaiting_decision` (`approve_spec`, `override_challenge`, `pick_option`, `request_fix`, or `cancel`).
    - `zcrew_resume_job`: Send concise review feedback to continue the existing worker session/worktree.
-   - `zcrew_finalize_job`: Merge (`action: "merge"`) or discard (`action: "discard"`).
-   - `zcrew_cancel_job`: Kill an active worker process tree cleanly.
+   - `zcrew_finalize_job`: Finalize with `action: "merge"` (`strategy: "merge" | "squash" | "keep_branch"`; never silently switches the main repo branch) or `action: "discard"`.
+   - `zcrew_cancel_job`: Kill an active worker process tree or cancel a queued job cleanly.
+   - `zcrew_wave_note`: Share compact handoff notes across jobs in the same `waveId`.
+   - `zcrew_gc`: Preview (`dryRun: true`) or prune stale finalized artifacts without touching active or retained worktrees.
 
-## CLI & Dashboard
+## CLI, Team Modes & Repo Config
 
-For one mission that the crew should carry through automatically, submit `zcrew_dispatch` with `team: {}` and a repository-specific `verifyCommand`, or choose **Team Mission** in Tactical HQ. Supply `team.reviewerId` to choose a reviewer. Otherwise z-crew uses a separate member with the `review` role. The crew sends findings back to the editor for one automatic repair, reviews again, and runs verification on the reviewed worktree. Inspect the result before merging. If a handoff remains blocked, use the mission's Resume action after addressing the reported reason.
+- **Team modes**: `team: { mode: "fast" }` (default: edit -> review -> verify) or `team: { mode: "collaborative" }` (read-only pre-flight challenge/supplements -> edit -> verify with auto-repair -> independent review with failover -> bounded accept/counter rebuttal). Malformed JSON never silently becomes `proceed` or `pass`.
+- **Repo config (`.zcrew.json` & `.zcrew/WORKFLOW.md`)**: Supports default `verifyCommand`, `symlinkPaths` (Windows junctions), `copyPaths` (traversal/secret guarded + `.git/info/exclude` verified via `git check-ignore`), and `promptAppend`. Arbitrary `setupCommand` and `cleanupCommand` hooks run only after explicit repo + SHA-256 trust via `/api/trust`.
+- **Durable queue & watchdog**: Jobs enqueue into SQLite (`queueIfBusy: true`), serialize overlapping writes via path leases, inject `ZCREW_WORKTREE_SLOT` / `ZCREW_PORT_BASE`, and monitor idle output (`idleTimeoutSec`, optional `failoverOnIdle`).
 
 ```powershell
 node scripts/cli.mjs serve --port 4789
 node scripts/cli.mjs roster health
 node scripts/cli.mjs dispatch --role bugfix --repo E:/path/to/repo --prompt "Fix failing unit test"
-node scripts/cli.mjs dispatch --team --role bugfix --repo E:/path/to/repo --prompt "Fix failing unit test" --verify "npm test"
+node scripts/cli.mjs dispatch --team --team-mode collaborative --role bugfix --repo E:/path/to/repo --prompt "Fix failing unit test" --verify "npm test"
+node scripts/cli.mjs wait --wave <waveId> --mode all --timeout 120
+node scripts/cli.mjs decide <jobId> --decision <decisionId> --action approve_spec
 ```
 
 ## Notes

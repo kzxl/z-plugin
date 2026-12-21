@@ -93,7 +93,7 @@ try {
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
     await new Promise(() => {});
-  } else if (cmd === 'roster' || cmd === 'dispatch' || cmd === 'status' || cmd === 'wait') {
+  } else if (cmd === 'roster' || cmd === 'dispatch' || cmd === 'status' || cmd === 'wait' || cmd === 'decide') {
     const useDaemon = !flags.standalone && Boolean(await probeDaemon(baseUrl));
 
     if (cmd === 'roster') {
@@ -126,7 +126,13 @@ try {
         permissionMode: typeof flags.permission === 'string' ? flags.permission : undefined,
         verifyCommand: typeof flags.verify === 'string' ? flags.verify : undefined,
         waveId: typeof flags.wave === 'string' ? flags.wave : undefined,
-        team: flags.team ? { reviewerId: typeof flags.reviewer === 'string' ? flags.reviewer : undefined } : undefined,
+        team: flags.team
+          ? {
+              mode: typeof flags['team-mode'] === 'string' ? flags['team-mode'] : undefined,
+              reviewerId: typeof flags.reviewer === 'string' ? flags.reviewer : undefined,
+              challengerId: typeof flags.challenger === 'string' ? flags.challenger : undefined,
+            }
+          : undefined,
         allowFallback: flags['no-fallback'] ? false : true,
         queueIfBusy: flags['no-queue'] || flags['queue-if-busy'] === 'false' ? false : true,
         idleTimeoutSec: flags['idle-timeout'] !== undefined ? Number(flags['idle-timeout']) : undefined,
@@ -176,6 +182,22 @@ try {
       console.log(JSON.stringify(result, null, 2));
       closeLocal();
       process.exit(result.timedOut ? 124 : 0);
+    } else if (cmd === 'decide') {
+      const jobId = positional[0];
+      if (!jobId || !flags.decision || !flags.action) {
+        throw new Error('Usage: decide <jobId> --decision <id> --action <approve_spec|override_challenge|pick_option|request_fix|cancel> [--option <id>] [--note <text>]');
+      }
+      const payload = {
+        decisionId: String(flags.decision),
+        action: String(flags.action),
+        optionId: typeof flags.option === 'string' ? flags.option : undefined,
+        note: typeof flags.note === 'string' ? flags.note : undefined,
+      };
+      const data = useDaemon
+        ? await daemonFetch(baseUrl, `/api/jobs/${encodeURIComponent(jobId)}/decide`, { method: 'POST', body: JSON.stringify(payload) })
+        : await ensureLocalEngine().decideTeam(jobId, payload);
+      console.log(JSON.stringify(data, null, 2));
+      closeLocal();
     } else if (cmd === 'status') {
       const jobId = positional[0];
       if (!jobId) throw new Error('Usage: status <jobId>');

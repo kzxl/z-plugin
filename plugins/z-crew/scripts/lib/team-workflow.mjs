@@ -1,5 +1,21 @@
-import { snapshotWorktree } from './git-worktree.mjs';
+import { discardWorktree, snapshotWorktree } from './git-worktree.mjs';
 import { runShellCommand } from './process-utils.mjs';
+
+const VALID_TEAM_MODES = new Set(['fast', 'collaborative']);
+const VALID_VERIFY_ORDERS = new Set(['before_review', 'after_review']);
+const VALID_EVIDENCE_KINDS = new Set(['file', 'symbol', 'test', 'config', 'invariant']);
+const VALID_PREFLIGHT_DECISIONS = new Set(['proceed', 'augment', 'challenge']);
+const VALID_SEVERITIES = new Set(['blocker', 'suggestion', 'note']);
+const VALID_DECISION_ACTIONS = new Set(['approve_spec', 'override_challenge', 'pick_option', 'request_fix', 'cancel']);
+const ACTIVE_TEAM_STAGES = new Set([
+  'preflight',
+  'editing',
+  'verifying',
+  'testing',
+  'reviewing',
+  'editor_response',
+  'merging',
+]);
 
 export function planTeam(input) {
   if (input.team === undefined) return null;
@@ -12,6 +28,16 @@ export function planTeam(input) {
   if ((input.isolation && input.isolation !== 'worktree') || input.permissionMode === 'read_only') {
     throw new Error('A team mission requires an editable Git worktree.');
   }
+
+  const mode = input.team.mode ?? 'fast';
+  if (!VALID_TEAM_MODES.has(mode)) {
+    throw new Error("Invalid team.mode. Expected 'fast' or 'collaborative'.");
+  }
+  const verifyOrder = input.team.verifyOrder ?? (mode === 'collaborative' ? 'before_review' : 'after_review');
+  if (!VALID_VERIFY_ORDERS.has(verifyOrder)) {
+    throw new Error("Invalid team.verifyOrder. Expected 'before_review' or 'after_review'.");
+  }
+
   const reviewerId = input.team.reviewerId;
   if (reviewerId !== undefined && (typeof reviewerId !== 'string' || !reviewerId.trim())) {
     throw new Error('Invalid team reviewer ID.');
@@ -19,95 +45,353 @@ export function planTeam(input) {
   if (reviewerId && reviewerId.trim() === input.memberId) {
     throw new Error('A team mission requires a reviewer distinct from the editor.');
   }
-  return { kind: 'root', stage: 'editing', round: 1, repairs: 0, reviewerId: reviewerId?.trim() ?? null, ownerPid: process.pid };
+
+  const challengerId = input.team.challengerId;
+  if (challengerId !== undefined && (typeof challengerId !== 'string' || !challengerId.trim())) {
+    throw new Error('Invalid team challenger ID.');
+  }
+  if (challengerId && challengerId.trim() === input.memberId) {
+    throw new Error('A team mission requires a challenger distinct from the editor.');
+  }
+
+  const maxVerifyRepairs =
+    Number.isInteger(input.team.maxVerifyRepairs) && input.team.maxVerifyRepairs >= 0
+      ? input.team.maxVerifyRepairs
+      : mode === 'collaborative'
+        ? 1
+        : 0;
+  const maxReviewRepairs =
+    Number.isInteger(input.team.maxReviewRepairs) && input.team.maxReviewRepairs >= 0
+      ? input.team.maxReviewRepairs
+      : 1;
+  const reviewerFallback = input.team.reviewerFallback ?? (mode === 'collaborative');
+
+  return {
+    kind: 'root',
+    mode,
+    stage: mode === 'collaborative' ? 'preflight' : 'editing',
+    verifyOrder,
+    round: 1,
+    repairs: 0,
+    verifyRepairs: 0,
+    reviewRepairs: 0,
+    maxVerifyRepairs,
+    maxReviewRepairs,
+    reviewerId: reviewerId?.trim() ?? null,
+    challengerId: challengerId?.trim() ?? null,
+    reviewerFallback: Boolean(reviewerFallback),
+    originalPrompt: input.prompt,
+    preflightId: null,
+    preflight: null,
+    suggestions: [],
+    preflightNotes: [],
+    acceptedSuggestions: [],
+    directive: null,
+    reviewFindings: [],
+    dissent: [],
+    pendingDecision: null,
+    decisions: [],
+    ownerPid: process.pid,
+  };
 }
 
 export function isTeamActive(team) {
-  return team?.kind === 'root' && ['editing', 'reviewing', 'testing', 'merging'].includes(team.stage);
+  return team?.kind === 'root' && ACTIVE_TEAM_STAGES.has(team.stage);
+}
+
+export function parseStructuredJson(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  if (raw.startsWith('{') && raw.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  const fences = [...raw.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+  for (let i = fences.length - 1; i >= 0; i--) {
+    try {
+      const parsed = JSON.parse(fences[i][1].trim());
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {
+      // continue scanning earlier fences
+    }
+  }
+  const firstBrace = raw.indexOf('{');
+  const lastBrace = raw.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(raw.slice(firstBrace, lastBrace + 1));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function validateEvidenceList(evidence, ctx) {
+  if (!Array.isArray(evidence)) return `${ctx}: evidence must be an array.`;
+  for (let i = 0; i < evidence.length; i++) {
+    const entry = evidence[i];
+    if (!entry || typeof entry !== 'object') return `${ctx}.evidence[${i}] must be an object.`;
+    if (!VALID_EVIDENCE_KINDS.has(entry.kind)) {
+      return `${ctx}.evidence[${i}].kind must be one of file|symbol|test|config|invariant.`;
+    }
+    if (typeof entry.ref !== 'string' || !entry.ref.trim()) {
+      return `${ctx}.evidence[${i}].ref must be a non-empty string.`;
+    }
+  }
+  return null;
+}
+
+export function validatePreflightPayload(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return { ok: false, error: 'Preflight output must be a JSON object.' };
+  }
+  if (obj.schemaVersion !== 1) {
+    return { ok: false, error: 'Preflight schemaVersion must equal 1.' };
+  }
+  if (!VALID_PREFLIGHT_DECISIONS.has(obj.decision)) {
+    return { ok: false, error: 'Preflight decision must be proceed, augment, or challenge.' };
+  }
+  if (!Array.isArray(obj.items)) {
+    return { ok: false, error: 'Preflight items must be an array.' };
+  }
+  for (let i = 0; i < obj.items.length; i++) {
+    const item = obj.items[i];
+    if (!item || typeof item !== 'object') return { ok: false, error: `items[${i}] must be an object.` };
+    if (typeof item.id !== 'string' || !item.id.trim()) return { ok: false, error: `items[${i}].id is required.` };
+    if (!VALID_SEVERITIES.has(item.severity)) {
+      return { ok: false, error: `items[${i}].severity must be blocker, suggestion, or note.` };
+    }
+    if (typeof item.claim !== 'string' || !item.claim.trim()) return { ok: false, error: `items[${i}].claim is required.` };
+    const evErr = validateEvidenceList(item.evidence ?? [], `items[${i}]`);
+    if (evErr) return { ok: false, error: evErr };
+  }
+  return { ok: true, data: obj };
+}
+
+export function validateReviewPayload(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return { ok: false, error: 'Review output must be a JSON object.' };
+  }
+  if (obj.schemaVersion !== 1) {
+    return { ok: false, error: 'Review schemaVersion must equal 1.' };
+  }
+  if (obj.decision !== 'pass' && obj.decision !== 'changes') {
+    return { ok: false, error: "Review decision must be 'pass' or 'changes'." };
+  }
+  if (!Array.isArray(obj.findings)) {
+    return { ok: false, error: 'Review findings must be an array.' };
+  }
+  for (let i = 0; i < obj.findings.length; i++) {
+    const f = obj.findings[i];
+    if (!f || typeof f !== 'object') return { ok: false, error: `findings[${i}] must be an object.` };
+    if (typeof f.id !== 'string' || !f.id.trim()) return { ok: false, error: `findings[${i}].id is required.` };
+    if (typeof f.claim !== 'string' || !f.claim.trim()) return { ok: false, error: `findings[${i}].claim is required.` };
+    const evErr = validateEvidenceList(f.evidence ?? [], `findings[${i}]`);
+    if (evErr) return { ok: false, error: evErr };
+  }
+  return { ok: true, data: obj };
+}
+
+export function validateEditorResponsePayload(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return { ok: false, error: 'Editor response output must be a JSON object.' };
+  }
+  if (obj.schemaVersion !== 1) {
+    return { ok: false, error: 'Editor response schemaVersion must equal 1.' };
+  }
+  if (!Array.isArray(obj.responses)) {
+    return { ok: false, error: 'Editor response responses must be an array.' };
+  }
+  for (let i = 0; i < obj.responses.length; i++) {
+    const r = obj.responses[i];
+    if (!r || typeof r !== 'object') return { ok: false, error: `responses[${i}] must be an object.` };
+    if (typeof r.findingId !== 'string' || !r.findingId.trim()) {
+      return { ok: false, error: `responses[${i}].findingId is required.` };
+    }
+    if (r.action !== 'accept' && r.action !== 'counter') {
+      return { ok: false, error: `responses[${i}].action must be 'accept' or 'counter'.` };
+    }
+    if (typeof r.rationale !== 'string' || !r.rationale.trim()) {
+      return { ok: false, error: `responses[${i}].rationale is required.` };
+    }
+    const evErr = validateEvidenceList(r.evidence ?? [], `responses[${i}]`);
+    if (evErr) return { ok: false, error: evErr };
+  }
+  return { ok: true, data: obj };
 }
 
 function blockTeam(engine, root, message, patch = {}) {
-  const updated = engine.updateAndEmitJob(root.id, {
-    status: root.status === 'cancelled' ? 'cancelled' : 'failed',
-    errorKind: 'team_blocked',
-    errorMessage: message,
-    ownerPid: null,
-    finishedAt: new Date().toISOString(),
-    ...patch,
-    team: { ...root.team, blockedAt: root.team.stage, stage: 'blocked', note: message },
-  }, root.team);
+  const updated = engine.updateAndEmitJob(
+    root.id,
+    {
+      status: root.status === 'cancelled' ? 'cancelled' : 'failed',
+      errorKind: 'team_blocked',
+      errorMessage: message,
+      ownerPid: null,
+      finishedAt: new Date().toISOString(),
+      ...patch,
+      team: { ...root.team, blockedAt: root.team.stage, stage: 'blocked', pendingDecision: null, note: message },
+    },
+    root.team,
+  );
   if (updated) {
     engine.emitAndStoreEvent(root.id, 'team', message);
     engine.scheduler.kick();
   }
 }
 
-async function startReview(engine, root) {
-  if (root.status !== 'completed') {
-    blockTeam(engine, root, root.errorMessage || 'The editor did not complete the mission.');
-    return;
-  }
-  const tree = await snapshotWorktree(root.workingDir);
-  const reviewId = `${root.id}-review-${root.team.round}`;
-  const team = { ...root.team, stage: 'reviewing', reviewId, tree, note: null };
-  if (!engine.updateAndEmitJob(root.id, { team }, root.team)) return;
-  engine.emitAndStoreEvent(root.id, 'team', `Handing revision ${team.round} to a separate reviewer.`, { reviewId });
+export async function startPreflight(engine, root) {
+  if (engine.stopping) return;
+  const latest = engine.getJob(root.id);
+  if (!latest || latest.team?.kind !== 'root' || latest.team.stage !== 'preflight') return;
 
-  const excludeIds = new Set([root.memberId, ...root.attempts.map((attempt) => attempt.memberId)]);
+  const preflightId = `${root.id}-preflight`;
+  const team = { ...latest.team, preflightId, note: null };
+  if (!engine.updateAndEmitJob(root.id, { team }, latest.team)) return;
+  engine.emitAndStoreEvent(root.id, 'team', 'Running read-only pre-flight challenge and supplement pass.', { preflightId });
+
+  const originalPrompt = team.originalPrompt || latest.prompt;
   const prompt = [
-    'Review the editor’s changes against the task below. This is a read-only review. Do not edit or commit files.',
-    `Inspect committed changes since the merge base with ${root.baseBranch || 'the target branch'}, staged and unstaged changes, and new files in this worktree.`,
-    'Start your final response with exactly one decision line: REVIEW: PASS or REVIEW: CHANGES. If changes are needed, list actionable findings below it.',
+    'Perform a read-only pre-flight engineering critique of the task below BEFORE any code is written.',
+    'Do NOT edit files. Challenge assumptions only when grounded in real repository evidence.',
+    'Anti-theater rules:',
+    '- Use severity "blocker" ONLY for direct contradiction with repo code/invariants, breaking API/security/data-loss risk, or material requirement ambiguity requiring human choice.',
+    '- Use severity "suggestion" for concrete reuse opportunities or edge cases (non-binding for editor).',
+    '- Use severity "note" for minor observations. Never expand allowedFiles silently.',
+    'Return ONLY a single JSON object matching schemaVersion 1:',
+    '{"schemaVersion":1,"decision":"proceed|augment|challenge","items":[{"id":"pf-1","severity":"blocker|suggestion|note","claim":"...","evidence":[{"kind":"file|symbol|test|config|invariant","ref":"..."}],"failureMode":"...","options":[{"id":"opt-1","summary":"..."}]}]}',
     '',
-    'Task under review:',
-    root.prompt.slice(0, 8000),
+    'Immutable task prompt:',
+    originalPrompt.slice(0, 8000),
+    latest.allowedFiles?.length ? `\nAssigned allowedFiles boundary: ${latest.allowedFiles.join(', ')}` : '',
   ].join('\n');
 
-  await engine.dispatch({
-    repoPath: root.workingDir,
-    memberId: team.reviewerId || undefined,
-    role: team.reviewerId ? undefined : 'review',
-    title: `Review ${team.round} · ${root.title}`,
-    isolation: 'direct',
-    permissionMode: 'read_only',
-    prompt,
-    allowFallback: false,
-    waveId: root.waveId,
-    parentTitle: root.parentTitle,
-  }, { id: reviewId, excludeIds, queuePriority: 10, team: { kind: 'review', rootId: root.id } });
+  const explicitTarget = team.challengerId || team.reviewerId || undefined;
+  const excludeIds = new Set([latest.memberId]);
+  try {
+    await engine.dispatch(
+      {
+        repoPath: latest.repoPath,
+        memberId: explicitTarget,
+        role: explicitTarget ? undefined : 'review',
+        title: `Preflight · ${latest.title}`,
+        isolation: 'direct',
+        permissionMode: 'read_only',
+        prompt,
+        allowFallback: true,
+        waveId: latest.waveId,
+        parentTitle: latest.parentTitle,
+      },
+      { id: preflightId, excludeIds, queuePriority: 10, team: { kind: 'preflight', rootId: latest.id } },
+    );
+  } catch (err) {
+    blockTeam(engine, engine.getJob(root.id) ?? latest, `Pre-flight challenger unavailable: ${err.message}`);
+  }
 }
 
-async function finishReview(engine, root, review) {
-  if (review.status !== 'completed') {
-    blockTeam(engine, root, review.errorMessage || 'The reviewer did not complete the handoff.');
+async function finishPreflight(engine, root, preflightJob) {
+  if (preflightJob.status !== 'completed') {
+    blockTeam(engine, root, preflightJob.errorMessage || 'Pre-flight challenger did not complete.');
     return;
   }
-  if (await snapshotWorktree(root.workingDir) !== root.team.tree) {
-    blockTeam(engine, root, 'The worktree changed during review. Resume the team mission to review the new changes.');
+  const validation = validatePreflightPayload(parseStructuredJson(preflightJob.summary));
+  if (!validation.ok) {
+    blockTeam(engine, root, `Pre-flight output invalid (must be schemaVersion 1 JSON): ${validation.error}`);
     return;
   }
 
-  const summary = review.summary || '';
-  const decisions = [...summary.matchAll(/^REVIEW:[ \t]*(PASS|CHANGES)[ \t]*$/gim)];
-  if (decisions.length !== 1) {
-    blockTeam(engine, root, 'The reviewer did not return one clear PASS or CHANGES decision.');
-    return;
-  }
-  if (decisions[0][1].toUpperCase() === 'CHANGES') {
-    const findings = summary.replace(decisions[0][0], '').trim();
-    if (root.team.repairs || !findings) {
-      blockTeam(engine, root, findings ? `Review still requests changes. ${findings.slice(0, 1500)}` : 'Review requested changes without findings.');
-      return;
+  const data = validation.data;
+  const blockers = data.items.filter((it) => it.severity === 'blocker');
+  const suggestions = data.items.filter((it) => it.severity === 'suggestion');
+  const notes = data.items.filter((it) => it.severity === 'note');
+  const shouldPause = data.decision === 'challenge' || blockers.length > 0;
+
+  if (shouldPause) {
+    const decision = {
+      id: `dec-preflight-${root.team.round}`,
+      kind: 'preflight_challenge',
+      createdAt: new Date().toISOString(),
+      summary: blockers[0]?.claim || 'Pre-flight challenger raised a blocking concern.',
+      items: data.items,
+    };
+    const nextTeam = {
+      ...root.team,
+      stage: 'awaiting_decision',
+      preflight: data,
+      suggestions,
+      preflightNotes: notes,
+      pendingDecision: decision,
+      ownerPid: null,
+      note: decision.summary,
+    };
+    if (
+      engine.updateAndEmitJob(
+        root.id,
+        {
+          status: 'queued',
+          blockedReason: 'awaiting_decision: preflight_challenge',
+          ownerPid: null,
+          team: nextTeam,
+        },
+        root.team,
+      )
+    ) {
+      engine.emitAndStoreEvent(root.id, 'team', `Awaiting decision on pre-flight challenge: ${decision.summary}`, {
+        decisionId: decision.id,
+      });
     }
-    await engine.resume(root.id, {
-      feedback: `Address these findings from the independent review:\n${findings.slice(0, 8000)}`,
-    }, root.team);
     return;
   }
 
-  const testing = { ...root.team, stage: 'testing' };
-  if (!engine.updateAndEmitJob(root.id, { team: testing, status: 'verifying' }, root.team)) return;
-  engine.emitAndStoreEvent(root.id, 'verify', `Review passed. Running verification: ${root.verifyCommand}`);
+  const nextTeam = {
+    ...root.team,
+    stage: 'editing',
+    preflight: data,
+    suggestions,
+    preflightNotes: notes,
+    pendingDecision: null,
+    note: suggestions.length ? `Pre-flight passed with ${suggestions.length} suggestion(s).` : null,
+  };
+  if (
+    engine.updateAndEmitJob(
+      root.id,
+      {
+        status: 'queued',
+        blockedReason: null,
+        ownerPid: null,
+        team: nextTeam,
+      },
+      root.team,
+    )
+  ) {
+    engine.emitAndStoreEvent(
+      root.id,
+      'team',
+      suggestions.length
+        ? `Pre-flight complete (${data.decision}): passing ${suggestions.length} non-binding suggestion(s) to editor.`
+        : 'Pre-flight passed. Proceeding to editor.',
+    );
+    engine.scheduler.kick();
+  }
+}
+
+async function runTeamVerification(engine, root, { afterReview }) {
+  const tree = afterReview ? root.team.tree : await snapshotWorktree(root.workingDir);
+  const testingStage = afterReview ? 'testing' : 'verifying';
+  const testingTeam = { ...root.team, stage: testingStage, tree };
+  if (!engine.updateAndEmitJob(root.id, { team: testingTeam, status: 'verifying' }, root.team)) return;
+  engine.emitAndStoreEvent(
+    root.id,
+    'verify',
+    `${afterReview ? 'Review passed. ' : ''}Running verification: ${root.verifyCommand}`,
+  );
+
   const controller = new AbortController();
   engine.teamTests.set(root.id, controller);
   const slot = engine.allocateWorktreeSlot(root.id);
@@ -121,30 +405,505 @@ async function finishReview(engine, root, review) {
   }
   if (engine.stopping) return;
   if (controller.signal.aborted) {
-    blockTeam(engine, { ...root, team: testing }, 'Team verification was cancelled.', { status: 'cancelled', errorKind: 'cancelled' });
+    blockTeam(engine, { ...root, team: testingTeam }, 'Team verification was cancelled.', {
+      status: 'cancelled',
+      errorKind: 'cancelled',
+    });
     return;
   }
+
   const evidence = { verifyExitCode: result.exitCode, verifyOutput: result.output.slice(0, 8000) };
-  engine.emitAndStoreEvent(root.id, 'verify', `Verification exited with code ${result.exitCode}${result.timedOut ? ' (timed out)' : ''}.`, evidence);
+  engine.emitAndStoreEvent(
+    root.id,
+    'verify',
+    `Verification exited with code ${result.exitCode}${result.timedOut ? ' (timed out)' : ''}.`,
+    evidence,
+  );
+
   if (result.timedOut || result.exitCode !== 0) {
-    blockTeam(engine, { ...root, team: testing }, 'Team verification failed. See the Verify tab for output.', evidence);
+    if (!afterReview && (testingTeam.verifyRepairs ?? 0) < (testingTeam.maxVerifyRepairs ?? 0)) {
+      const nextTeam = {
+        ...testingTeam,
+        stage: 'editing',
+        round: testingTeam.round + 1,
+        repairs: (testingTeam.repairs ?? 0) + 1,
+        verifyRepairs: (testingTeam.verifyRepairs ?? 0) + 1,
+        note: `Verification failed; auto-repair attempt ${(testingTeam.verifyRepairs ?? 0) + 1}/${testingTeam.maxVerifyRepairs}.`,
+      };
+      engine.emitAndStoreEvent(root.id, 'team', nextTeam.note);
+      await engine.resume(
+        root.id,
+        {
+          feedback: `Verification command failed (exit ${result.exitCode}). Fix the issue before code review:\n${result.output.slice(0, 8000)}`,
+        },
+        testingTeam,
+        { nextTeam },
+      );
+      return;
+    }
+    blockTeam(engine, { ...root, team: testingTeam }, 'Team verification failed. See the Verify tab for output.', evidence);
     return;
   }
-  if (await snapshotWorktree(root.workingDir) !== testing.tree) {
-    blockTeam(engine, { ...root, team: testing }, 'Verification changed the reviewed worktree. Resume the team mission before merging.', evidence);
+
+  if (await snapshotWorktree(root.workingDir) !== tree) {
+    blockTeam(
+      engine,
+      { ...root, team: testingTeam },
+      'Verification changed the reviewed worktree. Resume the team mission before merging.',
+      evidence,
+    );
     return;
   }
-  if (engine.updateAndEmitJob(root.id, {
-    ...evidence,
-    verifiedTree: testing.tree,
-    status: 'completed',
-    ownerPid: null,
-    finishedAt: new Date().toISOString(),
-    team: { ...testing, stage: 'ready' },
-  }, testing)) {
-    engine.emitAndStoreEvent(root.id, 'team', 'Review and verification passed. The worktree is ready to merge.');
+
+  if (afterReview) {
+    if (
+      engine.updateAndEmitJob(
+        root.id,
+        {
+          ...evidence,
+          verifiedTree: tree,
+          status: 'completed',
+          ownerPid: null,
+          finishedAt: new Date().toISOString(),
+          team: { ...testingTeam, stage: 'ready', pendingDecision: null, note: null },
+        },
+        testingTeam,
+      )
+    ) {
+      engine.emitAndStoreEvent(root.id, 'team', 'Review and verification passed. The worktree is ready to merge.');
+      engine.scheduler.kick();
+    }
+    return;
+  }
+
+  // Verified before review: pin verifiedTree and proceed to independent review
+  const updated = engine.updateAndEmitJob(
+    root.id,
+    {
+      ...evidence,
+      verifiedTree: tree,
+      status: 'completed',
+      ownerPid: null,
+      team: testingTeam,
+    },
+    testingTeam,
+  );
+  if (updated) {
+    await startReview(engine, updated);
+  }
+}
+
+async function startReview(engine, root) {
+  if (root.status !== 'completed') {
+    blockTeam(engine, root, root.errorMessage || 'The editor did not complete the mission.');
+    return;
+  }
+  const tree = root.verifiedTree || (await snapshotWorktree(root.workingDir));
+  const reviewId = `${root.id}-review-${root.team.round}`;
+  const team = { ...root.team, stage: 'reviewing', reviewId, tree, note: null };
+  if (!engine.updateAndEmitJob(root.id, { team }, root.team)) return;
+  engine.emitAndStoreEvent(root.id, 'team', `Handing revision ${team.round} to a separate reviewer.`, { reviewId });
+
+  const excludeIds = new Set([root.memberId, ...root.attempts.map((attempt) => attempt.memberId)]);
+  const originalPrompt = team.originalPrompt || root.prompt;
+  const isCollaborative = team.mode === 'collaborative';
+  const promptLines = [
+    'Review the editor’s changes against the task below. This is a read-only review. Do not edit or commit files.',
+    `Inspect committed changes since the merge base with ${root.baseBranch || 'the target branch'}, staged and unstaged changes, and new files in this worktree.`,
+  ];
+  if (isCollaborative) {
+    promptLines.push(
+      'Return ONLY a single JSON object matching schemaVersion 1:',
+      '{"schemaVersion":1,"decision":"pass|changes","findings":[{"id":"rv-1","severity":"blocker|suggestion|note","claim":"...","evidence":[{"kind":"file|symbol|test|config|invariant","ref":"..."}]}]}',
+    );
+  } else {
+    promptLines.push(
+      'Start your final response with exactly one decision line: REVIEW: PASS or REVIEW: CHANGES. If changes are needed, list actionable findings below it.',
+    );
+  }
+  if (root.verifyExitCode === 0) {
+    promptLines.push('', `Verification already passed on this exact tree (exit 0): ${root.verifyCommand}`);
+  }
+  if (Array.isArray(team.suggestions) && team.suggestions.length > 0) {
+    promptLines.push('', 'Pre-flight suggestions (non-binding considerations):');
+    for (const s of team.suggestions) promptLines.push(`- [${s.id}] ${s.claim}`);
+  }
+  promptLines.push('', 'Task under review:', originalPrompt.slice(0, 8000));
+
+  await engine.dispatch(
+    {
+      repoPath: root.workingDir,
+      memberId: team.reviewerId || undefined,
+      role: 'review',
+      title: `Review ${team.round} · ${root.title}`,
+      isolation: 'direct',
+      permissionMode: 'read_only',
+      prompt: promptLines.join('\n'),
+      allowFallback: Boolean(team.reviewerFallback),
+      waveId: root.waveId,
+      parentTitle: root.parentTitle,
+    },
+    { id: reviewId, excludeIds, queuePriority: 10, team: { kind: 'review', rootId: root.id } },
+  );
+}
+
+function parseReviewOutcome(summary, isCollaborative) {
+  const structured = parseStructuredJson(summary);
+  if (structured) {
+    const validated = validateReviewPayload(structured);
+    if (validated.ok) {
+      return {
+        ok: true,
+        decision: validated.data.decision,
+        findings: validated.data.findings,
+        textFindings: validated.data.findings.map((f) => `[${f.id}] (${f.severity || 'blocker'}) ${f.claim}`).join('\n'),
+      };
+    }
+    if (isCollaborative) return { ok: false, error: validated.error };
+  }
+  if (isCollaborative) {
+    return { ok: false, error: 'Collaborative review must return valid schemaVersion 1 JSON.' };
+  }
+  const text = summary || '';
+  const decisions = [...text.matchAll(/^REVIEW:[ \t]*(PASS|CHANGES)[ \t]*$/gim)];
+  if (decisions.length !== 1) {
+    return { ok: false, error: 'The reviewer did not return one clear PASS or CHANGES decision.' };
+  }
+  const decision = decisions[0][1].toLowerCase();
+  const body = text.replace(decisions[0][0], '').trim();
+  const findings =
+    decision === 'changes' && body
+      ? [{ id: 'rv-1', severity: 'blocker', claim: body.slice(0, 2000), evidence: [] }]
+      : [];
+  return { ok: true, decision, findings, textFindings: body };
+}
+
+async function finishReview(engine, root, review) {
+  if (review.status !== 'completed') {
+    blockTeam(engine, root, review.errorMessage || 'The reviewer did not complete the handoff.');
+    return;
+  }
+  if (await snapshotWorktree(root.workingDir) !== root.team.tree) {
+    blockTeam(engine, root, 'The worktree changed during review. Resume the team mission to review the new changes.');
+    return;
+  }
+
+  const parsed = parseReviewOutcome(review.summary || '', root.team.mode === 'collaborative');
+  if (!parsed.ok) {
+    blockTeam(engine, root, parsed.error);
+    return;
+  }
+
+  if (parsed.decision === 'changes') {
+    if ((root.team.reviewRepairs ?? root.team.repairs ?? 0) >= (root.team.maxReviewRepairs ?? 1) || !parsed.textFindings) {
+      blockTeam(
+        engine,
+        root,
+        parsed.textFindings
+          ? `Review still requests changes. ${parsed.textFindings.slice(0, 1500)}`
+          : 'Review requested changes without findings.',
+      );
+      return;
+    }
+
+    if (root.team.mode === 'collaborative') {
+      const nextTeam = {
+        ...root.team,
+        stage: 'editor_response',
+        round: root.team.round + 1,
+        reviewFindings: parsed.findings,
+        note: 'Reviewer requested changes; awaiting structured editor accept/counter response.',
+      };
+      const feedback = [
+        'Respond to these independent review findings. Fix every finding you ACCEPT, and provide concrete evidence for any finding you COUNTER.',
+        'End your final response with ONLY a single JSON object matching schemaVersion 1:',
+        '{"schemaVersion":1,"responses":[{"findingId":"rv-1","action":"accept|counter","rationale":"...","evidence":[{"kind":"file|symbol|test|config|invariant","ref":"..."}]}]}',
+        '',
+        'Review findings:',
+        JSON.stringify(parsed.findings, null, 2),
+      ].join('\n');
+      await engine.resume(root.id, { feedback }, root.team, { nextTeam });
+      return;
+    }
+
+    const nextTeam = {
+      ...root.team,
+      stage: 'editing',
+      round: root.team.round + 1,
+      repairs: (root.team.repairs ?? 0) + 1,
+      reviewRepairs: (root.team.reviewRepairs ?? 0) + 1,
+      reviewFindings: parsed.findings,
+      note: null,
+    };
+    await engine.resume(
+      root.id,
+      { feedback: `Address these findings from the independent review:\n${parsed.textFindings.slice(0, 8000)}` },
+      root.team,
+      { nextTeam },
+    );
+    return;
+  }
+
+  // Review passed
+  if (root.team.verifyOrder === 'before_review' && root.verifiedTree === root.team.tree) {
+    if (
+      engine.updateAndEmitJob(
+        root.id,
+        {
+          status: 'completed',
+          ownerPid: null,
+          finishedAt: new Date().toISOString(),
+          team: { ...root.team, stage: 'ready', pendingDecision: null, note: null },
+        },
+        root.team,
+      )
+    ) {
+      engine.emitAndStoreEvent(
+        root.id,
+        'team',
+        'Verification and independent review passed on the same tree. Ready to merge.',
+      );
+      engine.scheduler.kick();
+    }
+    return;
+  }
+
+  await runTeamVerification(engine, root, { afterReview: true });
+}
+
+async function finishEditorResponse(engine, root) {
+  if (root.status !== 'completed') {
+    blockTeam(engine, root, root.errorMessage || 'The editor failed while responding to review findings.');
+    return;
+  }
+  const validation = validateEditorResponsePayload(parseStructuredJson(root.summary));
+  if (!validation.ok) {
+    blockTeam(engine, root, `Editor response invalid (must be schemaVersion 1 JSON): ${validation.error}`);
+    return;
+  }
+
+  const responses = validation.data.responses;
+  const disputed = responses.filter((r) => r.action === 'counter');
+  const acceptedCount = responses.filter((r) => r.action === 'accept').length;
+
+  if (disputed.length > 0) {
+    const findingsById = new Map((root.team.reviewFindings || []).map((f) => [f.id, f]));
+    const newDissent = disputed.map((r) => ({
+      round: root.team.round,
+      findingId: r.findingId,
+      reviewerClaim: findingsById.get(r.findingId)?.claim || '',
+      editorRationale: r.rationale,
+      editorEvidence: r.evidence ?? [],
+    }));
+    const decision = {
+      id: `dec-review-${root.team.round}`,
+      kind: 'review_dispute',
+      createdAt: new Date().toISOString(),
+      findings: root.team.reviewFindings || [],
+      responses,
+      disputed,
+      acceptedCount,
+    };
+    const nextTeam = {
+      ...root.team,
+      stage: 'awaiting_decision',
+      dissent: [...(root.team.dissent || []), ...newDissent],
+      pendingDecision: decision,
+      ownerPid: null,
+      note: `Editor countered ${disputed.length} review finding(s); awaiting decision.`,
+    };
+    if (
+      engine.updateAndEmitJob(
+        root.id,
+        {
+          status: 'queued',
+          blockedReason: 'awaiting_decision: review_dispute',
+          ownerPid: null,
+          team: nextTeam,
+        },
+        root.team,
+      )
+    ) {
+      engine.emitAndStoreEvent(root.id, 'team', nextTeam.note, { decisionId: decision.id });
+      engine.scheduler.kick();
+    }
+    return;
+  }
+
+  // All findings accepted -> increment reviewRepairs, clear stale verifiedTree, run cleanup -> verify -> review
+  const nextTeam = {
+    ...root.team,
+    stage: 'editing',
+    repairs: (root.team.repairs ?? 0) + 1,
+    reviewRepairs: (root.team.reviewRepairs ?? 0) + 1,
+    note: null,
+  };
+  const updated = engine.updateAndEmitJob(root.id, { verifiedTree: null, team: nextTeam }, root.team);
+  if (updated) {
+    await engine.runTrustedCleanupHook(updated);
+    if (updated.team.verifyOrder === 'before_review') {
+      await runTeamVerification(engine, updated, { afterReview: false });
+    } else {
+      await startReview(engine, updated);
+    }
+  }
+}
+
+export async function decideTeam(engine, jobId, input = {}) {
+  const root = engine.getJob(jobId);
+  if (!root) throw new Error(`Job not found: ${jobId}`);
+  if (root.team?.kind !== 'root' || root.team.stage !== 'awaiting_decision' || !root.team.pendingDecision) {
+    throw new Error(`Job ${jobId} is not awaiting a team decision.`);
+  }
+  const decision = root.team.pendingDecision;
+  const { decisionId, action, optionId, allowedFiles, note } = input;
+  if (!decisionId || decisionId !== decision.id) {
+    throw new Error(`Invalid decisionId. Expected '${decision.id}'.`);
+  }
+  if (!VALID_DECISION_ACTIONS.has(action)) {
+    throw new Error(`Invalid decision action '${action}'.`);
+  }
+  if (allowedFiles !== undefined && (!Array.isArray(allowedFiles) || allowedFiles.some((f) => typeof f !== 'string'))) {
+    throw new Error('Invalid allowedFiles. Expected an array of strings.');
+  }
+
+  const record = {
+    decisionId,
+    kind: decision.kind,
+    action,
+    optionId: optionId ?? null,
+    note: note ? String(note).trim().slice(0, 1000) : null,
+    decidedAt: new Date().toISOString(),
+  };
+  const baseTeam = {
+    ...root.team,
+    pendingDecision: null,
+    decisions: [...(root.team.decisions || []), record],
+  };
+
+  if (action === 'cancel') {
+    if (root.worktreePath && root.branchName) {
+      await discardWorktree(root.repoPath, root.worktreePath, root.branchName, true);
+    }
+    const cancelled = engine.updateAndEmitJob(
+      root.id,
+      {
+        status: 'cancelled',
+        errorKind: 'cancelled',
+        blockedReason: null,
+        ownerPid: null,
+        worktreePath: null,
+        finishedAt: new Date().toISOString(),
+        team: { ...baseTeam, stage: 'blocked', blockedAt: 'awaiting_decision', note: 'Cancelled by decision.' },
+      },
+      root.team,
+    );
+    if (!cancelled) throw new Error('Decision could not be applied because the team stage already changed.');
+    engine.emitAndStoreEvent(root.id, 'team', 'Team mission cancelled at awaiting_decision.');
     engine.scheduler.kick();
+    return cancelled;
   }
+
+  const extraScopePatch = allowedFiles !== undefined ? { allowedFilesJson: JSON.stringify(allowedFiles) } : {};
+
+  if (decision.kind === 'preflight_challenge') {
+    if (!['approve_spec', 'override_challenge', 'pick_option'].includes(action)) {
+      throw new Error(`Action '${action}' is not valid for a preflight_challenge decision.`);
+    }
+    let directive = null;
+    if (action === 'pick_option') {
+      const matched = decision.items?.flatMap((it) => it.options || []).find((opt) => opt.id === optionId);
+      directive = matched ? `Selected option [${matched.id}]: ${matched.summary}` : optionId ? `Selected option: ${optionId}` : null;
+    } else if (action === 'override_challenge') {
+      directive = note ? `Override challenge: ${note}` : 'Proceed with the original prompt (challenge overridden).';
+    } else {
+      directive = note ? `Approved spec with note: ${note}` : 'Approved pre-flight considerations.';
+    }
+    const acceptedSuggestions =
+      action === 'override_challenge' ? [] : (root.team.suggestions || []);
+    const updated = engine.updateAndEmitJob(
+      root.id,
+      {
+        ...extraScopePatch,
+        status: 'queued',
+        blockedReason: null,
+        ownerPid: null,
+        team: {
+          ...baseTeam,
+          stage: 'editing',
+          acceptedSuggestions,
+          directive,
+          note: directive,
+        },
+      },
+      root.team,
+    );
+    if (!updated) throw new Error('Decision could not be applied because the team stage already changed.');
+    engine.emitAndStoreEvent(root.id, 'team', `Decision recorded (${action}); queuing editor.`, { decisionId, action, optionId });
+    engine.scheduler.kick();
+    return updated;
+  }
+
+  // review_dispute
+  if (action === 'override_challenge') {
+    const currentTree = await snapshotWorktree(root.workingDir);
+    if (root.verifiedTree && currentTree === root.verifiedTree) {
+      const updated = engine.updateAndEmitJob(
+        root.id,
+        {
+          ...extraScopePatch,
+          status: 'completed',
+          blockedReason: null,
+          ownerPid: null,
+          finishedAt: new Date().toISOString(),
+          team: { ...baseTeam, stage: 'ready', note: 'Reviewer dispute overridden; verified tree ready to merge.' },
+        },
+        root.team,
+      );
+      if (!updated) throw new Error('Decision could not be applied because the team stage already changed.');
+      engine.emitAndStoreEvent(root.id, 'team', 'Dispute resolved in favor of editor; verified tree ready to merge.');
+      engine.scheduler.kick();
+      return updated;
+    }
+    const updated = engine.updateAndEmitJob(
+      root.id,
+      {
+        ...extraScopePatch,
+        status: 'verifying',
+        blockedReason: null,
+        team: { ...baseTeam, stage: 'testing', tree: currentTree, note: 'Re-verifying updated worktree after dispute override.' },
+      },
+      root.team,
+    );
+    if (!updated) throw new Error('Decision could not be applied because the team stage already changed.');
+    await runTeamVerification(engine, updated, { afterReview: true });
+    return engine.getJob(root.id);
+  }
+
+  if (action === 'request_fix') {
+    const disputedText = (decision.disputed || [])
+      .map((d) => `[${d.findingId}] ${d.rationale}`)
+      .join('\n');
+    const nextTeam = {
+      ...baseTeam,
+      stage: 'editing',
+      round: root.team.round + 1,
+      repairs: (root.team.repairs ?? 0) + 1,
+      reviewRepairs: (root.team.reviewRepairs ?? 0) + 1,
+      note: 'Decision sided with reviewer; editor asked to address disputed findings.',
+    };
+    const updated = await engine.resume(
+      root.id,
+      {
+        feedback: `Human decision sided with the reviewer. Address these disputed findings:\n${disputedText}${note ? `\nNote: ${note}` : ''}`,
+      },
+      root.team,
+      { nextTeam, extraPatch: extraScopePatch },
+    );
+    return updated;
+  }
+
+  throw new Error(`Action '${action}' is not valid for a review_dispute decision.`);
 }
 
 export async function advanceTeam(engine, jobId) {
@@ -154,8 +913,30 @@ export async function advanceTeam(engine, jobId) {
   const root = job.team.kind === 'root' ? job : engine.getJob(job.team.rootId);
   if (!isTeamActive(root?.team)) return;
   try {
-    if (job.id === root.id && root.team.stage === 'editing') await startReview(engine, root);
-    if (job.id === root.team.reviewId && root.team.stage === 'reviewing') await finishReview(engine, root, job);
+    if (job.id === root.team.preflightId && root.team.stage === 'preflight') {
+      await finishPreflight(engine, root, job);
+      return;
+    }
+    if (job.id === root.id && root.team.stage === 'editing') {
+      if (root.status !== 'completed') {
+        blockTeam(engine, root, root.errorMessage || 'The editor did not complete the mission.');
+        return;
+      }
+      await engine.runTrustedCleanupHook(root);
+      if (root.team.verifyOrder === 'before_review') {
+        await runTeamVerification(engine, root, { afterReview: false });
+      } else {
+        await startReview(engine, root);
+      }
+      return;
+    }
+    if (job.id === root.id && root.team.stage === 'editor_response') {
+      await finishEditorResponse(engine, root);
+      return;
+    }
+    if (job.id === root.team.reviewId && root.team.stage === 'reviewing') {
+      await finishReview(engine, root, job);
+    }
   } catch (error) {
     if (engine.stopping) return;
     const latest = engine.getJob(root.id);
@@ -181,14 +962,22 @@ export function recoverTeamMissions(engine) {
     if (!claimed) continue;
 
     const review = team.reviewId ? engine.getJob(team.reviewId) : null;
-    if (team.stage === 'editing' && root.status === 'completed') {
+    const preflight = team.preflightId ? engine.getJob(team.preflightId) : null;
+    if (team.stage === 'preflight' && preflight?.status === 'completed') {
+      void advanceTeam(engine, preflight.id);
+    } else if (team.stage === 'editing' && root.status === 'completed') {
+      void advanceTeam(engine, root.id);
+    } else if (team.stage === 'editor_response' && root.status === 'completed') {
       void advanceTeam(engine, root.id);
     } else if (team.stage === 'reviewing' && review?.status === 'completed') {
       void advanceTeam(engine, review.id);
     } else {
       if (team.stage === 'reviewing' && review && ['queued', 'running'].includes(review.status)) {
         engine.updateAndEmitJob(review.id, {
-          status: 'failed', errorKind: 'team_interrupted', errorMessage: 'The review worker was interrupted.', finishedAt: new Date().toISOString(),
+          status: 'failed',
+          errorKind: 'team_interrupted',
+          errorMessage: 'The review worker was interrupted.',
+          finishedAt: new Date().toISOString(),
         });
       }
       blockTeam(engine, claimed, 'The crew host stopped during this handoff. Inspect the worktree and resume the mission.');

@@ -814,7 +814,7 @@ export class CrewDb {
   listActiveTeamMissions() {
     return this.db.prepare(`SELECT * FROM jobs WHERE team_json IS NOT NULL
       AND json_extract(team_json, '$.kind') = 'root'
-      AND json_extract(team_json, '$.stage') IN ('editing', 'reviewing', 'testing', 'merging')`).all().map(mapJobRow);
+      AND json_extract(team_json, '$.stage') IN ('preflight', 'editing', 'verifying', 'reviewing', 'editor_response', 'testing', 'merging')`).all().map(mapJobRow);
   }
 
   listJobs(filter = {}) {

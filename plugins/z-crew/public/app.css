@@ -1520,6 +1520,43 @@ button.intake-item:hover { background: var(--brand-bg); }
 .proof-chip.is-warn { color: var(--warning-fg); border-color: var(--warning-border); background: var(--warning-bg); }
 .proof-chip.is-fail { color: var(--danger-fg); border-color: var(--danger-border); background: var(--danger-bg); }
 .proof-chip.is-info { color: var(--info-fg); border-color: var(--info-border); background: var(--info-bg); }
+
+/* ── Pending Team Decision Card ── */
+.decision-card {
+  flex-shrink: 0;
+  margin: var(--space-xs) var(--space-md);
+  padding: 10px 12px;
+  border: 1px solid var(--warning-border);
+  border-left: 3px solid var(--warning-solid);
+  border-radius: var(--radius-sm);
+  background: var(--warning-bg);
+  color: var(--text-primary);
+  font-size: var(--type-caption);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.decision-title {
+  font-weight: 600;
+  color: var(--warning-fg);
+  margin: 0;
+}
+
+.decision-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: var(--type-micro);
+  color: var(--text-secondary);
+}
+
+.decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .step-item.is-skipped .step-dot { border-style: dashed; }
 
 .step-bar { flex: 1; height: 1px; background: var(--border-default); }

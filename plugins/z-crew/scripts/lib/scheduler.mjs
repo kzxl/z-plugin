@@ -115,7 +115,7 @@ export class CrewScheduler {
       const queued = this.orderWithFairness(this.engine.db.listQueuedJobs());
       if (queued.length === 0) break;
 
-      const activeJobs = this.engine.db.listActiveExecutionJobs();
+      const activeJobs = this.engine.db.listJobsHoldingWorktreeLeases();
       const roster = await this.engine.listRoster(false);
       const rosterById = new Map(roster.map((m) => [m.id, m]));
       const nowMs = Date.now();
@@ -131,6 +131,9 @@ export class CrewScheduler {
 
       for (const job of queued) {
         if (this.engine.stopping) break;
+        if (job.team?.kind === 'root' && !['editing', 'editor_response'].includes(job.team.stage)) {
+          continue;
+        }
 
         if (job.notBefore) {
           const nbMs = Date.parse(job.notBefore);
