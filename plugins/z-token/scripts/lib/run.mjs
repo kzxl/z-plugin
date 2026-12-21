@@ -80,6 +80,9 @@ export function planAction(opts = {}) {
         `pom.xml, build.gradle, Makefile, pyproject.toml/pytest.ini.`,
     };
   }
+  let exe;
+  let args;
+  let label;
   if (eco === "dotnet") {
     if (action === "test") {
       exe = "dotnet";
@@ -89,12 +92,7 @@ export function planAction(opts = {}) {
     } else {
       return { ecosystem: eco, cwd: dir, unsupported: true, message: "run: this is a .NET solution; use the build tool so MSBuild/dotnet is selected correctly." };
     }
-  }
-
-  let exe;
-  let args;
-  let label;
-  if (eco === "node") {
+  } else if (eco === "node") {
     const pm = detectNodeManager(dir);
     args = pm === "yarn" ? ["run", action] : ["run", action, "--if-present"];
     ({ exe, args } = winSafe(pm, args));
@@ -148,7 +146,7 @@ export function planAction(opts = {}) {
     }
   }
 
-  return { ecosystem: eco, cwd: dir, exe, args, label };
+  return { ecosystem: eco, cwd: dir, action, exe, args, label };
 }
 
 // ---------------------------------------------------------------- compaction
@@ -259,7 +257,7 @@ export function runAction(opts = {}, cfg = {}) {
   } catch {}
 
   const compact = (opts.action === "test" || plan.action === "test")
-    ? compactTestLog(text).text
+    ? compactTestLog(text, { exitCode: res.status }).text
     : compactCommandLog(text, opts);
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   const status = res.error ? `FAILED (${res.error.code || res.error.message})` : res.status === 0 ? "ok" : `FAILED (exit ${res.status ?? "?"})`;
