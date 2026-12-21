@@ -114,6 +114,21 @@
   --driver-grok: #4b5563;
   --driver-gemini: #2f6f8f;
   --driver-generic: #5f5b78;
+
+  /* Command Room Cables, Boss Hub, RPG XP & Timeline (Light) */
+  --cable-idle: #cbd5e1;
+  --cable-active: #005496;
+  --cable-failover: #936025;
+  --cable-merge: #1f7a40;
+  --packet-pulse: #005496;
+  --boss-bg: #e9f1f5;
+  --boss-border: #267299;
+  --xp-track: #e2e8f0;
+  --xp-fill: #1f7a40;
+  --drop-bg: rgba(0, 84, 150, 0.08);
+  --drop-border: #005496;
+  --timeline-tool-bg: #f1f5f9;
+  --timeline-msg-bg: #ffffff;
 }
 
 [data-theme="dark"] {
@@ -189,4 +204,19 @@
   --driver-grok: #9aa1b2;
   --driver-gemini: #64a5bf;
   --driver-generic: #938db5;
+
+  /* Command Room Cables, Boss Hub, RPG XP & Timeline (Dark) */
+  --cable-idle: #2a3448;
+  --cable-active: #5a94c9;
+  --cable-failover: #c29f55;
+  --cable-merge: #5ba171;
+  --packet-pulse: #7595c3;
+  --boss-bg: #151e2e;
+  --boss-border: #5a94c9;
+  --xp-track: #1f2736;
+  --xp-fill: #4f8c62;
+  --drop-bg: rgba(90, 148, 201, 0.14);
+  --drop-border: #7595c3;
+  --timeline-tool-bg: #121722;
+  --timeline-msg-bg: #182030;
 }

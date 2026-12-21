@@ -28,12 +28,18 @@
           <span id="sseBadge" class="badge badge-info">Sync</span>
         </div>
         <div class="topbar-actions">
-          <button id="toggleFloorBtn" class="btn btn-ghost is-active" type="button" aria-pressed="true">Floor</button>
+          <button id="toggleFloorBtn" class="btn btn-ghost is-active" type="button" aria-pressed="true">Room</button>
+          <button id="toggleWaveDockBtn" class="btn btn-ghost is-active" type="button" aria-pressed="true">Ops <span id="opsCountBadge" class="ops-count">0</span></button>
           <button id="toggleRosterViewBtn" class="btn btn-ghost" type="button" aria-pressed="false">Roster</button>
           <button id="probeAllBtn" class="btn btn-ghost" type="button">Probe</button>
-          <button id="addMemberBtn" class="btn btn-default" type="button">Recruit</button>
-          <button id="themeToggleBtn" class="btn btn-ghost btn-icon" type="button" aria-label="Toggle color theme">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <button id="sfxToggleBtn" class="btn btn-ghost btn-icon" type="button" aria-pressed="false" aria-label="Toggle tactical sound effects" title="Toggle SFX">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            </svg>
+          </button>
+          <button id="themeToggleBtn" class="btn btn-ghost btn-icon" type="button" aria-label="Toggle color theme" title="Toggle Theme">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="4"></circle>
               <path d="M12 2v2"></path>
               <path d="M12 20v2"></path>
@@ -49,20 +55,96 @@
         </div>
       </header>
 
-      <!-- Collapsible Tactical Office Floor -->
-      <section id="tacticalFloor" class="tactical-floor" aria-label="Tactical Office Floor">
+      <!-- Interactive 2D Command Room -->
+      <section id="tacticalFloor" class="command-stage" aria-label="Command Room">
+        <svg id="roomLinksSvg" class="room-canvas-svg" aria-hidden="true">
+          <defs>
+            <pattern id="roomGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+              <path d="M 24 0 L 0 0 0 24" class="room-grid-stroke"></path>
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#roomGrid)"></rect>
+          <g id="roomCablesLayer"></g>
+        </svg>
+
         <div class="floor-header">
           <div class="floor-title-row">
-            <span class="strip-label">Command Floor</span>
+            <span class="strip-label">Command Room</span>
             <button id="clearMemberFilterBtn" class="filter-indicator" type="button" hidden>
               <span id="clearMemberFilterLabel">Filter: all</span>
               <span aria-hidden="true">x</span>
             </button>
           </div>
-          <span class="inspector-note">Click operator to filter missions, Assign to dispatch, or Edit loadout</span>
+          <span class="inspector-note">Drag any mission onto an operator pod to re-run, or click pod to filter</span>
         </div>
-        <div id="operatorGrid" class="operator-grid"></div>
+
+        <div class="room-layout">
+          <aside id="bossHub" class="boss-hub" aria-label="Boss Command Core">
+            <div class="boss-head">
+              <div class="boss-emblem">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 2 20 7v10l-8 5-8-5V7l8-5Z"></path>
+                  <path d="m12 8 4 2.5v4L12 17l-4-2.5v-4L12 8Z"></path>
+                </svg>
+              </div>
+              <div class="min-w-0">
+                <div class="boss-title">HQ Core</div>
+                <div id="bossSub" class="boss-sub">0 active / 0 merge</div>
+              </div>
+            </div>
+            <div id="hqIntakeFeed" class="hq-intake-feed" aria-label="Incoming orders"></div>
+            <button id="hqMergeBeacon" class="hq-merge-beacon" type="button" hidden>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="18" cy="18" r="3"></circle>
+                <circle cx="6" cy="6" r="3"></circle>
+                <path d="M6 21V9a9 9 0 0 0 9 9"></path>
+              </svg>
+              <span id="hqMergeBeaconLabel">0 Ready Merge</span>
+            </button>
+            <div class="boss-actions">
+              <button id="bossBatchBtn" class="btn btn-primary btn-sm w-full" type="button">Batch Squad</button>
+              <button id="addMemberBtn" class="btn btn-default btn-sm w-full" type="button">Recruit</button>
+            </div>
+          </aside>
+
+          <div id="operatorGrid" class="station-grid"></div>
+        </div>
+        <svg id="roomOverlaySvg" class="room-overlay-svg" aria-hidden="true">
+          <g id="roomFailoverLayer"></g>
+          <g id="roomLabelsLayer"></g>
+          <g id="roomPacketsLayer"></g>
+        </svg>
       </section>
+
+      <!-- Live Operation / Wave Split Tree -->
+      <section id="waveDock" class="wave-dock" aria-label="Active Mission Split Tree" hidden>
+        <div class="wave-dock-header">
+          <div class="wave-dock-left">
+            <span class="strip-label">Mission Split Tree</span>
+            <div id="waveSelector" class="wave-selector" role="tablist" aria-label="Recent operations"></div>
+          </div>
+          <button id="waveFilterToggleBtn" class="btn btn-ghost btn-sm" type="button" aria-pressed="false">Filter Board</button>
+        </div>
+        <div class="wave-tree-stage">
+          <div id="waveRootCard" class="wave-root"></div>
+          <div class="wave-fork-connector" aria-hidden="true"></div>
+          <div id="waveSliceGrid" class="wave-slices"></div>
+        </div>
+      </section>
+
+      <!-- Quick 1-Line RTS Command Bar -->
+      <form id="quickCommandBar" class="quick-bar" aria-label="Quick command bar">
+        <span class="strip-label">Quick</span>
+        <div id="quickTargets" class="quick-targets" role="group" aria-label="Target operators"></div>
+        <select id="quickRoleSelect" class="select quick-role" aria-label="Auto-route role when no operator is selected"></select>
+        <input id="quickRepoInput" class="input quick-repo" type="text" placeholder="Repo path..." aria-label="Quick repository path" />
+        <input id="quickPromptInput" class="input quick-prompt" type="text" placeholder="Type mission order and press Enter to deploy..." aria-label="Quick mission prompt" />
+        <select id="quickIsoSelect" class="select quick-iso" aria-label="Isolation mode">
+          <option value="worktree">worktree</option>
+          <option value="direct">direct</option>
+        </select>
+        <button id="quickDeployBtn" class="btn btn-primary btn-sm" type="submit">Deploy</button>
+      </form>
 
       <div id="errorBar" class="infobar" role="alert" hidden>
         <span id="errorBarText">Unable to load Z-Crew HQ state.</span>
@@ -114,10 +196,10 @@
                     <th class="table-col-id">ID</th>
                     <th>Mission</th>
                     <th class="table-col-member">Operator</th>
+                    <th class="table-col-pipe">Pipe</th>
                     <th class="table-col-status">Status</th>
                     <th class="col-num table-col-num-sm">Files</th>
                     <th class="col-num table-col-num-md">Time</th>
-                    <th class="col-num table-col-num-md">Updated</th>
                   </tr>
                 </thead>
                 <tbody id="jobsTbody"></tbody>
@@ -127,7 +209,7 @@
 
           <section class="pane" aria-label="Combat Inspector">
             <div id="inspectorEmpty" class="inspector-empty">
-              <p class="m-0">Select a mission or click an active operator to inspect live logs, failover path, and color-coded diff.</p>
+              <p class="m-0">Select a mission or click an active operator pod to inspect the 4-stage pipeline, timeline cards, failover arc, and color-coded diff.</p>
             </div>
 
             <div id="inspectorBody" class="inspector-body" hidden>
@@ -137,28 +219,45 @@
                   <div id="inspMeta" class="inspector-meta"></div>
                 </div>
                 <div class="inspector-actions">
-                  <button id="cancelJobBtn" class="btn btn-danger btn-sm" type="button" hidden>Abort</button>
                   <button id="mergeJobBtn" class="btn btn-primary btn-sm" type="button" hidden>Merge Branch</button>
+                  <span id="finalizeDivider" class="action-divider" aria-hidden="true" hidden></span>
+                  <button id="cancelJobBtn" class="btn btn-danger btn-sm" type="button" hidden>Abort</button>
                   <button id="discardJobBtn" class="btn btn-danger btn-sm" type="button" hidden>Discard</button>
                 </div>
               </div>
 
+              <div id="missionStepper" class="mission-stepper" aria-label="Mission pipeline stages"></div>
+
               <div class="tab-strip" role="tablist">
-                <button class="tab-btn is-active" type="button" data-tab="stream">Stream Log</button>
+                <button class="tab-btn is-active" type="button" data-tab="stream">Timeline</button>
                 <button class="tab-btn" type="button" data-tab="diff">Git Diff</button>
                 <button class="tab-btn" type="button" data-tab="brief">Mission Brief</button>
               </div>
 
               <div id="tabStream" class="tab-panel">
+                <div class="timeline-toolbar">
+                  <div class="tl-filter-group" role="tablist" aria-label="Filter timeline events">
+                    <button class="tl-filter-btn is-active" type="button" data-timeline-kind="all">All</button>
+                    <button class="tl-filter-btn" type="button" data-timeline-kind="message">Msg</button>
+                    <button class="tl-filter-btn" type="button" data-timeline-kind="tool_call">Tools</button>
+                    <button class="tl-filter-btn" type="button" data-timeline-kind="verify">Verify</button>
+                    <button class="tl-filter-btn" type="button" data-timeline-kind="error">Error</button>
+                    <button class="tl-filter-btn" type="button" data-timeline-kind="fallback">Fallback</button>
+                  </div>
+                  <button id="followTailBtn" class="btn btn-ghost btn-sm is-active" type="button" aria-pressed="true">Follow Tail</button>
+                </div>
                 <div id="inspAttemptsBox" class="failover-chain" hidden></div>
                 <div id="inspSummaryBox" class="summary-box" hidden></div>
-                <div id="eventList" class="event-list"></div>
+                <div id="eventList" class="timeline-list"></div>
               </div>
 
               <div id="tabDiff" class="tab-panel" hidden>
                 <div class="diff-toolbar">
                   <span id="diffFilesInfo" class="inspector-note"></span>
-                  <button id="reloadDiffBtn" class="btn btn-default btn-sm" type="button">Reload Diff</button>
+                  <div class="row-actions">
+                    <button id="copyDiffBtn" class="btn btn-default btn-sm" type="button">Copy Diff</button>
+                    <button id="reloadDiffBtn" class="btn btn-default btn-sm" type="button">Reload Diff</button>
+                  </div>
                 </div>
                 <div id="diffOutput" class="diff-viewer">
                   <div class="diff-empty">No diff loaded.</div>
@@ -204,12 +303,12 @@
             <table class="jobs-table">
               <thead>
                 <tr>
-                  <th class="table-col-id">ID</th>
+                  <th class="table-col-member">ID</th>
                   <th class="table-col-member">Driver</th>
                   <th>Roles</th>
                   <th class="table-col-member">Model</th>
+                  <th class="table-col-num-md col-num">RPG</th>
                   <th class="table-col-num-sm col-num">Load</th>
-                  <th class="table-col-num-sm col-num">Prio</th>
                   <th class="table-col-member">Fallback</th>
                   <th class="table-col-status">State</th>
                   <th class="table-col-actions">Actions</th>
@@ -262,7 +361,6 @@
               </label>
             </div>
 
-            <!-- Single Mode Fields -->
             <div id="singleModeFields" class="form-grid">
               <label class="form-field">
                 <span class="form-label">Operator</span>
@@ -292,13 +390,17 @@
               </label>
             </div>
 
-            <!-- Batch Mode Fields -->
             <div id="batchModeFields" hidden>
+              <label class="form-field">
+                <span class="form-label">Operation / Wave Title (optional)</span>
+                <input id="batchWaveTitle" class="input" type="text" placeholder="e.g. Refactor Auth & UI (groups slices into one Mission Tree)" />
+              </label>
               <div class="floor-header">
                 <span class="strip-label">Parallel Worktree Slices</span>
                 <button id="addBatchSliceBtn" class="btn btn-default btn-sm" type="button">Add Slice</button>
               </div>
               <div id="batchSliceList" class="batch-slice-list"></div>
+              <div id="batchOverlapWarning" class="form-warning" role="status" hidden></div>
             </div>
 
             <label class="checkbox-row">
@@ -412,6 +514,8 @@
         </div>
         <div class="modal-body">
           <p id="confirmMessage" class="m-0"></p>
+          <div id="confirmDetails" class="confirm-details" hidden></div>
+          <div id="confirmWarning" class="confirm-warning" role="alert" hidden></div>
         </div>
         <div class="modal-footer">
           <div class="footer-right">

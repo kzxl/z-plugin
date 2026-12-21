@@ -1,11 +1,16 @@
 ---
 name: z-crew
-description: Dynamic local multi-agent CLI orchestrator (`zcrew_*` MCP tools & HTTP SSE dashboard). Use when coordinating parallel work across Claude, Codex, Grok, Gemini, OpenCode, or custom CLI agents with dynamic roster management, role-based routing, automatic failover, and git worktree isolation.
+description: Dynamic local multi-agent CLI orchestrator (`zcrew_*` MCP tools & HTTP SSE dashboard). Default Boss-delegation mode for coding, refactoring, feature, or review tasks touching `>=2` independent files/modules (or needing cross-model review) across Claude, Codex, Grok, Gemini, OpenCode, or custom CLI agents with dynamic roster management, role-based routing, automatic failover, and git worktree isolation.
 ---
 
 # Z-Crew Orchestrator
 
 Coordinate heterogeneous CLI coding agents as a dynamic, resilient crew with zero external dependencies.
+
+## Delegation Policy (Default Boss Mode)
+
+- **Delegate by default** for coding, refactoring, feature, or review tasks touching `>=2` independent files/modules, or requiring cross-model review.
+- **Execute directly** only for trivial 1-file quick edits, pure Q&A/read-only exploration, small config/rule hotfixes, or when the user explicitly requests direct handling.
 
 ## Workflow
 
@@ -16,6 +21,7 @@ Coordinate heterogeneous CLI coding agents as a dynamic, resilient crew with zer
    - `zcrew_roster_remove`: Remove an idle member and clear dangling `fallbackTo` references.
 3. **Dispatch in parallel with isolation**:
    - Partition work into disjoint file scopes (`allowedFiles`) so parallel jobs merge cleanly.
+   - Keep `isolation: "worktree"` (default for git repos). If the main repo already has uncommitted **tracked** changes, commit/stash them before `worktree` merge, or use `isolation: "direct"` for a single sequential worker only. (Unrelated untracked files do not block `merge` unless they collide with a merged path.)
    - Call `zcrew_dispatch` with either `memberId` or `role` (auto-routes to the highest-priority healthy member below `maxConcurrency`).
    - Leave `allowFallback: true` so rate limits, quota exhaustion, auth failures, sandbox errors, or crashes automatically cool down the failing member and fail over along the `fallbackTo` chain or sibling role members.
 4. **Inspect & verify**:

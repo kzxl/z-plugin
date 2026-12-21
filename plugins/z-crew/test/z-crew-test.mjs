@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { CrewDb } from '../scripts/lib/db.mjs';
 import { CrewEngine } from '../scripts/lib/crew-engine.mjs';
 import { getDriver, VALID_DRIVER_IDS } from '../scripts/lib/drivers.mjs';
@@ -282,6 +283,8 @@ try {
     });
     const j1Done = await waitForJobTerminal(engine, j1.id);
     check(j1Done.status === 'completed' && j1Done.branchName.startsWith('crew/'), 'worktree job completed on crew/ branch');
+    const wtMember = (await engine.listRoster()).find((m) => m.id === 'wt-worker');
+    check(wtMember?.stats?.wins >= 1 && wtMember.stats.totalJobs >= 1 && wtMember.stats.xp > 0 && wtMember.stats.level >= 1, 'RPG member stats updated after completed job');
     const diff = await engine.getDiff(j1.id);
     check(diff.changedFiles.includes('hello.txt'), 'getDiff lists hello.txt');
     check(diff.changedFiles.includes('nested/sub/item.txt'), 'getDiff lists nested untracked file via -uall');
@@ -307,6 +310,38 @@ try {
     const discarded = await engine.finalize(j2.id, { action: 'discard' });
     check(discarded.status === 'discarded', 'finalize discard succeeded');
     check(!fs.existsSync(path.join(repoDir, 'throwaway.txt')), 'discarded file not in main repo');
+
+    const untrackedPath = path.join(repoDir, 'local-untracked.tmp');
+    fs.writeFileSync(untrackedPath, 'keep me\n', 'utf8');
+    const j3 = await engine.dispatch({
+      memberId: 'wt-worker',
+      repoPath: repoDir,
+      isolation: 'worktree',
+      prompt: 'After untracked [MOCK_WRITE:after-untracked.txt=ok]',
+    });
+    await waitForJobTerminal(engine, j3.id);
+    const mergedWithUntracked = await engine.finalize(j3.id, { action: 'merge' });
+    check(mergedWithUntracked.status === 'merged', 'merge succeeds with unrelated untracked file');
+    check(fs.existsSync(path.join(repoDir, 'after-untracked.txt')), 'after-untracked.txt merged into main repo');
+    check(fs.existsSync(untrackedPath), 'unrelated untracked file preserved after merge');
+
+    const readmePath = path.join(repoDir, 'README.md');
+    const origReadme = fs.readFileSync(readmePath, 'utf8');
+    fs.writeFileSync(readmePath, `${origReadme}dirty tracked edit\n`, 'utf8');
+    const j4 = await engine.dispatch({
+      memberId: 'wt-worker',
+      repoPath: repoDir,
+      isolation: 'worktree',
+      prompt: 'Blocked [MOCK_WRITE:blocked.txt=no]',
+    });
+    await waitForJobTerminal(engine, j4.id);
+    await assert.rejects(
+      () => engine.finalize(j4.id, { action: 'merge' }),
+      /uncommitted changes/,
+    );
+    check(true, 'merge rejects when tracked file has uncommitted changes');
+    fs.writeFileSync(readmePath, origReadme, 'utf8');
+    await engine.finalize(j4.id, { action: 'discard' });
     db.close();
   }
 
@@ -322,6 +357,50 @@ try {
 
       const uiHtml = await (await fetch(`${srv.url}/`)).text();
       check(uiHtml.includes('Z-Crew Tactical HQ'), 'Web UI serves index.html');
+      check(
+        uiHtml.includes('quickRoleSelect') &&
+          uiHtml.includes('finalizeDivider') &&
+          uiHtml.includes('followTailBtn') &&
+          uiHtml.includes('copyDiffBtn') &&
+          uiHtml.includes('batchOverlapWarning') &&
+          uiHtml.includes('confirmDetails'),
+        'Web UI index.html exposes new safety and workflow hooks',
+      );
+      const uiJs = await (await fetch(`${srv.url}/app.js`)).text();
+      check(
+        uiJs.includes('patchOperatorSpeechBubble') &&
+          uiJs.includes('selectJobSeq') &&
+          uiJs.includes('loadDiffSeq') &&
+          uiJs.includes('diff-file-group'),
+        'Web UI app.js exposes race guards, incremental patching, and collapsible diffs',
+      );
+      const uiCss = await (await fetch(`${srv.url}/app.css`)).text();
+      check(
+        uiCss.includes('.is-skipped') &&
+          uiCss.includes('.diff-file-group') &&
+          uiCss.includes('.action-divider') &&
+          uiCss.includes('.pod-progress-strip') &&
+          uiCss.includes('.wave-dock'),
+        'Web UI app.css defines skipped verify, collapsible diff, action divider, pod progress, and wave dock styles',
+      );
+      check(
+        uiHtml.includes('hqIntakeFeed') &&
+          uiHtml.includes('hqMergeBeacon') &&
+          uiHtml.includes('waveDock') &&
+          uiHtml.includes('batchWaveTitle') &&
+          uiHtml.includes('roomPacketsLayer') &&
+          uiHtml.includes('roomLabelsLayer'),
+        'Web UI index.html exposes HQ intake, merge beacon, wave dock, packet & label layers',
+      );
+      check(
+        uiJs.includes('fireDispatchPacket') && uiJs.includes('computeWaves') && uiJs.includes('pod-progress-strip'),
+        'Web UI app.js exposes dispatch packets, wave grouping, and tactical pod progress strips',
+      );
+      const uiTokens = await (await fetch(`${srv.url}/tokens.css`)).text();
+      check(
+        uiTokens.includes('--cable-merge') && uiTokens.includes('--packet-pulse'),
+        'Web UI tokens.css defines cable-merge and packet-pulse tokens',
+      );
 
       const addRes = await fetch(`${srv.url}/api/roster`, {
         method: 'POST',
@@ -379,12 +458,87 @@ try {
       fs.mkdirSync(dispWork, { recursive: true });
       const dispCall = await rpc('tools/call', {
         name: 'zcrew_dispatch',
-        arguments: { role: 'smoke', repoPath: dispWork, isolation: 'direct', prompt: 'Hi [MOCK_WRITE:mcp.txt=done]' },
+        arguments: {
+          role: 'smoke',
+          repoPath: dispWork,
+          isolation: 'direct',
+          waveId: 'wave-smoke-1',
+          parentTitle: 'Smoke Wave Operation',
+          allowedFiles: ['mcp.txt'],
+          prompt: 'Hi [MOCK_WRITE:mcp.txt=done]',
+        },
       });
       const dispPayload = JSON.parse(dispCall.result.content[0].text);
       check(dispPayload.memberId === 'api-mock', 'MCP zcrew_dispatch routed by role to api-mock');
+      check(
+        dispPayload.waveId === 'wave-smoke-1' && dispPayload.parentTitle === 'Smoke Wave Operation',
+        'MCP zcrew_dispatch round-trips waveId and parentTitle',
+      );
       const mcpDone = await waitForJobTerminal(engine, dispPayload.jobId);
       check(mcpDone.status === 'completed' && fs.existsSync(path.join(dispWork, 'mcp.txt')), 'MCP dispatched job completed');
+
+      const getCall = await rpc('tools/call', { name: 'zcrew_get_job', arguments: { jobId: dispPayload.jobId } });
+      const getPayload = JSON.parse(getCall.result.content[0].text);
+      check(
+        getPayload.waveId === 'wave-smoke-1' &&
+          getPayload.parentTitle === 'Smoke Wave Operation' &&
+          Array.isArray(getPayload.allowedFiles) &&
+          getPayload.allowedFiles[0] === 'mcp.txt',
+        'MCP zcrew_get_job returns waveId, parentTitle, and allowedFiles',
+      );
+
+      // Legacy DB auto-migration test (missing wave_id & parent_title)
+      const legacyDir = path.join(tmpRoot, 'db-legacy');
+      fs.mkdirSync(legacyDir, { recursive: true });
+      const legacyRaw = new DatabaseSync(path.join(legacyDir, 'z-crew.db'));
+      legacyRaw.exec(`
+        CREATE TABLE jobs (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          member_id TEXT NOT NULL,
+          driver TEXT NOT NULL,
+          requested_role TEXT,
+          allow_fallback INTEGER NOT NULL DEFAULT 1,
+          attempts_json TEXT NOT NULL DEFAULT '[]',
+          error_kind TEXT,
+          repo_path TEXT NOT NULL,
+          working_dir TEXT NOT NULL,
+          worktree_path TEXT,
+          branch_name TEXT,
+          base_branch TEXT,
+          isolation TEXT NOT NULL,
+          permission_mode TEXT NOT NULL,
+          model TEXT,
+          prompt TEXT NOT NULL,
+          allowed_files_json TEXT,
+          verify_command TEXT,
+          status TEXT NOT NULL,
+          session_id TEXT,
+          summary TEXT,
+          error_message TEXT,
+          exit_code INTEGER,
+          verify_exit_code INTEGER,
+          verify_output TEXT,
+          changed_files_count INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          started_at TEXT,
+          finished_at TEXT,
+          updated_at TEXT NOT NULL
+        );
+      `);
+      legacyRaw.close();
+      const migratedDb = new CrewDb(legacyDir, { seedDefaults: false });
+      try {
+        const cols = new Set(
+          migratedDb.db
+            .prepare('PRAGMA table_info(jobs)')
+            .all()
+            .map((c) => String(c.name)),
+        );
+        check(cols.has('wave_id') && cols.has('parent_title'), 'Legacy jobs table auto-migrates wave_id & parent_title');
+      } finally {
+        migratedDb.close();
+      }
 
       const rmCall = await rpc('tools/call', { name: 'zcrew_roster_remove', arguments: { id: 'api-mock' } });
       check(!rmCall.result.isError, 'MCP zcrew_roster_remove removed api-mock');

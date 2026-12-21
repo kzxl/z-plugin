@@ -154,6 +154,9 @@ function mapJobRow(row) {
     model: row.model ? String(row.model) : null,
     prompt: String(row.prompt),
     allowedFilesJson: row.allowed_files_json ? String(row.allowed_files_json) : null,
+    allowedFiles: safeParseJson(row.allowed_files_json, []),
+    waveId: row.wave_id ? String(row.wave_id) : null,
+    parentTitle: row.parent_title ? String(row.parent_title) : null,
     verifyCommand: row.verify_command ? String(row.verify_command) : null,
     status: String(row.status),
     sessionId: row.session_id ? String(row.session_id) : null,
@@ -231,6 +234,8 @@ export class CrewDb {
         model TEXT,
         prompt TEXT NOT NULL,
         allowed_files_json TEXT,
+        wave_id TEXT,
+        parent_title TEXT,
         verify_command TEXT,
         status TEXT NOT NULL,
         session_id TEXT,
@@ -259,6 +264,15 @@ export class CrewDb {
       CREATE INDEX IF NOT EXISTS idx_jobs_updated ON jobs(updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_jobs_member_status ON jobs(member_id, status);
     `);
+    const jobCols = new Set(
+      this.db
+        .prepare('PRAGMA table_info(jobs)')
+        .all()
+        .map((c) => String(c.name)),
+    );
+    if (!jobCols.has('wave_id')) this.db.exec('ALTER TABLE jobs ADD COLUMN wave_id TEXT');
+    if (!jobCols.has('parent_title')) this.db.exec('ALTER TABLE jobs ADD COLUMN parent_title TEXT');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_jobs_wave ON jobs(wave_id)');
   }
 
   seedDefaultRosterIfEmpty() {
@@ -377,19 +391,66 @@ export class CrewDb {
     return counts;
   }
 
+  getMemberStats() {
+    const rows = this.db
+      .prepare(`
+        SELECT
+          member_id,
+          COUNT(*) AS total_jobs,
+          SUM(CASE WHEN status IN ('completed', 'merged') THEN 1 ELSE 0 END) AS wins,
+          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS fails,
+          SUM(CASE WHEN verify_exit_code = 0 THEN 1 ELSE 0 END) AS verify_pass,
+          SUM(CASE WHEN verify_exit_code IS NOT NULL THEN 1 ELSE 0 END) AS verify_total,
+          AVG(
+            CASE
+              WHEN started_at IS NOT NULL AND finished_at IS NOT NULL
+              THEN (julianday(finished_at) - julianday(started_at)) * 86400.0
+              ELSE NULL
+            END
+          ) AS avg_sec
+        FROM jobs
+        GROUP BY member_id
+      `)
+      .all();
+
+    const stats = {};
+    for (const row of rows) {
+      const totalJobs = Number(row.total_jobs ?? 0);
+      const wins = Number(row.wins ?? 0);
+      const fails = Number(row.fails ?? 0);
+      const verifyPass = Number(row.verify_pass ?? 0);
+      const verifyTotal = Number(row.verify_total ?? 0);
+      const avgSecRaw = row.avg_sec === null || row.avg_sec === undefined ? null : Number(row.avg_sec);
+      const xp = wins * 25 + verifyPass * 10 + totalJobs * 5;
+      stats[String(row.member_id)] = {
+        totalJobs,
+        wins,
+        fails,
+        verifyPass,
+        verifyTotal,
+        verifyRate: verifyTotal > 0 ? Math.round((verifyPass / verifyTotal) * 100) : null,
+        avgSec: avgSecRaw !== null && Number.isFinite(avgSecRaw) ? Math.max(0, Math.round(avgSecRaw)) : null,
+        xp,
+        level: 1 + Math.floor(xp / 100),
+        xpProgress: xp % 100,
+      };
+    }
+    return stats;
+  }
+
   createJob(job) {
     this.db
       .prepare(`
         INSERT INTO jobs (
           id, title, member_id, driver, requested_role, allow_fallback, attempts_json, error_kind,
           repo_path, working_dir, worktree_path, branch_name, base_branch,
-          isolation, permission_mode, model, prompt, allowed_files_json, verify_command,
+          isolation, permission_mode, model, prompt, allowed_files_json, wave_id, parent_title, verify_command,
           status, session_id, summary, error_message, exit_code, verify_exit_code, verify_output,
           changed_files_count, created_at, started_at, finished_at, updated_at
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?
         )
@@ -413,6 +474,8 @@ export class CrewDb {
         job.model ?? null,
         job.prompt,
         job.allowedFilesJson ?? null,
+        job.waveId ?? null,
+        job.parentTitle ?? null,
         job.verifyCommand ?? null,
         job.status,
         job.sessionId ?? null,
@@ -447,6 +510,8 @@ export class CrewDb {
       model: 'model',
       prompt: 'prompt',
       allowedFilesJson: 'allowed_files_json',
+      waveId: 'wave_id',
+      parentTitle: 'parent_title',
       verifyCommand: 'verify_command',
       status: 'status',
       sessionId: 'session_id',

@@ -111,7 +111,7 @@ export async function mergeWorktree(repoRoot, worktreePath, branchName, targetBr
     await runGit(['commit', '-m', commitMessage], worktreePath);
   }
 
-  const { stdout: mainStatus } = await runGit(['status', '--porcelain'], repoRoot);
+  const { stdout: mainStatus } = await runGit(['status', '--porcelain', '-uno'], repoRoot);
   if (mainStatus.trim().length > 0) {
     throw new Error(
       'Repository working tree has uncommitted changes. Commit or stash changes in the main repo before merging.',

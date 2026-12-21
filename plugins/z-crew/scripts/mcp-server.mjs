@@ -171,6 +171,8 @@ const TOOLS = [
         permissionMode: { type: 'string', enum: ['read_only', 'auto_edit', 'full'] },
         isolation: { type: 'string', enum: ['worktree', 'direct'] },
         allowedFiles: { type: 'array', items: { type: 'string' } },
+        waveId: { type: 'string', description: 'Optional wave/operation ID grouping parallel delegated slices into one Mission Tree.' },
+        parentTitle: { type: 'string', description: 'Optional parent operation title displayed at HQ when splitting a task across parallel workers.' },
         verifyCommand: { type: 'string' },
         allowFallback: { type: 'boolean', description: 'Automatically fail over on quota/auth/sandbox/runtime errors (default: true).' },
         timeoutSec: { type: 'integer', minimum: 10, maximum: 3600 },
@@ -280,6 +282,8 @@ async function callTool(name, args = {}) {
         isolation: job.isolation,
         branchName: job.branchName,
         workingDir: job.workingDir,
+        waveId: job.waveId,
+        parentTitle: job.parentTitle,
         dashboardUrl: `${baseUrl}/?job=${job.id}`,
       };
     }
@@ -299,6 +303,9 @@ async function callTool(name, args = {}) {
         memberId: data.job.memberId,
         driver: data.job.driver,
         requestedRole: data.job.requestedRole,
+        waveId: data.job.waveId,
+        parentTitle: data.job.parentTitle,
+        allowedFiles: data.job.allowedFiles,
         status: data.job.status,
         branchName: data.job.branchName,
         workingDir: data.job.workingDir,

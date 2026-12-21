@@ -125,8 +125,21 @@ export class CrewEngine extends EventEmitter {
     if (refresh) this.resolvedPathCache.clear();
     const members = this.db.listMembers();
     const dbCounts = this.db.getActiveJobCounts();
+    const memberStats = this.db.getMemberStats();
     const freshWinPath = process.platform === 'win32' ? await getFreshWindowsPath() : undefined;
     const nowMs = Date.now();
+    const defaultStats = {
+      totalJobs: 0,
+      wins: 0,
+      fails: 0,
+      verifyPass: 0,
+      verifyTotal: 0,
+      verifyRate: null,
+      avgSec: null,
+      xp: 0,
+      level: 1,
+      xpProgress: 0,
+    };
 
     return Promise.all(
       members.map(async (member) => {
@@ -142,6 +155,7 @@ export class CrewEngine extends EventEmitter {
           activeJobs,
           cooldownActive: isCooldownActive(member.cooldownUntil, nowMs),
           capabilities: driver.capabilities,
+          stats: memberStats[member.id] ?? { ...defaultStats },
         };
       }),
     );
@@ -445,6 +459,12 @@ export class CrewEngine extends EventEmitter {
   updateAndEmitJob(jobId, patch) {
     const updated = this.db.updateJob(jobId, patch);
     this.emit('job_updated', updated);
+    if (
+      patch.status &&
+      ['completed', 'failed', 'merged', 'cancelled', 'discarded'].includes(patch.status)
+    ) {
+      void this.listRoster(false).then((roster) => this.emit('roster_updated', roster));
+    }
     return updated;
   }
 
@@ -521,6 +541,8 @@ export class CrewEngine extends EventEmitter {
       model: input.model?.trim() || member.model || null,
       prompt: input.prompt,
       allowedFilesJson: input.allowedFiles ? JSON.stringify(input.allowedFiles) : null,
+      waveId: input.waveId?.trim() || null,
+      parentTitle: input.parentTitle?.trim() || null,
       verifyCommand: input.verifyCommand?.trim() || null,
       status: 'queued',
       sessionId: null,
