@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { discardWorktree, getWorktreeDiff, snapshotWorktree } from './git-worktree.mjs';
 import { runShellCommand } from './process-utils.mjs';
 import { loadRepoConfig } from './repo-config.mjs';
@@ -96,8 +97,144 @@ export function planTeam(input) {
     dissent: [],
     pendingDecision: null,
     decisions: [],
+    repairHistory: [],
+    lastRepairBaseTree: null,
     ownerPid: process.pid,
   };
+}
+
+const MAX_REPAIR_HISTORY = 6;
+
+export function normalizeFailureText(raw) {
+  let text = String(raw || '').replace(/\x1b\[[0-9;]*m/g, '');
+  text = text.replace(/\d{4}-\d{2}-\d{2}T[\d:.Z+-]+/g, '<ts>');
+  text = text.replace(/file:\/\/\/[^\s:'")]+/gi, (m) => {
+    const clean = m.split(/[?#]/)[0];
+    return clean.slice(clean.lastIndexOf('/') + 1);
+  });
+  text = text.replace(/[A-Za-z]:\\[^\s:'")]+/g, (m) => m.slice(m.lastIndexOf('\\') + 1));
+  text = text.replace(/\/(?:tmp|var|Users|home)\/[^\s:'")]+/g, (m) => m.slice(m.lastIndexOf('/') + 1));
+  text = text.replace(/:\d+(?::\d+)?/g, ':N');
+  text = text.replace(/\b\d+(?:\.\d+)?\s*(?:ms|s)\b/g, '<dur>');
+  text = text.replace(/0x[0-9a-f]+/gi, '<hex>');
+  return text.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 1200);
+}
+
+export function computeFailureDigest(stage, rawText) {
+  return crypto
+    .createHash('sha256')
+    .update(`${String(stage || 'unknown')}\n${normalizeFailureText(rawText)}`, 'utf8')
+    .digest('hex')
+    .slice(0, 16);
+}
+
+function summarizeErrorSample(rawText) {
+  const lines = String(rawText || '')
+    .replace(/\x1b\[[0-9;]*m/g, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+  const hits = lines.filter((l) => /error|fail|assert|exception|cannot|invalid|expected|violation/i.test(l));
+  const picked = (hits.length > 0 ? hits : lines.slice(-3)).slice(0, 3);
+  return picked.join(' | ').slice(0, 240);
+}
+
+function appendRepairRecord(history, record) {
+  const list = Array.isArray(history) ? history : [];
+  const entry = {
+    round: record.round,
+    stage: record.stage,
+    errorDigest: record.errorDigest ?? null,
+    errorSample: String(record.errorSample || '').slice(0, 240),
+    treeHash: record.treeHash ?? null,
+    changedFiles: Array.isArray(record.changedFiles) ? record.changedFiles.slice(0, 8) : [],
+  };
+  return [...list, entry].slice(-MAX_REPAIR_HISTORY);
+}
+
+export function detectRepairThrashing(history = [], current = {}) {
+  const prev = Array.isArray(history) && history.length > 0 ? history[history.length - 1] : null;
+  if (!prev || prev.stage === 'human_decision') {
+    return { thrashing: false };
+  }
+  if (current.treeHash && prev.treeHash && current.treeHash === prev.treeHash) {
+    return {
+      thrashing: true,
+      reason: 'noop_repair',
+      message: `Repair thrashing detected (no-op edit): worktree tree ${current.treeHash.slice(0, 12)} did not change between repair attempts.`,
+    };
+  }
+  if (current.stage && current.stage === prev.stage && current.errorDigest && current.errorDigest === prev.errorDigest) {
+    return {
+      thrashing: true,
+      reason: 'repeated_failure',
+      message: `Repair thrashing detected (repeated failure): consecutive ${current.stage} failures produced the same normalized error digest (${current.errorDigest}).`,
+    };
+  }
+  return { thrashing: false };
+}
+
+function formatRepairContext(history = []) {
+  const recent = (Array.isArray(history) ? history : [])
+    .filter((entry) => entry && entry.stage !== 'human_decision')
+    .slice(-3);
+  if (recent.length === 0) return '';
+  const lines = [
+    '',
+    'Previous failed attempts (deterministic facts — diagnose a different root cause instead of repeating the same edit):',
+  ];
+  for (const r of recent) {
+    const treeTag = r.treeHash ? r.treeHash.slice(0, 10) : 'none';
+    const digestTag = r.errorDigest || 'none';
+    lines.push(`- Round ${r.round} [${r.stage}] tree=${treeTag} digest=${digestTag}: ${r.errorSample}`);
+  }
+  return lines.join('\n');
+}
+
+function haltForRepairThrashing(engine, root, teamWithHistory, thrash, extraPatch = {}) {
+  const cleanTeam = { ...teamWithHistory, lastRepairBaseTree: null };
+  if (cleanTeam.mode === 'collaborative') {
+    const decision = {
+      id: `dec-thrash-${cleanTeam.round}`,
+      kind: 'repair_thrashing',
+      reason: thrash.reason,
+      createdAt: new Date().toISOString(),
+      summary: thrash.message,
+      repairHistory: cleanTeam.repairHistory || [],
+    };
+    const nextTeam = {
+      ...cleanTeam,
+      stage: 'awaiting_decision',
+      pendingDecision: decision,
+      ownerPid: null,
+      note: thrash.message,
+    };
+    if (
+      engine.updateAndEmitJob(
+        root.id,
+        {
+          ...extraPatch,
+          status: 'queued',
+          blockedReason: `awaiting_decision: repair_thrashing (${thrash.reason})`,
+          ownerPid: null,
+          team: nextTeam,
+        },
+        root.team,
+      )
+    ) {
+      engine.emitAndStoreEvent(root.id, 'team', thrash.message, {
+        decisionId: decision.id,
+        reason: thrash.reason,
+      });
+      engine.scheduler.kick();
+    }
+    return;
+  }
+  blockTeam(engine, { ...root, team: cleanTeam }, thrash.message, {
+    errorKind: 'repair_thrashing',
+    ...extraPatch,
+  }, root.team);
 }
 
 export function isTeamActive(team) {
@@ -231,7 +368,7 @@ export function validateEditorResponsePayload(obj) {
   return { ok: true, data: obj };
 }
 
-function blockTeam(engine, root, message, patch = {}) {
+function blockTeam(engine, root, message, patch = {}, expectedTeam = root.team) {
   const updated = engine.updateAndEmitJob(
     root.id,
     {
@@ -243,7 +380,7 @@ function blockTeam(engine, root, message, patch = {}) {
       ...patch,
       team: { ...root.team, blockedAt: root.team.stage, stage: 'blocked', pendingDecision: null, note: message },
     },
-    root.team,
+    expectedTeam,
   );
   if (updated) {
     engine.emitAndStoreEvent(root.id, 'team', message);
@@ -426,27 +563,50 @@ async function runTeamVerification(engine, root, { afterReview }) {
   );
 
   if (result.timedOut || result.exitCode !== 0) {
+    const rawError = result.output || `exit ${result.exitCode}`;
+    const record = {
+      round: testingTeam.round,
+      stage: 'verify',
+      errorDigest: computeFailureDigest('verify', rawError),
+      errorSample: summarizeErrorSample(rawError),
+      treeHash: tree,
+      changedFiles: [],
+    };
+    const thrash = detectRepairThrashing(testingTeam.repairHistory, record);
+    const nextHistory = appendRepairRecord(testingTeam.repairHistory, record);
     if (!afterReview && (testingTeam.verifyRepairs ?? 0) < (testingTeam.maxVerifyRepairs ?? 0)) {
+      if (thrash.thrashing) {
+        haltForRepairThrashing(engine, { ...root, team: testingTeam }, { ...testingTeam, repairHistory: nextHistory }, thrash, evidence);
+        return;
+      }
       const nextTeam = {
         ...testingTeam,
         stage: 'editing',
         round: testingTeam.round + 1,
         repairs: (testingTeam.repairs ?? 0) + 1,
         verifyRepairs: (testingTeam.verifyRepairs ?? 0) + 1,
+        repairHistory: nextHistory,
+        lastRepairBaseTree: tree,
         note: `Verification failed; auto-repair attempt ${(testingTeam.verifyRepairs ?? 0) + 1}/${testingTeam.maxVerifyRepairs}.`,
       };
       engine.emitAndStoreEvent(root.id, 'team', nextTeam.note);
       await engine.resume(
         root.id,
         {
-          feedback: `Verification command failed (exit ${result.exitCode}). Fix the issue before code review:\n${result.output.slice(0, 8000)}`,
+          feedback: `Verification command failed (exit ${result.exitCode}). Fix the issue before code review:\n${result.output.slice(0, 8000)}${formatRepairContext(nextHistory)}`,
         },
         testingTeam,
         { nextTeam },
       );
       return;
     }
-    blockTeam(engine, { ...root, team: testingTeam }, 'Team verification failed. See the Verify tab for output.', evidence);
+    blockTeam(
+      engine,
+      { ...root, team: { ...testingTeam, repairHistory: nextHistory, lastRepairBaseTree: null } },
+      'Team verification failed. See the Verify tab for output.',
+      evidence,
+      testingTeam,
+    );
     return;
   }
 
@@ -546,7 +706,21 @@ async function startReview(engine, root) {
         .filter((r) => r.status === 'fail')
         .flatMap((r) => [`[${r.gate}] ${r.summary}`, ...r.findings.map((f) => `- ${f}`)])
         .join('\n');
+      const record = {
+        round: gatedTeam.round,
+        stage: 'gate',
+        errorDigest: computeFailureDigest('gate', details),
+        errorSample: summarizeErrorSample(details),
+        treeHash: diff.treeHash,
+        changedFiles: (diff.changedFiles || []).slice(0, 8),
+      };
+      const thrash = detectRepairThrashing(gatedTeam.repairHistory, record);
+      const nextHistory = appendRepairRecord(gatedTeam.repairHistory, record);
       if ((gatedTeam.verifyRepairs ?? 0) < (gatedTeam.maxVerifyRepairs ?? 0)) {
+        if (thrash.thrashing) {
+          haltForRepairThrashing(engine, currentRoot, { ...gatedTeam, repairHistory: nextHistory }, thrash);
+          return;
+        }
         const nextTeam = {
           ...gatedTeam,
           stage: 'editing',
@@ -554,17 +728,25 @@ async function startReview(engine, root) {
           repairs: (gatedTeam.repairs ?? 0) + 1,
           verifyRepairs: (gatedTeam.verifyRepairs ?? 0) + 1,
           preReviewGates: gateRes,
+          repairHistory: nextHistory,
+          lastRepairBaseTree: diff.treeHash,
           note: `Pre-review gate failed; auto-repair attempt ${(gatedTeam.verifyRepairs ?? 0) + 1}/${gatedTeam.maxVerifyRepairs}.`,
         };
         await engine.resume(
           root.id,
-          { feedback: `Deterministic pre-review gates failed before reviewer handoff. Fix these issues:\n${details}` },
+          { feedback: `Deterministic pre-review gates failed before reviewer handoff. Fix these issues:\n${details}${formatRepairContext(nextHistory)}` },
           gatedTeam,
           { nextTeam },
         );
         return;
       }
-      blockTeam(engine, currentRoot, `Pre-review gate(s) failed before review:\n${details.slice(0, 1500)}`);
+      blockTeam(
+        engine,
+        { ...currentRoot, team: { ...gatedTeam, repairHistory: nextHistory, lastRepairBaseTree: null } },
+        `Pre-review gate(s) failed before review:\n${details.slice(0, 1500)}`,
+        {},
+        gatedTeam,
+      );
       return;
     }
   }
@@ -671,14 +853,31 @@ async function finishReview(engine, root, review) {
   }
 
   if (parsed.decision === 'changes') {
+    const record = {
+      round: root.team.round,
+      stage: 'review',
+      errorDigest: computeFailureDigest('review', parsed.textFindings || ''),
+      errorSample: summarizeErrorSample(parsed.textFindings || ''),
+      treeHash: root.team.tree || null,
+      changedFiles: [],
+    };
+    const thrash = detectRepairThrashing(root.team.repairHistory, record);
+    const nextHistory = appendRepairRecord(root.team.repairHistory, record);
     if ((root.team.reviewRepairs ?? root.team.repairs ?? 0) >= (root.team.maxReviewRepairs ?? 1) || !parsed.textFindings) {
       blockTeam(
         engine,
-        root,
+        { ...root, team: { ...root.team, repairHistory: nextHistory, lastRepairBaseTree: null } },
         parsed.textFindings
           ? `Review still requests changes. ${parsed.textFindings.slice(0, 1500)}`
           : 'Review requested changes without findings.',
+        {},
+        root.team,
       );
+      return;
+    }
+
+    if (thrash.thrashing) {
+      haltForRepairThrashing(engine, root, { ...root.team, repairHistory: nextHistory }, thrash);
       return;
     }
 
@@ -688,6 +887,8 @@ async function finishReview(engine, root, review) {
         stage: 'editor_response',
         round: root.team.round + 1,
         reviewFindings: parsed.findings,
+        repairHistory: nextHistory,
+        lastRepairBaseTree: null,
         note: 'Reviewer requested changes; awaiting structured editor accept/counter response.',
       };
       const feedback = [
@@ -698,7 +899,7 @@ async function finishReview(engine, root, review) {
         'Review findings:',
         JSON.stringify(parsed.findings, null, 2),
       ].join('\n');
-      await engine.resume(root.id, { feedback }, root.team, { nextTeam });
+      await engine.resume(root.id, { feedback: `${feedback}${formatRepairContext(nextHistory)}` }, root.team, { nextTeam });
       return;
     }
 
@@ -709,11 +910,13 @@ async function finishReview(engine, root, review) {
       repairs: (root.team.repairs ?? 0) + 1,
       reviewRepairs: (root.team.reviewRepairs ?? 0) + 1,
       reviewFindings: parsed.findings,
+      repairHistory: nextHistory,
+      lastRepairBaseTree: root.team.tree || null,
       note: null,
     };
     await engine.resume(
       root.id,
-      { feedback: `Address these findings from the independent review:\n${parsed.textFindings.slice(0, 8000)}` },
+      { feedback: `Address these findings from the independent review:\n${parsed.textFindings.slice(0, 8000)}${formatRepairContext(nextHistory)}` },
       root.team,
       { nextTeam },
     );
@@ -812,6 +1015,7 @@ async function finishEditorResponse(engine, root) {
     stage: 'editing',
     repairs: (root.team.repairs ?? 0) + 1,
     reviewRepairs: (root.team.reviewRepairs ?? 0) + 1,
+    lastRepairBaseTree: null,
     note: null,
   };
   const updated = engine.updateAndEmitJob(root.id, { verifiedTree: null, team: nextTeam }, root.team);
@@ -920,6 +1124,36 @@ export async function decideTeam(engine, jobId, input = {}) {
     return updated;
   }
 
+  if (decision.kind === 'repair_thrashing') {
+    if (action !== 'request_fix') {
+      throw new Error(`Action '${action}' is not valid for a repair_thrashing decision.`);
+    }
+    const nextHistory = appendRepairRecord(root.team.repairHistory, {
+      round: root.team.round,
+      stage: 'human_decision',
+      errorDigest: null,
+      errorSample: note ? String(note).trim() : 'Human steering applied',
+      treeHash: null,
+      changedFiles: [],
+    });
+    const nextTeam = {
+      ...baseTeam,
+      stage: 'editing',
+      round: root.team.round + 1,
+      repairHistory: nextHistory,
+      lastRepairBaseTree: null,
+      note: 'Human steering applied after repair thrashing; resuming editor.',
+    };
+    return engine.resume(
+      root.id,
+      {
+        feedback: `Human steering after repair thrashing:\n${note ? String(note).trim() : 'Try a different approach.'}`,
+      },
+      root.team,
+      { nextTeam, extraPatch: extraScopePatch },
+    );
+  }
+
   // review_dispute
   if (action === 'override_challenge') {
     const currentTree = await snapshotWorktree(root.workingDir);
@@ -999,6 +1233,25 @@ export async function advanceTeam(engine, jobId) {
         return;
       }
       await engine.runTrustedCleanupHook(root);
+      if ((root.team.repairs ?? 0) > 0 && root.team.lastRepairBaseTree) {
+        const afterTree = await snapshotWorktree(root.workingDir);
+        if (afterTree === root.team.lastRepairBaseTree) {
+          const nextHistory = appendRepairRecord(root.team.repairHistory, {
+            round: root.team.round,
+            stage: 'noop',
+            errorDigest: computeFailureDigest('noop', afterTree),
+            errorSample: 'Editor completed repair turn without modifying any file.',
+            treeHash: afterTree,
+            changedFiles: [],
+          });
+          haltForRepairThrashing(engine, root, { ...root.team, repairHistory: nextHistory }, {
+            thrashing: true,
+            reason: 'noop_repair',
+            message: `Repair thrashing detected (no-op edit): editor finished repair round ${root.team.round} without modifying worktree tree ${afterTree.slice(0, 12)}.`,
+          });
+          return;
+        }
+      }
       if (root.team.verifyOrder === 'before_review') {
         await runTeamVerification(engine, root, { afterReview: false });
       } else {

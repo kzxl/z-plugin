@@ -188,6 +188,7 @@ export function buildProofOfWork(job, diffInfo = null) {
         suggestionsCount: Array.isArray(team.suggestions) ? team.suggestions.length : 0,
         decisions: Array.isArray(team.decisions) ? team.decisions : [],
         dissent: Array.isArray(team.dissent) ? team.dissent : [],
+        repairHistory: Array.isArray(team.repairHistory) ? team.repairHistory : [],
       }
     : null;
 
