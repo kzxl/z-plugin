@@ -36,6 +36,11 @@
         "id": "capability:ui-craftsmanship",
         "version": "^1.1.0",
         "optional": true
+      },
+      {
+        "id": "capability:risk-exploration",
+        "version": "^1.0.0",
+        "optional": true
       }
     ]
   },

@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadCapability, loadRuntimeModule } from './capability-loader.mjs';
 
-export const ALLOWED_PRE_REVIEW_GATES = Object.freeze(['z-gate', 'z-craft']);
+export const ALLOWED_PRE_REVIEW_GATES = Object.freeze(['z-gate', 'z-craft', 'z-probe']);
 const ALLOWED_GATES_SET = new Set(ALLOWED_PRE_REVIEW_GATES);
 const UI_FILE_RE = /\.(html|htm|css|scss|jsx|tsx|vue|svelte|xaml|cs)$/i;
+const MAX_PROBE_ANCHORS = 3;
 
 export function validateGatesList(gates, source = 'gates') {
   if (gates === undefined) return [];
@@ -153,6 +154,96 @@ export async function runPreReviewGates({
             : `z-craft reported ${errorCount} error(s) across changed UI files.`,
         findings,
       });
+      continue;
+    }
+
+    if (gate === 'z-probe') {
+      if (changedFiles.length === 0 && !String(diffText || '').trim()) {
+        results.push({
+          gate: 'z-probe',
+          status: 'skipped',
+          advisory: true,
+          findingsCount: 0,
+          summary: 'No changed files to probe.',
+          findings: [],
+          anchors: [],
+        });
+        continue;
+      }
+      const [scannerMod, quickMod] = await Promise.all([
+        loadCapability('capability:risk-exploration', { from: import.meta.url }),
+        loadCapability('capability:risk-exploration', { from: import.meta.url, module: 'scripts/lib/quick-probe.mjs' }),
+      ]);
+      if (
+        !scannerMod ||
+        typeof scannerMod.scanSurface !== 'function' ||
+        !quickMod ||
+        typeof quickMod.buildQuickReport !== 'function' ||
+        typeof quickMod.detectVerificationRoute !== 'function'
+      ) {
+        results.push({
+          gate: 'z-probe',
+          status: 'skipped',
+          advisory: true,
+          findingsCount: 0,
+          summary: 'z-probe plugin not available.',
+          findings: [],
+          anchors: [],
+        });
+        continue;
+      }
+      try {
+        const scan = await scannerMod.scanSurface({
+          cwd: worktreePath,
+          diff: diffText,
+          files: changedFiles,
+          prompt: commitMessage,
+          deep: false,
+        });
+        const route = quickMod.detectVerificationRoute(
+          worktreePath,
+          scan.target_files || changedFiles,
+          scan.framework || '',
+        );
+        const report = quickMod.buildQuickReport(scan, route);
+        const topRisks = (report.risks || []).slice(0, MAX_PROBE_ANCHORS);
+        const anchors = topRisks.map((r) => ({
+          axis: r.axis,
+          patternId: r.pattern_id || null,
+          sourceRef: r.source_ref,
+          symbol: r.symbol || null,
+          evidence: r.evidence || '',
+          failureTrigger: r.failure_trigger || '',
+          expectedRedSignal: r.expected_red_signal || '',
+        }));
+        const findings = anchors.map((a) => {
+          const tag = a.patternId || a.axis;
+          const ev = a.evidence ? ` ${a.evidence}` : '';
+          return `${a.sourceRef} [${tag}]${ev} — Verify: ${a.failureTrigger}`;
+        });
+        results.push({
+          gate: 'z-probe',
+          status: anchors.length > 0 ? 'advisory' : 'pass',
+          advisory: true,
+          findingsCount: anchors.length,
+          summary:
+            anchors.length > 0
+              ? `z-probe flagged ${anchors.length} advisory risk anchor(s) to verify.`
+              : 'z-probe found no ranked risk anchors.',
+          findings,
+          anchors,
+        });
+      } catch {
+        results.push({
+          gate: 'z-probe',
+          status: 'skipped',
+          advisory: true,
+          findingsCount: 0,
+          summary: 'z-probe scan skipped due to error.',
+          findings: [],
+          anchors: [],
+        });
+      }
     }
   }
 

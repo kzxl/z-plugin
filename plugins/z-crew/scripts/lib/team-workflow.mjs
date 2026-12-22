@@ -781,6 +781,20 @@ async function startReview(engine, root) {
     for (const g of currentRoot.team.preReviewGates.results) {
       promptLines.push(`- ${g.gate}: ${g.status} (${g.summary})`);
     }
+    const probeGate = currentRoot.team.preReviewGates.results.find(
+      (g) => g.gate === 'z-probe' && Array.isArray(g.anchors) && g.anchors.length > 0,
+    );
+    if (probeGate) {
+      promptLines.push(
+        '',
+        'Advisory risk anchors to verify (static hints from z-probe — NOT confirmed bugs; verify against real code/tests before flagging):',
+      );
+      for (const a of probeGate.anchors.slice(0, 3)) {
+        const tag = a.patternId || a.axis;
+        const ev = a.evidence ? `: ${a.evidence}` : '';
+        promptLines.push(`- ${a.sourceRef} [${tag}]${ev} | Check trigger: ${a.failureTrigger}`);
+      }
+    }
   }
   if (Array.isArray(team.suggestions) && team.suggestions.length > 0) {
     promptLines.push('', 'Pre-flight suggestions (non-binding considerations):');

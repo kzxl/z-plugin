@@ -51,8 +51,61 @@ test('repo-config rejects unknown gate names (no arbitrary shell DSL)', async (t
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zcrew-gates-cfg-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.writeFile(path.join(root, '.zcrew.json'), JSON.stringify({ gates: ['z-gate', 'rm -rf /'] }), 'utf8');
-  assert.throws(() => loadRepoConfig(root), /Allowed gates: z-gate, z-craft/);
-  assert.deepEqual(validateGatesList(['z-gate', 'z-craft', 'z-gate']), ['z-gate', 'z-craft']);
+  assert.throws(() => loadRepoConfig(root), /Allowed gates: z-gate, z-craft, z-probe/);
+  assert.deepEqual(validateGatesList(['z-gate', 'z-craft', 'z-probe', 'z-gate']), ['z-gate', 'z-craft', 'z-probe']);
+});
+
+test('z-probe pre-review gate is strictly advisory, creates no SQLite files, caps at 3 anchors, and injects hints into reviewer prompt', async (t) => {
+  let reviewCalls = 0;
+  let capturedReviewPrompt = '';
+  const { repoPath, engine } = await initFixture(t, async (job, member, prompt) => {
+    if (member.id === 'reviewer') {
+      reviewCalls++;
+      capturedReviewPrompt = prompt;
+      return 'REVIEW: PASS';
+    }
+    await fs.writeFile(
+      path.join(job.workingDir, 'risky.js'),
+      [
+        'export async function handle(req, db, userId) {',
+        '  const sql = "SELECT * FROM users WHERE id = " + userId;',
+        '  try {',
+        '    return await Promise.race([db.query(sql), eval(req.body)]);',
+        '  } catch (err) {',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    return 'Wrote risky.js';
+  });
+
+  const job = await engine.dispatch({
+    memberId: 'editor',
+    repoPath,
+    allowedFiles: ['risky.js'],
+    verifyCommand: 'node -e "process.exit(0)"',
+    prompt: 'Write risky.js',
+    team: { mode: 'fast', reviewerId: 'reviewer', gates: ['z-probe'] },
+  });
+  const waited = await engine.waitForJobs({ jobIds: [job.id], timeoutMs: 15_000 });
+  const done = waited.jobs[0];
+  assert.equal(reviewCalls, 1, 'reviewer MUST still run because z-probe is advisory-only');
+  assert.equal(done.team.stage, 'ready');
+  assert.equal(done.proof.gates.passed, true);
+  const probeGate = done.proof.gates.results.find((g) => g.gate === 'z-probe');
+  assert.ok(probeGate, 'z-probe gate result missing');
+  assert.equal(probeGate.status, 'advisory');
+  assert.equal(probeGate.advisory, true);
+  assert.ok(probeGate.anchors.length >= 1 && probeGate.anchors.length <= 3, `expected 1..3 anchors, got ${probeGate.anchors.length}`);
+  assert.match(capturedReviewPrompt, /Advisory risk anchors to verify/);
+  assert.match(capturedReviewPrompt, /NOT confirmed bugs/);
+  assert.ok(capturedReviewPrompt.includes(probeGate.anchors[0].sourceRef));
+
+  const wtDir = engine.getJob(job.id).workingDir;
+  await assert.rejects(() => fs.access(path.join(wtDir, '.z-probe')));
+  await assert.rejects(() => fs.access(path.join(repoPath, '.z-probe')));
 });
 
 test('z-gate pre-review gate blocks bad diff before calling reviewer LLM and records proof.gates', async (t) => {

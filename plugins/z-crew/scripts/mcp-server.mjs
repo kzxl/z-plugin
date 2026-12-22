@@ -200,8 +200,8 @@ const TOOLS = [
             reviewerFallback: { type: 'boolean' },
             gates: {
               type: 'array',
-              items: { type: 'string', enum: ['z-gate', 'z-craft'] },
-              description: 'Optional fixed allowlist of deterministic pre-review gates run before calling the reviewer LLM.',
+              items: { type: 'string', enum: ['z-gate', 'z-craft', 'z-probe'] },
+              description: 'Optional fixed allowlist of deterministic pre-review gates run before calling the reviewer LLM (z-probe is advisory-only, max 3 anchors).',
             },
           },
         },
