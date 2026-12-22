@@ -3,6 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildProofOfWork } from './crew-engine.mjs';
+import { buildMissionTree } from './mission-tree.mjs';
 import { recoverTeamMissions } from './team-workflow.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -19,7 +20,7 @@ function loadPluginVersion() {
   } catch {
     // use fallback version
   }
-  return '1.19.0';
+  return '1.20.0';
 }
 
 function sendJson(res, status, body) {
@@ -61,6 +62,11 @@ function getContentType(filePath) {
       return 'application/json; charset=utf-8';
     case '.svg':
       return 'image/svg+xml';
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
     default:
       return 'application/octet-stream';
   }
@@ -279,10 +285,16 @@ export async function startHttpServer(engine, options = {}) {
         return;
       }
 
-      const jobMatch = pathname.match(/^\/api\/jobs\/([^/]+?)(?:\/(diff|resume|cancel|finalize|decide))?$/);
+      const jobMatch = pathname.match(/^\/api\/jobs\/([^/]+?)(?:\/(diff|resume|cancel|finalize|decide|mission-tree))?$/);
       if (jobMatch) {
         const jobId = decodeURIComponent(jobMatch[1]);
         const sub = jobMatch[2];
+
+        if (method === 'GET' && sub === 'mission-tree') {
+          const job = engine.getJob(jobId);
+          if (!job) return sendJson(res, 404, { error: `Job not found: ${jobId}` });
+          return sendJson(res, 200, buildMissionTree(job, (id) => engine.getJob(id)));
+        }
 
         if (method === 'GET' && !sub) {
           const job = engine.getJob(jobId);

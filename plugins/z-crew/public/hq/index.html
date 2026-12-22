@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Z-Crew HQ | Mission Control</title>
+  <link rel="stylesheet" href="./hq.css">
+  <script type="module" src="./hq.mjs"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="identity">
+      <span class="logo" aria-hidden="true">Z</span>
+      <span class="brand">Z-Crew <strong>HQ</strong></span>
+    </div>
+    <div class="top-actions">
+      <span id="connection" class="connection" role="status">Connecting</span>
+      <button type="button" id="refresh" class="quiet">Refresh</button>
+      <button type="button" id="deploy" class="primary"><span aria-hidden="true">+</span> New mission</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <div class="workspace-heading">
+      <h1>Mission control</h1>
+      <div id="workspace-summary" class="workspace-summary" aria-label="Workspace status"></div>
+    </div>
+
+    <aside class="panel mission-rail" aria-labelledby="missions-title">
+      <div class="panel-heading"><h2 id="missions-title">Missions</h2><span id="mission-count" class="count"></span></div>
+      <div id="missions" class="missions" aria-busy="true">
+        <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+      </div>
+    </aside>
+
+    <div class="mission-content">
+      <section id="overview" class="panel overview" aria-labelledby="overview-title" aria-busy="true">
+        <div class="panel-heading"><h2 id="overview-title">Mission overview</h2></div>
+        <div id="overview-body" class="overview-body"><div class="skeleton"></div></div>
+      </section>
+      <section class="panel tree-panel" aria-labelledby="tree-title">
+        <div class="panel-heading"><h2 id="tree-title">Mission workflow</h2><span id="tree-count" class="count"></span></div>
+        <div id="tree" class="tree"><p class="empty">Loading mission workflow…</p></div>
+      </section>
+    </div>
+
+    <aside class="panel inspector" aria-label="Mission context">
+      <div id="context-tabs" class="context-tabs" role="tablist" aria-label="Mission context">
+        <button type="button" id="details-tab" role="tab" aria-controls="inspector" aria-selected="true">Details</button>
+        <button type="button" id="agents-tab" role="tab" aria-controls="agent-panel" aria-selected="false" tabindex="-1">Agents</button>
+      </div>
+      <div id="inspector" class="inspector-body" role="tabpanel" aria-labelledby="details-tab" tabindex="0"><p class="empty">Select a mission or follow-up to inspect its details.</p></div>
+      <section id="agent-panel" role="tabpanel" aria-labelledby="agents-tab" tabindex="0" hidden>
+        <div class="panel-heading agent-heading"><h2>Agent workload</h2><span id="field-count" class="count"></span></div>
+        <div id="field" class="agent-list" aria-busy="true"><p class="empty">Loading agent availability…</p></div>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="dispatch-dialog" aria-labelledby="dialog-title">
+    <form id="dispatch-form">
+      <div class="dialog-heading">
+        <h2 id="dialog-title">New mission</h2>
+        <button type="button" id="close-dispatch" class="quiet">Cancel</button>
+      </div>
+      <label>Objective<textarea name="prompt" rows="3" required placeholder="Describe the expected outcome"></textarea></label>
+      <label>Git repository<input name="repoPath" required placeholder="E:\workspace\project" autocomplete="off"></label>
+      <label>Allowed paths<textarea name="allowedFiles" rows="2" required placeholder="One path per line. Use src/ for an entire directory."></textarea></label>
+      <label>Verification command<input name="verifyCommand" required placeholder="For example, npm test" autocomplete="off"></label>
+      <label>Editor<select name="memberId" required></select></label>
+      <p id="dispatch-error" class="message error" role="alert" hidden></p>
+      <button type="submit" class="primary">Dispatch mission</button>
+    </form>
+  </dialog>
+</body>
+</html>

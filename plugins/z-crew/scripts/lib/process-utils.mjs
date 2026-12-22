@@ -169,7 +169,8 @@ export function spawnCli(command, args, options) {
   return child;
 }
 
-export async function killProcessTree(pid) {
+export async function killProcessTree(child) {
+  const pid = child.pid;
   if (!pid || pid <= 0) return;
 
   if (process.platform === 'win32') {
@@ -179,7 +180,9 @@ export async function killProcessTree(pid) {
         timeout: 5000,
       });
     } catch {
-      // Ignore if process already exited
+      // Restricted hosts can deny taskkill while allowing termination of the
+      // child process through its existing handle.
+      child.kill('SIGKILL');
     }
     return;
   }
@@ -226,9 +229,9 @@ export async function runShellCommand(command, cwd, timeoutMs = 120_000, signal,
 
     const timer = setTimeout(() => {
       timedOut = true;
-      void killProcessTree(child.pid);
+      void killProcessTree(child);
     }, timeoutMs);
-    const abort = () => { void killProcessTree(child.pid); };
+    const abort = () => { void killProcessTree(child); };
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
 

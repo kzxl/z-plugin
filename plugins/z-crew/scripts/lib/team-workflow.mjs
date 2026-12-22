@@ -329,11 +329,16 @@ export function validateReviewPayload(obj) {
   if (!Array.isArray(obj.findings)) {
     return { ok: false, error: 'Review findings must be an array.' };
   }
+  const findingIds = new Set();
   for (let i = 0; i < obj.findings.length; i++) {
     const f = obj.findings[i];
     if (!f || typeof f !== 'object') return { ok: false, error: `findings[${i}] must be an object.` };
     if (typeof f.id !== 'string' || !f.id.trim()) return { ok: false, error: `findings[${i}].id is required.` };
     if (typeof f.claim !== 'string' || !f.claim.trim()) return { ok: false, error: `findings[${i}].claim is required.` };
+    if (findingIds.has(f.id)) {
+      return { ok: false, error: `Review finding ID '${f.id}' is duplicated.` };
+    }
+    findingIds.add(f.id);
     const evErr = validateEvidenceList(f.evidence ?? [], `findings[${i}]`);
     if (evErr) return { ok: false, error: evErr };
   }
@@ -819,7 +824,7 @@ async function startReview(engine, root) {
   );
 }
 
-function parseReviewOutcome(summary, isCollaborative) {
+export function parseReviewOutcome(summary, isCollaborative) {
   const structured = parseStructuredJson(summary);
   if (structured) {
     const validated = validateReviewPayload(structured);
@@ -907,6 +912,7 @@ async function finishReview(engine, root, review) {
       };
       const feedback = [
         'Respond to these independent review findings. Fix every finding you ACCEPT, and provide concrete evidence for any finding you COUNTER.',
+        'Include exactly one response for each finding ID listed below.',
         'End your final response with ONLY a single JSON object matching schemaVersion 1:',
         '{"schemaVersion":1,"responses":[{"findingId":"rv-1","action":"accept|counter","rationale":"...","evidence":[{"kind":"file|symbol|test|config|invariant","ref":"..."}]}]}',
         '',
@@ -976,11 +982,20 @@ async function finishEditorResponse(engine, root) {
   }
 
   const responses = validation.data.responses;
+  const findingsById = new Map((root.team.reviewFindings || []).map((f) => [f.id, f]));
+  const responseIds = new Set(responses.map((response) => response.findingId));
+  if (
+    responses.length !== findingsById.size ||
+    responseIds.size !== findingsById.size ||
+    responses.some((response) => !findingsById.has(response.findingId))
+  ) {
+    blockTeam(engine, root, 'The editor must respond to each review finding exactly once.');
+    return;
+  }
   const disputed = responses.filter((r) => r.action === 'counter');
   const acceptedCount = responses.filter((r) => r.action === 'accept').length;
 
   if (disputed.length > 0) {
-    const findingsById = new Map((root.team.reviewFindings || []).map((f) => [f.id, f]));
     const newDissent = disputed.map((r) => ({
       round: root.team.round,
       findingId: r.findingId,

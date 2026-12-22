@@ -1359,6 +1359,7 @@ export class CrewEngine extends EventEmitter {
         ? await buildEnrichedContext({ repoPath: job.repoPath, prompt: rawPrompt, allowedFiles })
         : null;
     const useNativeResume = Boolean(isResume && driver.capabilities.resume && job.sessionId && !failoverNote);
+    const team = job.team?.kind === 'root' ? job.team : null;
     const wrappedPrompt = buildTaskBrief({
       prompt: rawPrompt,
       workingDir: job.workingDir,
@@ -1370,8 +1371,8 @@ export class CrewEngine extends EventEmitter {
       workflowMarkdown: repoCfg.workflowMarkdown,
       promptAppend: repoCfg.config?.promptAppend,
       waveNotes,
-      teamSuggestions: job.team?.kind === 'root' ? job.team.acceptedSuggestions ?? job.team.suggestions : undefined,
-      teamDirective: job.team?.kind === 'root' ? job.team.directive : undefined,
+      teamSuggestions: team?.directive ? team.acceptedSuggestions ?? team.suggestions : team?.suggestions,
+      teamDirective: team?.directive,
       enrichedBrief,
     });
 
@@ -1438,7 +1439,7 @@ export class CrewEngine extends EventEmitter {
     execState.timer = setTimeout(() => {
       execState.timedOut = true;
       this.emitAndStoreEvent(jobId, 'error', `Timed out after ${timeoutSec}s; terminating worker process.`);
-      void killProcessTree(child.pid);
+      void killProcessTree(child);
     }, timeoutSec * 1000);
 
     let lastOutputMs = Date.now();
@@ -1464,7 +1465,7 @@ export class CrewEngine extends EventEmitter {
             `Worker stalled (no output for ${Math.round(idleMs / 1000)}s); terminating worker process.`,
             { event: 'worker_stalled', idleMs },
           );
-          void killProcessTree(child.pid);
+          void killProcessTree(child);
         }
       }, pollMs);
       execState.idleTimer.unref?.();
@@ -1831,7 +1832,7 @@ export class CrewEngine extends EventEmitter {
 
     execState.cancelled = true;
     this.emitAndStoreEvent(jobId, 'status', 'Cancellation requested by operator');
-    await killProcessTree(execState.child.pid);
+    await killProcessTree(execState.child);
     return this.db.getJob(jobId) ?? job;
   }
 
@@ -2185,7 +2186,7 @@ export class CrewEngine extends EventEmitter {
         execState.cancelled = true;
         if (execState.timer) clearTimeout(execState.timer);
         if (execState.idleTimer) clearInterval(execState.idleTimer);
-        await killProcessTree(execState.child.pid);
+        await killProcessTree(execState.child);
       }),
     );
     this.active.clear();

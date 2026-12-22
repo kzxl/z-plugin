@@ -8,7 +8,9 @@ import { promisify } from 'node:util';
 import { CrewDb } from '../scripts/lib/db.mjs';
 import { CrewEngine, buildTaskBrief } from '../scripts/lib/crew-engine.mjs';
 import { startHttpServer } from '../scripts/lib/http-server.mjs';
-import { parseStructuredJson, validateEditorResponsePayload, validatePreflightPayload } from '../scripts/lib/team-workflow.mjs';
+import {
+  advanceTeam, parseStructuredJson, validateEditorResponsePayload, validatePreflightPayload, validateReviewPayload,
+} from '../scripts/lib/team-workflow.mjs';
 
 const execGit = promisify(execFile);
 
@@ -37,12 +39,14 @@ async function initFixture(t, handler) {
   await engine.addMember({ id: 'challenger', driver: 'mock', roles: ['review'], priority: 10 });
   await engine.addMember({ id: 'reviewer-2', driver: 'mock', roles: ['review'], priority: 20 });
 
-  engine.executeSingleAttempt = async (id, member, prompt, resumed) => {
-    const job = engine.getJob(id);
-    const out = await handler(job, member, prompt, resumed);
-    if (out && typeof out === 'object' && 'exitCode' in out) return out;
-    return { exitCode: 0, durationMs: 1, summary: out };
-  };
+  if (handler) {
+    engine.executeSingleAttempt = async (id, member, prompt, resumed) => {
+      const job = engine.getJob(id);
+      const out = await handler(job, member, prompt, resumed);
+      if (out && typeof out === 'object' && 'exitCode' in out) return out;
+      return { exitCode: 0, durationMs: 1, summary: out };
+    };
+  }
 
   return { root, repoPath, db, engine, srv };
 }
@@ -66,6 +70,114 @@ test('structured JSON extraction and schema validation enforce schemaVersion 1',
     }).ok,
     true,
   );
+});
+
+test('a worker discovers an in-scope task and the crew hands it to the editor through review and merge', async (t) => {
+  const { root, repoPath, engine, srv } = await initFixture(t);
+  await fs.writeFile(path.join(repoPath, 'format.txt'), 'orchid');
+  await execGit('git', ['add', 'format.txt'], { cwd: repoPath });
+  await execGit('git', ['commit', '-m', 'test: add local formatting guide'], { cwd: repoPath });
+  const workerPath = path.join(root, 'worker.cjs');
+  await fs.writeFile(workerPath, String.raw`
+    const fs = require('node:fs');
+    const brief = fs.readFileSync(process.argv[2], 'utf8');
+    const color = fs.readFileSync('format.txt', 'utf8');
+    let result;
+    if (brief.includes('Perform a read-only pre-flight')) {
+      result = { schemaVersion: 1, decision: 'augment', items: [
+        { id: 'pf-color', severity: 'suggestion', claim: 'Include the format color: ' + color,
+          evidence: [{ kind: 'file', ref: 'format.txt' }] }
+      ] };
+    } else if (brief.includes('Review the editor')) {
+      const text = fs.readFileSync('delivery.txt', 'utf8');
+      const findings = text.endsWith('\n') ? [] : [
+        { id: 'rv-newline', severity: 'blocker', claim: 'Add a final newline.',
+          evidence: [{ kind: 'file', ref: 'delivery.txt' }] }
+      ];
+      if (!text.includes(color)) process.exit(2);
+      result = { schemaVersion: 1, decision: findings.length ? 'changes' : 'pass', findings };
+    } else if (brief.includes('rv-newline')) {
+      fs.appendFileSync('delivery.txt', '\n');
+      result = { schemaVersion: 1, responses: [
+        { findingId: 'rv-newline', action: 'accept', rationale: 'Added the final newline.' }
+      ] };
+    } else {
+      const match = brief.match(/\[pf-color\] Include the format color: (\w+)/);
+      if (!match) throw new Error('The preflight handoff did not reach the editor.');
+      fs.writeFileSync('delivery.txt', match[1]);
+      result = 'Created delivery.txt';
+    }
+    console.log(JSON.stringify({ result: JSON.stringify(result) }));
+  `);
+  for (const id of ['editor', 'challenger', 'reviewer-2']) {
+    await engine.updateMember(id, {
+      driver: 'generic-cli', binaryOverride: process.execPath, customArgs: [workerPath, '{promptFile}'],
+    });
+  }
+  const post = async (route, body, status = 200) => {
+    const response = await fetch(srv.url + route, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const payload = await response.json();
+    assert.equal(response.status, status, payload.error);
+    return payload;
+  };
+  const job = await post('/api/jobs', {
+    repoPath,
+    memberId: 'editor',
+    allowedFiles: ['delivery.txt'],
+    verifyCommand: 'node -e "if (!require(\'node:fs\').readFileSync(\'delivery.txt\', \'utf8\').trim()) process.exit(1)"',
+    prompt: 'Create delivery.txt using the local formatting guide.',
+    team: { mode: 'collaborative', challengerId: 'challenger', reviewerId: 'reviewer-2' },
+  }, 201);
+  const result = await post('/api/wait', { jobIds: [job.id], timeoutMs: 30_000 });
+  assert.equal(result.settled, true);
+  const finished = result.jobs[0];
+  const errors = engine.getEvents(job.id).filter((event) => event.kind === 'stderr').map((event) => event.text);
+  assert.equal(finished.team.stage, 'ready', [finished.errorMessage, ...errors].join('\n'));
+  assert.equal(engine.getJob(finished.team.preflightId).memberId, 'challenger');
+  assert.equal(engine.getJob(finished.team.reviewId).memberId, 'reviewer-2');
+  assert.equal(finished.team.reviewRepairs, 1);
+  assert.equal(finished.verifyExitCode, 0);
+  const treeResponse = await fetch(srv.url + '/api/jobs/' + job.id + '/mission-tree');
+  assert.equal(treeResponse.status, 200);
+  const tree = await treeResponse.json();
+  const [followUp] = tree.children.flatMap((phase) => phase.children).filter((node) => node.kind === 'follow-up');
+  assert.equal(followUp.title, 'Add a final newline.');
+  assert.equal(followUp.status, 'verified');
+  assert.equal(followUp.memberId, 'editor');
+  assert.equal(followUp.reportedBy, 'reviewer-2');
+  assert.equal((await post('/api/jobs/' + job.id + '/finalize', { action: 'merge' })).status, 'merged');
+  assert.equal(await fs.readFile(path.join(repoPath, 'delivery.txt'), 'utf8'), 'orchid\n');
+});
+
+test('review handoff blocks when the editor omits, invents, or repeats a finding ID', async () => {
+  const valid = { findingId: 'rv-1', action: 'accept', rationale: 'Fixed' };
+  const finding = { id: 'rv-1', claim: 'Add a final newline.' };
+  assert.equal(validateReviewPayload({ schemaVersion: 1, decision: 'changes', findings: [finding, finding] }).ok, false);
+  const findings = [finding, { id: 'rv-2', claim: 'Retain the heading.' }];
+  for (const responses of [[], [valid], [valid, { ...valid, findingId: 'unrelated' }], [valid, valid]]) {
+    const root = {
+      id: 'root',
+      status: 'completed',
+      summary: JSON.stringify({ schemaVersion: 1, responses }),
+      team: { kind: 'root', stage: 'editor_response', round: 2, reviewFindings: findings },
+    };
+    const engine = {
+      getJob: () => root,
+      updateAndEmitJob: (_id, patch) => {
+        Object.assign(root, patch);
+        return null;
+      },
+      emitAndStoreEvent: () => {},
+      scheduler: { kick: () => {} },
+    };
+    await advanceTeam(engine, root.id);
+    assert.equal(root.team.stage, 'blocked');
+    assert.match(root.errorMessage, /each review finding exactly once/i);
+  }
 });
 
 test('collaborative pre-flight challenge pauses before worktree creation, wakes zcrew_wait, applies decision once, and verifies before review', async (t) => {
