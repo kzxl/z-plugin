@@ -1,6 +1,6 @@
 {
   "name": "@kzxl/z-plugin",
-  "version": "1.19.0",
+  "version": "1.20.0",
   "type": "module",
   "description": "Save 95% tokens, stop regressions & end AI amnesia. Zero-dependency MCP toolkit with call-graphs, taint & anti-slop gates for Claude Code, Cursor, Antigravity & Windsurf.",
   "license": "MIT",
@@ -63,6 +63,7 @@
     "dashboard": "node bin/z-plugin.mjs dashboard",
     "dashboard:open": "node bin/z-plugin.mjs dashboard --open",
     "dashboard:live": "node bin/z-plugin.mjs dashboard --serve --open",
+    "hq:windows": "plugins\\z-crew\\windows\\Start-HQ.cmd",
     "install:plugins": "powershell -ExecutionPolicy Bypass -File install.ps1",
     "sync:version": "node tools/sync-version.mjs",
     "migrate:rules": "node tools/migrate-project-rules.mjs",

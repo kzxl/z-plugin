@@ -2,7 +2,7 @@
   "$schema": "../../schemas/manifest-v2.schema.json",
   "id": "z-crew",
   "name": "Z-Crew Dynamic Multi-Agent Orchestrator",
-  "version": "1.19.0",
+  "version": "1.20.0",
   "description": "Zero-dependency local multi-agent CLI orchestrator with dynamic roster, role routing, automatic quota/error fallback, git worktree isolation, MCP server, and live SSE dashboard.",
   "author": "kzxl",
   "license": "MIT",

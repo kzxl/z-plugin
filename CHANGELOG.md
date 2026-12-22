@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.20.0 (2026-12-22)
+
+- **Z-Crew HQ for Windows**: Launch the English Mission Control dashboard with `npm run hq:windows`. The dashboard prioritizes decisions, blockers, and merge approvals, shows mission progress, and puts the Details and Agents panels side by side with the workflow.
+- **Review follow-ups**: Track who reported a finding, who is assigned, and which evidence supports the outcome. Review responses must address each finding exactly once, and follow-ups are marked verified after verification and an independent review pass.
+- **Windows worker recovery**: If Windows denies `taskkill`, Z-Crew can stop the worker through its existing process handle so an eligible fallback agent can continue the job.
+- **Z-Crew orchestration & team workflow**: durable scheduler with path-lease serialization and tier-0 watchdog, execution contract & merge preflight, Refinery serial merge queue (`zcrew_merge_queue`), deliberative team workflow v2 (`zcrew_team_decide`), flat batch `dispatchWave` with upfront `allowedFiles` overlap guard (`zcrew_dispatch_wave`), opt-in `enrichBrief`, deterministic pre-review gates (`z-gate`, `z-craft`) + advisory `z-probe` risk anchor bridge, and anti-thrashing repair guard with normalized failure digests.
+- **Safety, runtime & tooling hardening**: `z-gate` irreversible destructive git command guard across PowerShell/Bash hooks; `z-token` `run.mjs` dotnet test fix and expanded `compactTestLog` runners; `z-craft` explicit `repoPath`/upward git root/`baseRef` diff support; `z-runtime` StopGate false shell evidence fix and path-scoped acceptance.
 
 - **Claude Code native plugin support**: `npm run build:manifests` now emits `.claude-plugin/marketplace.json` and per-plugin `.claude-plugin/plugin.json`, `.mcp.json` (`${CLAUDE_PLUGIN_ROOT}`), and Claude-format `hooks/hooks.json` (`type: "command"`, timeouts in seconds) converted from the ZCode process hooks. ZCode hooks moved to `hooks/zcode-hooks.json` (declared in `.zcode-plugin/plugin.json`), `z-mind` agent YAML fixed for strict validation, `agent-bridge` Claude export writes `.mcp.json`, and README documents `claude plugin marketplace add kzxl/z-plugin` + `claude plugin install`. New `test/claude-plugin-test.mjs`; `sync:version`, version and hooks contract tests cover the Claude manifests.
 - **Qoder package runtime fix**: `package-qoder.mjs` includes `z-token/scripts/calibrate-thresholds.mjs` (imported by `lib/dashboard.mjs`) so the packaged z-token MCP server starts.

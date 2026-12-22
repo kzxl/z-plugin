@@ -2,6 +2,6 @@
   "name": "z-crew",
   "displayName": "Z-Crew Dynamic Multi-Agent Orchestrator",
   "description": "Zero-dependency local multi-agent CLI orchestrator with dynamic roster, role routing, automatic quota/error fallback, git worktree isolation, MCP server, and live SSE dashboard.",
-  "version": "1.19.0",
+  "version": "1.20.0",
   "author": "kzxl"
 }

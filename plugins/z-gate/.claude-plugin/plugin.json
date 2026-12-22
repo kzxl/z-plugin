@@ -1,6 +1,6 @@
 {
   "name": "z-gate",
-  "version": "1.19.0",
+  "version": "1.20.0",
   "description": "Unified quality, security and code review gate: NEV audit, wrapper hell check, helper discovery, and extensible domain linters.",
   "author": {
     "name": "kzxl"

@@ -14,7 +14,7 @@ import { startHttpServer } from './lib/http-server.mjs';
 import { startMcpServer, textResult } from './lib/mcp-stdio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-let pluginMeta = { name: 'z-crew', version: '1.19.0' };
+let pluginMeta = { name: 'z-crew', version: '1.20.0' };
 try {
   const metaPath = path.resolve(__dirname, '..', 'plugin.json');
   if (fs.existsSync(metaPath)) {
@@ -57,7 +57,7 @@ async function apiFetch(route, init) {
 }
 
 const expectedDataDir = resolveDefaultDataDir();
-const expectedVersion = pluginMeta.version || '1.19.0';
+const expectedVersion = pluginMeta.version || '1.20.0';
 const existingHealth = await isDaemonHealthy(baseUrl);
 if (!existingHealth) {
   ownedDb = new CrewDb(expectedDataDir);
@@ -594,7 +594,7 @@ async function callTool(name, args = {}) {
 
 startMcpServer({
   name: pluginMeta.name || 'z-crew',
-  version: pluginMeta.version || '1.19.0',
+  version: pluginMeta.version || '1.20.0',
   tools: TOOLS,
   callTool,
   errorPrefix: 'z-crew error: ',
