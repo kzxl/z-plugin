@@ -1,6 +1,6 @@
 # z-plugin Roadmap
 
-Current release: **v1.20.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
+Current release: **v1.21.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
 
 ---
 
@@ -24,6 +24,12 @@ Current release: **v1.20.0**. Every milestone below is grounded in measured repo
 - **Visual regression CSSOM-lite**: density / focal / overflow + bounded `<style>` computed-style hints (no headless browser required).
 - **Ledger calibrate apply**: dashboard hints + `--apply` write path; deterministic fixture coverage.
 - **Vector readiness gate**: `npm run measure:vector` records corpus size / paraphrase signal into `bench/VECTOR-INDEX.md` before any ONNX work.
+
+---
+
+## Shipped in v1.21.0
+
+- **Z-Crew Proactive Cross-IDE Delivery**: Added daemon `onComplete: "enqueue_merge"` auto-enqueue into Refinery, durable SQLite `crew_inbox` + atomic `<2ms` `inbox-hint.json`, `GET /api/inbox` & `POST /api/inbox/ack`, 19th MCP tool `zcrew_inbox`, upgraded shared `mcp-stdio.mjs` (`sendNotification`, `experimental`, `resources/subscribe`, `notifications/progress`), session-scoped lazy SSE bridge with opt-in Claude Code Channels (`notifications/claude/channel`) and MCP resources, progress-enabled `zcrew_wait` with `earlyExitOn`, SSE `cli.mjs watch` watcher for Antigravity Reactive Wakeup, and cross-IDE `crew-hook.mjs` (`SessionStart`, `PostToolUse`, `Stop`).
 
 ---
 

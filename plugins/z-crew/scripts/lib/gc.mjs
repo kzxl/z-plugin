@@ -145,12 +145,18 @@ export async function runArtifactGc(db, options = {}) {
     }
   }
 
+  let prunedInbox = 0;
+  if (!dryRun && typeof db.pruneAckedInbox === 'function') {
+    prunedInbox = db.pruneAckedInbox(maxAgeDays);
+  }
+
   return {
     dryRun,
     maxAgeDays,
     removedWorktrees,
     removedLogs,
     removedPrompts,
+    prunedInbox,
     skippedActive,
     bytesReclaimed,
   };

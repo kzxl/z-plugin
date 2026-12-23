@@ -24,10 +24,14 @@ Coordinate heterogeneous CLI coding agents as a dynamic, resilient crew with zer
    - Keep `isolation: "worktree"` (default for git repos). If the main repo already has uncommitted **tracked** changes, commit/stash them before `worktree` merge, or use `isolation: "direct"` for a single sequential worker only. (Unrelated untracked files do not block `merge` unless they collide with a merged path.)
    - Call `zcrew_dispatch` with either `memberId` or `role` (auto-routes to the highest-priority healthy member below `maxConcurrency`).
    - For flat multi-slice batches, call `zcrew_dispatch_wave` (`POST /api/waves/dispatch`) to validate disjoint `allowedFiles` pairwise upfront before creating any job under a shared `waveId` (returns `409 WAVE_OVERLAP` on collisions unless `allowOverlap: true` or a slice is `read_only`).
+   - Pass `onComplete: "enqueue_merge"` (with optional `mergeStrategy: "merge" | "squash"`) when verified worktree / team-ready jobs should automatically enqueue into the Refinery serial merge queue without waking the boss first.
    - Leave `allowFallback: true` so rate limits, quota exhaustion, auth failures, sandbox errors, or crashes automatically cool down the failing member and fail over along the `fallbackTo` chain or sibling role members.
-4. **Wait, inspect & verify**:
-   - Call `zcrew_wait` (`jobIds` or `waveId`, `mode: "all" | "any"`) instead of polling `zcrew_get_job` (or watch the live SSE dashboard at `http://127.0.0.1:4789`).
-   - Inspect `zcrew_get_job` (includes Proof-of-Work packet `proof` + `deliberation`) and `zcrew_get_diff` (base-aware diff from `merge-base`, scope check, and `git merge-tree` conflict preflight).
+4. **Proactive delivery, wait & inspect**:
+   - **Claude Code Channels**: Set `ZCREW_CHANNEL=1` (or connect as a Claude client without `ZCREW_CHANNEL=0`) to receive session-scoped `notifications/claude/channel` pushes on `job_completed`, `job_failed`, `awaiting_decision`, `wave_settled`, and `merge_*`.
+   - **Antigravity Reactive Wakeup**: After `zcrew_dispatch` / `zcrew_dispatch_wave`, launch `node scripts/cli.mjs watch --wave <waveId> --ack --timeout 1800` as a background shell task and end the turn; the SSE watcher exits `0` immediately on settlement or early exit (`awaiting_decision` / `failed`).
+   - **Durable Inbox & Cross-IDE Hooks**: `crew_inbox` persists terminal/decision transitions and atomically mirrors unacked items into `<dataDir>/inbox-hint.json` (`<2ms` read). `scripts/crew-hook.mjs` (`SessionStart`, `PostToolUse`, `Stop`) surfaces unacked updates across Antigravity, Claude Code, ZCode, and Cursor with loop guards, and MCP tools piggyback `_pendingInbox` (object results) or a compact second text block (array results). Query or acknowledge explicitly via `zcrew_inbox` (`action: "list" | "ack"`), or read/subscribe to `zcrew://inbox`, `zcrew://jobs/{jobId}`, and `zcrew://waves/{waveId}`.
+   - **Hardened `zcrew_wait`**: Emits `notifications/progress` when `_meta.progressToken` is supplied and exits `mode: "all"` early on `earlyExitOn` (default `["awaiting_decision"]`; add `"failed"` for fail-fast waves, or `[]` to disable).
+   - Inspect `zcrew_get_job` (includes Proof-of-Work packet `proof` + `deliberation`, auto-acks inbox) and `zcrew_get_diff` (base-aware diff from `merge-base`, scope check, and `git merge-tree` conflict preflight).
 5. **Iterate, decide, or finalize**:
    - `zcrew_team_decide`: Resolve a collaborative team mission paused in `awaiting_decision` (`approve_spec`, `override_challenge`, `pick_option`, `request_fix`, or `cancel`).
    - `zcrew_resume_job`: Send concise review feedback to continue the existing worker session/worktree.
@@ -49,6 +53,7 @@ node scripts/cli.mjs roster health
 node scripts/cli.mjs dispatch --role bugfix --repo E:/path/to/repo --prompt "Fix failing unit test"
 node scripts/cli.mjs dispatch --team --team-mode collaborative --role bugfix --repo E:/path/to/repo --prompt "Fix failing unit test" --verify "npm test"
 node scripts/cli.mjs wait --wave <waveId> --mode all --timeout 120
+node scripts/cli.mjs watch --wave <waveId> --ack --timeout 1800
 node scripts/cli.mjs decide <jobId> --decision <decisionId> --action approve_spec
 node scripts/cli.mjs merge-queue list --repo E:/path/to/repo
 node scripts/cli.mjs merge-queue enqueue --wave <waveId> --strategy merge

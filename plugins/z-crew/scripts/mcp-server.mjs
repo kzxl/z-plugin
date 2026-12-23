@@ -4,17 +4,20 @@
  * Auto-boots an embedded HTTP SSE dashboard on 127.0.0.1:4789 (or attaches to an existing daemon).
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CrewDb, resolveDefaultDataDir } from './lib/db.mjs';
 import { CrewEngine } from './lib/crew-engine.mjs';
 import { VALID_DRIVER_IDS } from './lib/drivers.mjs';
 import { startHttpServer } from './lib/http-server.mjs';
-import { startMcpServer, textResult } from './lib/mcp-stdio.mjs';
+import { formatInboxBanner, readInboxHintFile } from './lib/inbox.mjs';
+import { rpcError, startMcpServer, textResult } from './lib/mcp-stdio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-let pluginMeta = { name: 'z-crew', version: '1.20.0' };
+let pluginMeta = { name: 'z-crew', version: '1.21.0' };
 try {
   const metaPath = path.resolve(__dirname, '..', 'plugin.json');
   if (fs.existsSync(metaPath)) {
@@ -57,7 +60,7 @@ async function apiFetch(route, init) {
 }
 
 const expectedDataDir = resolveDefaultDataDir();
-const expectedVersion = pluginMeta.version || '1.20.0';
+const expectedVersion = pluginMeta.version || '1.21.0';
 const existingHealth = await isDaemonHealthy(baseUrl);
 if (!existingHealth) {
   ownedDb = new CrewDb(expectedDataDir);
@@ -211,6 +214,9 @@ const TOOLS = [
         failoverOnIdle: { type: 'boolean', description: 'Fail over to backup operator when a worker stalls past idleTimeoutSec (default: false).' },
         allowOverlap: { type: 'boolean', description: 'Bypass automatic path-lease serialization for this job (default: false).' },
         enrichBrief: { type: 'boolean', description: 'Opt-in: enrich the initial worker brief via z-runtime orchestrateTask() (<=600 tokens, graceful no-op if unavailable).' },
+        onComplete: { type: 'string', enum: ['notify', 'enqueue_merge'], description: 'Post-completion policy: notify (default) or automatically enqueue verified worktree jobs into Refinery.' },
+        mergeStrategy: { type: 'string', enum: ['merge', 'squash'], description: 'Merge strategy used when onComplete is enqueue_merge (default: merge).' },
+        sessionKey: { type: 'string', description: 'Optional caller session key used to scope proactive inbox/channel notifications.' },
         timeoutSec: { type: 'integer', minimum: 10, maximum: 3600 },
       },
     },
@@ -235,6 +241,9 @@ const TOOLS = [
         queueIfBusy: { type: 'boolean' },
         allowOverlap: { type: 'boolean', description: 'Bypass upfront pairwise allowedFiles overlap validation (default: false).' },
         enrichBrief: { type: 'boolean' },
+        onComplete: { type: 'string', enum: ['notify', 'enqueue_merge'], description: 'Default post-completion policy for slices in this wave.' },
+        mergeStrategy: { type: 'string', enum: ['merge', 'squash'], description: 'Default merge strategy when onComplete is enqueue_merge.' },
+        sessionKey: { type: 'string', description: 'Optional caller session key used to scope proactive inbox/channel notifications.' },
         timeoutSec: { type: 'integer', minimum: 10, maximum: 3600 },
         idleTimeoutSec: { type: 'integer', minimum: 0, maximum: 3600 },
         failoverOnIdle: { type: 'boolean' },
@@ -257,6 +266,8 @@ const TOOLS = [
               verifyCommand: { type: 'string' },
               allowOverlap: { type: 'boolean' },
               enrichBrief: { type: 'boolean' },
+              onComplete: { type: 'string', enum: ['notify', 'enqueue_merge'] },
+              mergeStrategy: { type: 'string', enum: ['merge', 'squash'] },
               team: { type: 'object' },
               queuePriority: { type: 'integer', minimum: 1, maximum: 1000 },
             },
@@ -274,6 +285,11 @@ const TOOLS = [
         jobIds: { type: 'array', items: { type: 'string' }, description: 'List of job IDs to wait for.' },
         waveId: { type: 'string', description: 'Wait for all jobs belonging to this waveId.' },
         mode: { type: 'string', enum: ['all', 'any'], description: 'Wait until all jobs settle or the first job settles (default: all).' },
+        earlyExitOn: {
+          type: 'array',
+          items: { type: 'string', enum: ['awaiting_decision', 'failed'] },
+          description: 'Exit mode="all" early when any job hits these states (default: ["awaiting_decision"]). Pass [] to disable.',
+        },
         timeoutSec: { type: 'integer', minimum: 1, maximum: 3600, description: 'Maximum seconds to wait (default: 120).' },
       },
     },
@@ -420,9 +436,243 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'zcrew_inbox',
+    description: 'List or acknowledge durable z-crew completion inbox events (job_completed, job_failed, awaiting_decision, wave_settled, merge_*).',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['list', 'ack'] },
+        repoPath: { type: 'string' },
+        waveId: { type: 'string' },
+        jobId: { type: 'string' },
+        sessionKey: { type: 'string' },
+        unackedOnly: { type: 'boolean', description: 'When listing, return only unacked entries (default: true).' },
+        ids: { type: 'array', items: { type: 'integer' }, description: 'Specific inbox entry IDs to ack.' },
+        upToId: { type: 'integer', description: 'Ack matching entries with id <= upToId.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+    },
+  },
 ];
 
-async function callTool(name, args = {}) {
+// Session-scoped proactive push state (prevents cross-window noise on shared port 4789).
+const mcpSessionId =
+  process.env.ZCREW_SESSION_KEY ||
+  process.env.CLAUDE_SESSION_ID ||
+  process.env.ANTIGRAVITY_CONVERSATION_ID ||
+  `mcp-${crypto.randomBytes(4).toString('hex')}`;
+const watchedJobIds = new Set();
+const watchedWaveIds = new Set();
+const subscribedUris = new Set();
+const deliveredInboxIds = new Set();
+const sseJobListeners = new Set();
+let lastInboxId = 0;
+let channelEnabled = process.env.ZCREW_CHANNEL === '1';
+let shuttingDown = false;
+let sseReq = null;
+let sseReconnectTimer = null;
+let sseBackoffMs = 500;
+let mcpHandle = null;
+
+function isSessionMatch(entry) {
+  if (!entry) return false;
+  if (entry.sessionKey && entry.sessionKey === mcpSessionId) return true;
+  if (entry.jobId && watchedJobIds.has(entry.jobId)) return true;
+  if (entry.waveId && watchedWaveIds.has(entry.waveId)) return true;
+  return false;
+}
+
+function deliverInboxEntry(entry) {
+  if (!entry || typeof entry !== 'object') return;
+  if (typeof entry.id === 'number' && entry.id > lastInboxId) {
+    lastInboxId = entry.id;
+  }
+  if (!isSessionMatch(entry)) return;
+  if (entry.id !== undefined && entry.id !== null) {
+    if (deliveredInboxIds.has(entry.id)) return;
+    deliveredInboxIds.add(entry.id);
+    if (deliveredInboxIds.size > 500) {
+      const first = deliveredInboxIds.values().next().value;
+      deliveredInboxIds.delete(first);
+    }
+  }
+  if (!mcpHandle) return;
+  if (channelEnabled) {
+    mcpHandle.sendNotification('notifications/claude/channel', {
+      content: formatInboxBanner([entry]),
+      meta: {
+        source: 'z-crew',
+        kind: String(entry.kind || ''),
+        job_id: String(entry.jobId || ''),
+        wave_id: String(entry.waveId || ''),
+        decision_id: String(entry.decisionId || ''),
+      },
+    });
+  }
+  const candidateUris = ['zcrew://inbox'];
+  if (entry.jobId) candidateUris.push(`zcrew://jobs/${entry.jobId}`);
+  if (entry.waveId) candidateUris.push(`zcrew://waves/${entry.waveId}`);
+  for (const uri of candidateUris) {
+    if (subscribedUris.has(uri)) {
+      mcpHandle.sendNotification('notifications/resources/updated', { uri });
+    }
+  }
+}
+
+async function catchUpInboxAfterReconnect() {
+  if (shuttingDown) return;
+  try {
+    const qs = new URLSearchParams({ sessionKey: mcpSessionId, unacked: '1', limit: '50' });
+    if (lastInboxId > 0) qs.set('afterId', String(lastInboxId));
+    const data = await apiFetch(`/api/inbox?${qs}`);
+    for (const item of data?.items || []) {
+      deliverInboxEntry(item);
+    }
+  } catch {
+    // ignore transient reconnect catch-up error
+  }
+}
+
+function handleSseFrame(rawFrame) {
+  let eventName = 'message';
+  const dataLines = [];
+  for (const line of rawFrame.split(/\r?\n/)) {
+    if (!line || line.startsWith(':')) continue;
+    if (line.startsWith('event:')) {
+      eventName = line.slice(6).trim();
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).trim());
+    }
+  }
+  if (dataLines.length === 0) return;
+  let payload;
+  try {
+    payload = JSON.parse(dataLines.join('\n'));
+  } catch {
+    return;
+  }
+  if (eventName === 'inbox_updated') {
+    deliverInboxEntry(payload);
+  } else if (eventName === 'job_updated') {
+    for (const listener of sseJobListeners) {
+      try {
+        listener(payload);
+      } catch {
+        // ignore listener error
+      }
+    }
+  }
+}
+
+function scheduleSseReconnect() {
+  if (shuttingDown || sseReconnectTimer) return;
+  const delay = sseBackoffMs;
+  sseBackoffMs = Math.min(sseBackoffMs * 2, 3000);
+  sseReconnectTimer = setTimeout(() => {
+    sseReconnectTimer = null;
+    connectSseBridge(true);
+  }, delay);
+  sseReconnectTimer.unref?.();
+}
+
+function connectSseBridge(isReconnect = false) {
+  if (shuttingDown || sseReq) return;
+  const url = new URL(`${baseUrl}/api/events`);
+  const req = http.request(
+    {
+      hostname: url.hostname,
+      port: url.port || 80,
+      path: url.pathname,
+      method: 'GET',
+      headers: { Accept: 'text/event-stream', 'Cache-Control': 'no-cache' },
+    },
+    (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        sseReq = null;
+        scheduleSseReconnect();
+        return;
+      }
+      sseBackoffMs = 500;
+      if (isReconnect) {
+        void catchUpInboxAfterReconnect();
+      }
+      let buf = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          const frame = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          handleSseFrame(frame);
+        }
+      });
+      res.on('end', () => {
+        sseReq = null;
+        scheduleSseReconnect();
+      });
+      res.on('error', () => {
+        sseReq = null;
+        scheduleSseReconnect();
+      });
+    },
+  );
+  req.on('socket', (socket) => socket.unref?.());
+  req.on('error', () => {
+    sseReq = null;
+    scheduleSseReconnect();
+  });
+  req.end();
+  sseReq = req;
+}
+
+function ensureSseBridge() {
+  if (shuttingDown || sseReq) return;
+  connectSseBridge(false);
+}
+
+function closeSseBridge() {
+  if (sseReconnectTimer) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
+  if (sseReq) {
+    try {
+      sseReq.destroy();
+    } catch {
+      // ignore
+    }
+    sseReq = null;
+  }
+}
+
+function attachPendingInbox(result) {
+  if (!result || typeof result !== 'object') return result;
+  const items = readInboxHintFile(expectedDataDir, { sessionKey: mcpSessionId });
+  if (items.length === 0) return result;
+  if (Array.isArray(result)) {
+    return {
+      content: [
+        { type: 'text', text: JSON.stringify(result, null, 2) },
+        { type: 'text', text: formatInboxBanner(items) },
+      ],
+    };
+  }
+  return { ...result, _pendingInbox: items.slice(0, 5) };
+}
+
+async function ackBestEffort(payload) {
+  try {
+    await apiFetch('/api/inbox/ack', { method: 'POST', body: JSON.stringify(payload) });
+  } catch {
+    // non-fatal best-effort ack
+  }
+}
+
+async function callTool(name, args = {}, ctx = null) {
   switch (name) {
     case 'zcrew_roster_list':
       return apiFetch(`/api/roster${args.refresh ? '?refresh=1' : ''}`);
@@ -440,8 +690,15 @@ async function callTool(name, args = {}) {
       }
       return apiFetch('/api/roster/health', { method: 'POST', body: '{}' });
     case 'zcrew_dispatch': {
-      const job = await apiFetch('/api/jobs', { method: 'POST', body: JSON.stringify(args) });
-      return {
+      const effectiveSessionKey = args.sessionKey || mcpSessionId;
+      const job = await apiFetch('/api/jobs', {
+        method: 'POST',
+        body: JSON.stringify({ ...args, sessionKey: effectiveSessionKey }),
+      });
+      watchedJobIds.add(job.id);
+      if (job.waveId) watchedWaveIds.add(job.waveId);
+      ensureSseBridge();
+      return attachPendingInbox({
         jobId: job.id,
         status: job.status,
         memberId: job.memberId,
@@ -453,12 +710,22 @@ async function callTool(name, args = {}) {
         waveId: job.waveId,
         parentTitle: job.parentTitle,
         team: job.team,
+        onComplete: job.dispatchOpts?.onComplete ?? 'notify',
         dashboardUrl: `${baseUrl}/?job=${job.id}`,
-      };
+      });
     }
     case 'zcrew_dispatch_wave': {
-      const wave = await apiFetch('/api/waves/dispatch', { method: 'POST', body: JSON.stringify(args) });
-      return {
+      const effectiveSessionKey = args.sessionKey || mcpSessionId;
+      const wave = await apiFetch('/api/waves/dispatch', {
+        method: 'POST',
+        body: JSON.stringify({ ...args, sessionKey: effectiveSessionKey }),
+      });
+      watchedWaveIds.add(wave.waveId);
+      for (const job of wave.jobs || []) {
+        watchedJobIds.add(job.id);
+      }
+      ensureSseBridge();
+      return attachPendingInbox({
         waveId: wave.waveId,
         parentTitle: wave.parentTitle,
         count: wave.count,
@@ -473,19 +740,21 @@ async function callTool(name, args = {}) {
           isolation: job.isolation,
           branchName: job.branchName,
           allowedFiles: job.allowedFiles,
+          onComplete: job.dispatchOpts?.onComplete ?? 'notify',
         })),
-      };
+      });
     }
     case 'zcrew_list_jobs': {
       const qs = new URLSearchParams();
       if (args.status) qs.set('status', args.status);
       if (args.memberId) qs.set('memberId', args.memberId);
       if (args.limit) qs.set('limit', String(args.limit));
-      return apiFetch(`/api/jobs${qs.toString() ? `?${qs}` : ''}`);
+      return attachPendingInbox(await apiFetch(`/api/jobs${qs.toString() ? `?${qs}` : ''}`));
     }
     case 'zcrew_get_job': {
       const tail = args.tailLines ?? 40;
       const data = await apiFetch(`/api/jobs/${encodeURIComponent(args.jobId)}?tail=${tail}`);
+      await ackBestEffort({ jobId: args.jobId });
       return {
         id: data.job.id,
         title: data.job.title,
@@ -524,8 +793,52 @@ async function callTool(name, args = {}) {
         recentEvents: data.events,
       };
     }
-    case 'zcrew_wait':
-      return apiFetch('/api/wait', { method: 'POST', body: JSON.stringify(args) });
+    case 'zcrew_wait': {
+      const hasProgress = ctx?.progressToken !== null && ctx?.progressToken !== undefined;
+      let progressTimer = null;
+      let progressCount = 0;
+      const targetJobSet = new Set(Array.isArray(args.jobIds) ? args.jobIds : []);
+      const targetWave = args.waveId || null;
+      const onJobProg = (updated) => {
+        if (!hasProgress || !updated) return;
+        const match =
+          (targetJobSet.size > 0 && targetJobSet.has(updated.id)) ||
+          (targetWave && updated.waveId === targetWave);
+        if (!match) return;
+        progressCount += 1;
+        const stageTag = updated.team?.stage ? `/${updated.team.stage}` : '';
+        ctx.sendProgress(progressCount, undefined, `${updated.id}: ${updated.status}${stageTag}`);
+      };
+      if (hasProgress) {
+        ensureSseBridge();
+        sseJobListeners.add(onJobProg);
+        ctx.sendProgress(0, targetJobSet.size || undefined, 'Waiting for z-crew jobs...');
+        progressTimer = setInterval(() => {
+          ctx.sendProgress(progressCount, targetJobSet.size || undefined, 'Still waiting for z-crew jobs...');
+        }, 15_000);
+        progressTimer.unref?.();
+      }
+      try {
+        const result = await apiFetch('/api/wait', { method: 'POST', body: JSON.stringify(args) });
+        if (result?.settled) {
+          if (args.waveId) {
+            await ackBestEffort({ waveId: args.waveId });
+          } else if (Array.isArray(args.jobIds)) {
+            for (const jid of result.jobs || []) {
+              if (jid?.id) await ackBestEffort({ jobId: jid.id });
+            }
+          }
+        }
+        if (hasProgress) {
+          const total = Array.isArray(result?.jobs) ? result.jobs.length : progressCount;
+          ctx.sendProgress(total, total, result?.timedOut ? 'Wait timed out' : 'Wait settled');
+        }
+        return result;
+      } finally {
+        if (progressTimer) clearInterval(progressTimer);
+        if (hasProgress) sseJobListeners.delete(onJobProg);
+      }
+    }
     case 'zcrew_get_diff': {
       const qs = args.maxChars ? `?maxChars=${args.maxChars}` : '';
       return apiFetch(`/api/jobs/${encodeURIComponent(args.jobId)}/diff${qs}`);
@@ -549,7 +862,7 @@ async function callTool(name, args = {}) {
     case 'zcrew_merge_queue': {
       const { action, itemId, ...rest } = args;
       if (action === 'enqueue') {
-        return apiFetch('/api/merge-queue', { method: 'POST', body: JSON.stringify(rest) });
+        return attachPendingInbox(await apiFetch('/api/merge-queue', { method: 'POST', body: JSON.stringify(rest) }));
       }
       if (action === 'list') {
         const qs = new URLSearchParams();
@@ -557,7 +870,7 @@ async function callTool(name, args = {}) {
         if (rest.status) qs.set('status', rest.status);
         if (rest.jobId) qs.set('jobId', rest.jobId);
         if (rest.limit) qs.set('limit', String(rest.limit));
-        return apiFetch(`/api/merge-queue${qs.toString() ? `?${qs}` : ''}`);
+        return attachPendingInbox(await apiFetch(`/api/merge-queue${qs.toString() ? `?${qs}` : ''}`));
       }
       if (action === 'wait') {
         return apiFetch('/api/merge-queue/wait', { method: 'POST', body: JSON.stringify(rest) });
@@ -575,30 +888,129 @@ async function callTool(name, args = {}) {
     case 'zcrew_wave_note': {
       const waveId = encodeURIComponent(args.waveId);
       if (args.action === 'list') {
-        return apiFetch(`/api/waves/${waveId}/notes`);
+        return attachPendingInbox(await apiFetch(`/api/waves/${waveId}/notes`));
       }
-      return apiFetch(`/api/waves/${waveId}/notes`, {
-        method: 'POST',
-        body: JSON.stringify({
-          content: args.content,
-          kind: args.kind,
-          jobId: args.jobId,
-          memberId: args.memberId,
+      return attachPendingInbox(
+        await apiFetch(`/api/waves/${waveId}/notes`, {
+          method: 'POST',
+          body: JSON.stringify({
+            content: args.content,
+            kind: args.kind,
+            jobId: args.jobId,
+            memberId: args.memberId,
+          }),
         }),
-      });
+      );
+    }
+    case 'zcrew_inbox': {
+      if (args.action === 'list') {
+        const qs = new URLSearchParams();
+        if (args.repoPath) qs.set('repoPath', args.repoPath);
+        if (args.waveId) qs.set('waveId', args.waveId);
+        if (args.jobId) qs.set('jobId', args.jobId);
+        if (args.sessionKey) qs.set('sessionKey', args.sessionKey);
+        if (args.unackedOnly === false) qs.set('unacked', '0');
+        if (args.limit) qs.set('limit', String(args.limit));
+        return apiFetch(`/api/inbox${qs.toString() ? `?${qs}` : ''}`);
+      }
+      if (args.action === 'ack') {
+        return apiFetch('/api/inbox/ack', {
+          method: 'POST',
+          body: JSON.stringify({
+            ids: args.ids,
+            jobId: args.jobId,
+            waveId: args.waveId,
+            repoPath: args.repoPath,
+            sessionKey: args.sessionKey,
+            upToId: args.upToId,
+          }),
+        });
+      }
+      throw new Error(`Invalid inbox action: ${args.action}`);
     }
     default:
       return textResult(`Unknown z-crew tool: ${name}`, true);
   }
 }
 
-startMcpServer({
+const resources = {
+  list: () => [
+    {
+      uri: 'zcrew://inbox',
+      name: 'Z-Crew Completion Inbox',
+      mimeType: 'application/json',
+      description: 'Unacked job, wave, decision, and merge completion events.',
+    },
+  ],
+  templates: () => [
+    { uriTemplate: 'zcrew://jobs/{jobId}', name: 'Z-Crew Job Status', mimeType: 'application/json' },
+    { uriTemplate: 'zcrew://waves/{waveId}', name: 'Z-Crew Wave Status', mimeType: 'application/json' },
+  ],
+  async read(uri) {
+    const cleanUri = String(uri || '').trim();
+    if (cleanUri === 'zcrew://inbox') {
+      const data = await apiFetch(`/api/inbox?unacked=1&limit=50`);
+      return { contents: [{ uri: cleanUri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    }
+    const jobMatch = cleanUri.match(/^zcrew:\/\/jobs\/([^/]+)$/);
+    if (jobMatch) {
+      const jobId = decodeURIComponent(jobMatch[1]);
+      const data = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}?tail=20`);
+      return { contents: [{ uri: cleanUri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    }
+    const waveMatch = cleanUri.match(/^zcrew:\/\/waves\/([^/]+)$/);
+    if (waveMatch) {
+      const waveId = decodeURIComponent(waveMatch[1]);
+      const jobs = await apiFetch(`/api/jobs?limit=200`);
+      const waveJobs = (Array.isArray(jobs) ? jobs : []).filter((j) => j.waveId === waveId);
+      return {
+        contents: [
+          {
+            uri: cleanUri,
+            mimeType: 'application/json',
+            text: JSON.stringify({ waveId, count: waveJobs.length, jobs: waveJobs }, null, 2),
+          },
+        ],
+      };
+    }
+    throw rpcError(-32602, `Unknown z-crew resource URI: ${cleanUri}`);
+  },
+  subscribe(uri) {
+    const cleanUri = String(uri || '').trim();
+    subscribedUris.add(cleanUri);
+    const jobMatch = cleanUri.match(/^zcrew:\/\/jobs\/([^/]+)$/);
+    if (jobMatch) watchedJobIds.add(decodeURIComponent(jobMatch[1]));
+    const waveMatch = cleanUri.match(/^zcrew:\/\/waves\/([^/]+)$/);
+    if (waveMatch) watchedWaveIds.add(decodeURIComponent(waveMatch[1]));
+    ensureSseBridge();
+  },
+  unsubscribe(uri) {
+    subscribedUris.delete(String(uri || '').trim());
+  },
+};
+
+mcpHandle = startMcpServer({
   name: pluginMeta.name || 'z-crew',
-  version: pluginMeta.version || '1.20.0',
+  version: pluginMeta.version || '1.21.0',
   tools: TOOLS,
   callTool,
+  resources,
+  experimental: (clientInfo) => {
+    const forcedOff = process.env.ZCREW_CHANNEL === '0';
+    const forcedOn = process.env.ZCREW_CHANNEL === '1';
+    const isClaudeClient = /claude/i.test(String(clientInfo?.name || ''));
+    channelEnabled = forcedOn || (!forcedOff && isClaudeClient);
+    return channelEnabled ? { 'claude/channel': {} } : null;
+  },
+  onInitialize: () => {
+    if (process.env.ZCREW_CHANNEL === '1') {
+      ensureSseBridge();
+    }
+  },
   errorPrefix: 'z-crew error: ',
   onShutdown: async () => {
+    shuttingDown = true;
+    closeSseBridge();
     if (ownedEngine) await ownedEngine.shutdown();
     if (ownedServer) await ownedServer.close();
     if (ownedDb) ownedDb.close();
