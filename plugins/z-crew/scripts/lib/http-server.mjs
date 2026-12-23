@@ -20,7 +20,7 @@ function loadPluginVersion() {
   } catch {
     // use fallback version
   }
-  return '1.20.0';
+  return '1.21.0';
 }
 
 function sendJson(res, status, body) {
@@ -92,11 +92,13 @@ export async function startHttpServer(engine, options = {}) {
   const onJobEvent = (evt) => broadcast('job_event', evt);
   const onRosterUpdated = (roster) => broadcast('roster_updated', roster);
   const onMergeQueueUpdated = (item) => broadcast('merge_queue_updated', item);
+  const onInboxUpdated = (entry) => broadcast('inbox_updated', entry);
 
   engine.on('job_updated', onJobUpdated);
   engine.on('job_event', onJobEvent);
   engine.on('roster_updated', onRosterUpdated);
   engine.on('merge_queue_updated', onMergeQueueUpdated);
+  engine.on('inbox_updated', onInboxUpdated);
 
   const heartbeat = setInterval(() => {
     for (const client of sseClients) {
@@ -202,6 +204,25 @@ export async function startHttpServer(engine, options = {}) {
       if (method === 'POST' && pathname === '/api/gc') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, await engine.runGc(body));
+      }
+
+      if (method === 'GET' && pathname === '/api/inbox') {
+        const unackedParam = parsedUrl.searchParams.get('unacked');
+        const items = engine.listInbox({
+          repoPath: parsedUrl.searchParams.get('repoPath') ?? undefined,
+          sessionKey: parsedUrl.searchParams.get('sessionKey') ?? undefined,
+          waveId: parsedUrl.searchParams.get('waveId') ?? undefined,
+          jobId: parsedUrl.searchParams.get('jobId') ?? undefined,
+          afterId: parsedUrl.searchParams.has('afterId') ? Number(parsedUrl.searchParams.get('afterId')) : 0,
+          unackedOnly: unackedParam === '0' || unackedParam === 'false' ? false : true,
+          limit: parsedUrl.searchParams.has('limit') ? Number(parsedUrl.searchParams.get('limit')) : 50,
+        });
+        return sendJson(res, 200, { items, unackedCount: items.filter((it) => !it.ackedAt).length });
+      }
+
+      if (method === 'POST' && pathname === '/api/inbox/ack') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, engine.ackInbox(body));
       }
 
       if (pathname === '/api/merge-queue') {
@@ -423,6 +444,7 @@ export async function startHttpServer(engine, options = {}) {
       engine.removeListener('job_event', onJobEvent);
       engine.removeListener('roster_updated', onRosterUpdated);
       engine.removeListener('merge_queue_updated', onMergeQueueUpdated);
+      engine.removeListener('inbox_updated', onInboxUpdated);
       for (const client of sseClients) {
         try {
           client.end();

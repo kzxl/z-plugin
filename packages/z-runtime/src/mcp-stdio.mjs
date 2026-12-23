@@ -55,24 +55,53 @@ export function createMcpHandler(options) {
     formatResult = defaultFormat,
     errorPrefix = "Error: ",
     resources = null,
+    experimental = null,
+    onInitialize = null,
+    sendNotification = () => {},
     methods = {},
   } = options;
 
+  let clientInfo = null;
   const listTools = () => (typeof tools === "function" ? tools() : tools);
 
   const builtins = {
-    initialize: (params) => ({
-      protocolVersion: params?.protocolVersion || DEFAULT_PROTOCOL_VERSION,
-      capabilities: resources ? { tools: {}, resources: {} } : { tools: {} },
-      serverInfo: { name, version },
-    }),
+    initialize: (params) => {
+      clientInfo = params?.clientInfo || null;
+      const capabilities = { tools: {} };
+      if (resources) {
+        capabilities.resources = resources.subscribe ? { subscribe: true } : {};
+      }
+      const exp = typeof experimental === "function" ? experimental(clientInfo, params) : experimental;
+      if (exp && typeof exp === "object" && Object.keys(exp).length > 0) {
+        capabilities.experimental = exp;
+      }
+      onInitialize?.(params, { clientInfo });
+      return {
+        protocolVersion: params?.protocolVersion || DEFAULT_PROTOCOL_VERSION,
+        capabilities,
+        serverInfo: { name, version },
+      };
+    },
     ping: () => ({}),
     "tools/list": () => ({ tools: listTools() }),
     "tools/call": async (params) => {
       const toolName = params?.name;
       const args = params?.arguments || {};
+      const progressToken = params?._meta?.progressToken ?? null;
+      const ctx = {
+        progressToken,
+        clientInfo,
+        sendNotification,
+        sendProgress(progress, total, message) {
+          if (progressToken === null || progressToken === undefined) return;
+          const p = { progressToken, progress };
+          if (total !== undefined) p.total = total;
+          if (message !== undefined) p.message = String(message);
+          sendNotification("notifications/progress", p);
+        },
+      };
       try {
-        return formatResult(await callTool(toolName, args), toolName, args);
+        return formatResult(await callTool(toolName, args, ctx), toolName, args);
       } catch (err) {
         return textResult(`${errorPrefix}${err?.message || String(err)}`, true);
       }
@@ -83,6 +112,16 @@ export function createMcpHandler(options) {
     builtins["resources/list"] = async () => ({ resources: (await resources.list?.()) || [] });
     builtins["resources/templates/list"] = async () => ({ resourceTemplates: (await resources.templates?.()) || [] });
     builtins["resources/read"] = async (params) => resources.read(params?.uri, params);
+    if (resources.subscribe) {
+      builtins["resources/subscribe"] = async (params) => {
+        await resources.subscribe(params?.uri, params);
+        return {};
+      };
+      builtins["resources/unsubscribe"] = async (params) => {
+        await resources.unsubscribe?.(params?.uri, params);
+        return {};
+      };
+    }
   }
 
   const handlers = { ...builtins, ...methods };
@@ -121,8 +160,10 @@ export function createMcpHandler(options) {
 
 export function startMcpServer(options) {
   const { input = process.stdin, output = process.stdout, onShutdown } = options;
-  const handleLine = createMcpHandler(options);
   const send = (msg) => output.write(`${JSON.stringify(msg)}\n`);
+  const sendNotification = (method, params) =>
+    send(params === undefined ? { jsonrpc: "2.0", method } : { jsonrpc: "2.0", method, params });
+  const handleLine = createMcpHandler({ ...options, sendNotification });
 
   const rl = readline.createInterface({ input, terminal: false, crlfDelay: Infinity });
   rl.on("line", async (line) => {
@@ -147,5 +188,5 @@ export function startMcpServer(options) {
     process.on("SIGTERM", () => shutdown(0));
   }
 
-  return { send, close: () => rl.close(), handleLine };
+  return { send, sendNotification, close: () => rl.close(), handleLine };
 }

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { canonicalPath } from './inbox.mjs';
 
 export const DEFAULT_ROSTER_SEED = Object.freeze([
   {
@@ -219,6 +220,24 @@ function mapMergeQueueRow(row) {
   };
 }
 
+function mapInboxRow(row) {
+  return {
+    id: Number(row.id),
+    repoPath: String(row.repo_path),
+    sessionKey: row.session_key ? String(row.session_key) : null,
+    waveId: row.wave_id ? String(row.wave_id) : null,
+    jobId: row.job_id ? String(row.job_id) : null,
+    mergeItemId: row.merge_item_id ? String(row.merge_item_id) : null,
+    kind: String(row.kind),
+    title: String(row.title),
+    summary: String(row.summary),
+    decisionId: row.decision_id ? String(row.decision_id) : null,
+    data: safeParseJson(row.data_json, null),
+    createdAt: String(row.created_at),
+    ackedAt: row.acked_at ? String(row.acked_at) : null,
+  };
+}
+
 export class CrewDb {
   constructor(dataDir, options = {}) {
     this.dataDir = path.resolve(dataDir);
@@ -364,6 +383,25 @@ export class CrewDb {
 
       CREATE INDEX IF NOT EXISTS idx_merge_queue_repo_status ON merge_queue(repo_path, status, priority, queue_seq);
       CREATE INDEX IF NOT EXISTS idx_merge_queue_job ON merge_queue(job_id, status);
+
+      CREATE TABLE IF NOT EXISTS crew_inbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_path TEXT NOT NULL,
+        session_key TEXT,
+        wave_id TEXT,
+        job_id TEXT,
+        merge_item_id TEXT,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        decision_id TEXT,
+        data_json TEXT,
+        created_at TEXT NOT NULL,
+        acked_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_crew_inbox_unacked ON crew_inbox(acked_at, repo_path, id);
+      CREATE INDEX IF NOT EXISTS idx_crew_inbox_job ON crew_inbox(job_id, acked_at);
     `);
     const jobCols = new Set(
       this.db
@@ -1178,6 +1216,143 @@ export class CrewDb {
       .prepare("SELECT * FROM merge_queue WHERE status IN ('rebasing', 'verifying', 'merging')")
       .all()
       .map(mapMergeQueueRow);
+  }
+
+  appendInboxEntry({
+    repoPath,
+    sessionKey = null,
+    waveId = null,
+    jobId = null,
+    mergeItemId = null,
+    kind,
+    title,
+    summary,
+    decisionId = null,
+    data = null,
+    createdAt = new Date().toISOString(),
+  }) {
+    const cleanRepo = canonicalPath(repoPath);
+    const cleanTitle = String(title || kind || 'update').slice(0, 160);
+    const cleanSummary = String(summary || '').slice(0, 300);
+    const info = this.db
+      .prepare(
+        `INSERT INTO crew_inbox (
+          repo_path, session_key, wave_id, job_id, merge_item_id,
+          kind, title, summary, decision_id, data_json, created_at, acked_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      )
+      .run(
+        cleanRepo,
+        sessionKey ? String(sessionKey) : null,
+        waveId ? String(waveId) : null,
+        jobId ? String(jobId) : null,
+        mergeItemId ? String(mergeItemId) : null,
+        String(kind),
+        cleanTitle,
+        cleanSummary,
+        decisionId ? String(decisionId) : null,
+        data === null || data === undefined ? null : JSON.stringify(data),
+        createdAt,
+      );
+    const row = this.db.prepare('SELECT * FROM crew_inbox WHERE id = ?').get(Number(info.lastInsertRowid));
+    return row ? mapInboxRow(row) : null;
+  }
+
+  listInbox({ repoPath, sessionKey, waveId, jobId, unackedOnly = true, afterId = 0, limit = 50 } = {}) {
+    const clauses = [];
+    const params = [];
+    if (unackedOnly) clauses.push('acked_at IS NULL');
+    if (repoPath) {
+      clauses.push('repo_path = ?');
+      params.push(canonicalPath(repoPath));
+    }
+    if (sessionKey) {
+      clauses.push('session_key = ?');
+      params.push(String(sessionKey));
+    }
+    if (waveId) {
+      clauses.push('wave_id = ?');
+      params.push(String(waveId));
+    }
+    if (jobId) {
+      clauses.push('job_id = ?');
+      params.push(String(jobId));
+    }
+    if (Number.isInteger(Number(afterId)) && Number(afterId) > 0) {
+      clauses.push('id > ?');
+      params.push(Number(afterId));
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const cap = Math.min(Math.max(Number(limit) || 50, 1), 200);
+    params.push(cap);
+    return this.db
+      .prepare(`SELECT * FROM crew_inbox ${where} ORDER BY id DESC LIMIT ?`)
+      .all(...params)
+      .map(mapInboxRow)
+      .reverse();
+  }
+
+  ackInbox({ ids, jobId, waveId, repoPath, sessionKey, upToId } = {}) {
+    const clauses = ['acked_at IS NULL'];
+    const params = [];
+    const cleanIds = Array.isArray(ids)
+      ? ids.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)
+      : [];
+    if (cleanIds.length > 0) {
+      clauses.push(`id IN (${cleanIds.map(() => '?').join(', ')})`);
+      params.push(...cleanIds);
+    }
+    if (jobId) {
+      clauses.push('job_id = ?');
+      params.push(String(jobId));
+    }
+    if (waveId) {
+      clauses.push('wave_id = ?');
+      params.push(String(waveId));
+    }
+    if (repoPath) {
+      clauses.push('repo_path = ?');
+      params.push(canonicalPath(repoPath));
+    }
+    if (sessionKey) {
+      clauses.push('session_key = ?');
+      params.push(String(sessionKey));
+    }
+    if (Number.isInteger(Number(upToId)) && Number(upToId) > 0) {
+      clauses.push('id <= ?');
+      params.push(Number(upToId));
+    }
+    if (clauses.length === 1) {
+      return { acked: 0 };
+    }
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare(`UPDATE crew_inbox SET acked_at = ? WHERE ${clauses.join(' AND ')}`)
+      .run(now, ...params);
+    return { acked: Number(res.changes ?? 0) };
+  }
+
+  hasInboxKindForWave(waveId, kind, sinceIso = null) {
+    if (!waveId || !kind) return false;
+    if (sinceIso) {
+      const row = this.db
+        .prepare('SELECT 1 FROM crew_inbox WHERE wave_id = ? AND kind = ? AND created_at >= ? LIMIT 1')
+        .get(String(waveId), String(kind), String(sinceIso));
+      return Boolean(row);
+    }
+    const row = this.db
+      .prepare('SELECT 1 FROM crew_inbox WHERE wave_id = ? AND kind = ? LIMIT 1')
+      .get(String(waveId), String(kind));
+    return Boolean(row);
+  }
+
+  pruneAckedInbox(maxAgeDays = 7) {
+    const days = Math.max(0, Number(maxAgeDays) || 0);
+    const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+    const res = this.db
+      .prepare('DELETE FROM crew_inbox WHERE acked_at IS NOT NULL AND acked_at <= ?')
+      .run(cutoff);
+    return Number(res.changes ?? 0);
   }
 
   close() {

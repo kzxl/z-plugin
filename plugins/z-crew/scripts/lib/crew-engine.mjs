@@ -6,6 +6,7 @@ import readline from 'node:readline';
 import { getDriver, listDrivers, mergeUsage, normalizeUsage, resolveMemberBinaryName, VALID_DRIVER_IDS } from './drivers.mjs';
 import { classifyFailure } from './error-classifier.mjs';
 import { runArtifactGc } from './gc.mjs';
+import { syncInboxHintFile } from './inbox.mjs';
 import { isCommandTrusted, loadRepoConfig, loadTrustStore, revokeRepoTrust, trustRepoCommands } from './repo-config.mjs';
 import { RefineryQueue } from './refinery.mjs';
 import { buildEnrichedContext } from './runtime-bridge.mjs';
@@ -33,7 +34,36 @@ import {
 
 const MEMBER_ID_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
 const VALID_PERMISSIONS = new Set(['read_only', 'auto_edit', 'full']);
+const VALID_ON_COMPLETE = new Set(['notify', 'enqueue_merge']);
+const VALID_AUTO_MERGE_STRATEGIES = new Set(['merge', 'squash']);
+const VALID_EARLY_EXIT_EVENTS = new Set(['awaiting_decision', 'failed']);
 const MAX_FALLBACK_HOPS = 3;
+
+function normalizeOnComplete(value) {
+  if (value === undefined || value === null || value === '') return 'notify';
+  const clean = String(value).trim();
+  if (!VALID_ON_COMPLETE.has(clean)) {
+    throw new Error(`Invalid onComplete '${clean}'. Expected 'notify' or 'enqueue_merge'.`);
+  }
+  return clean;
+}
+
+function normalizeAutoMergeStrategy(value) {
+  if (value === undefined || value === null || value === '') return 'merge';
+  const clean = String(value).trim();
+  if (!VALID_AUTO_MERGE_STRATEGIES.has(clean)) {
+    throw new Error(`Invalid mergeStrategy '${clean}'. Expected 'merge' or 'squash'.`);
+  }
+  return clean;
+}
+
+function isBossSettledJob(job) {
+  return (
+    Boolean(job) &&
+    ['completed', 'failed', 'merged', 'kept', 'cancelled', 'discarded'].includes(job.status) &&
+    !isTeamActive(job.team)
+  );
+}
 
 function makeJobId() {
   return `job-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
@@ -232,7 +262,10 @@ export class CrewEngine extends EventEmitter {
     this.teamTests = new Map();
     this.scheduler = new CrewScheduler(this);
     this.refinery = new RefineryQueue(this);
+    this.emittedMergeTerminal = new Set();
+    this.waveSettledFingerprints = new Set();
     this.stopping = false;
+    this.on('merge_queue_updated', (item) => this._handleMergeQueueTransition(item));
   }
 
   allocateWorktreeSlot(jobId) {
@@ -619,8 +652,10 @@ export class CrewEngine extends EventEmitter {
   }
 
   updateAndEmitJob(jobId, patch, expectedTeam) {
+    const prev = this.db.getJob(jobId);
     const updated = this.db.updateJob(jobId, patch, expectedTeam);
     if (!updated) return null;
+    this._handleJobTransition(prev, updated);
     this.emit('job_updated', updated);
     if (
       patch.status &&
@@ -629,6 +664,251 @@ export class CrewEngine extends EventEmitter {
       void this.listRoster(false).then((roster) => this.emit('roster_updated', roster));
     }
     return updated;
+  }
+
+  _flushInboxUpdate(entry) {
+    if (!entry) return null;
+    try {
+      syncInboxHintFile(this.db);
+    } catch {
+      // fail-open hint sync
+    }
+    this.emit('inbox_updated', entry);
+    return entry;
+  }
+
+  _handleMergeQueueTransition(item) {
+    if (!item || !['merged', 'conflict', 'failed'].includes(item.status)) return;
+    const dedupeKey = `${item.id}:${item.status}`;
+    if (this.emittedMergeTerminal.has(dedupeKey)) return;
+    this.emittedMergeTerminal.add(dedupeKey);
+    if (this.emittedMergeTerminal.size > 500) {
+      const first = this.emittedMergeTerminal.values().next().value;
+      this.emittedMergeTerminal.delete(first);
+    }
+    const job = this.db.getJob(item.jobId);
+    const kind =
+      item.status === 'merged'
+        ? 'merge_completed'
+        : item.status === 'conflict'
+          ? 'merge_conflict'
+          : 'merge_failed';
+    const commitShort = item.mergedCommit ? item.mergedCommit.slice(0, 8) : '';
+    const conflictText =
+      Array.isArray(item.conflictFiles) && item.conflictFiles.length > 0
+        ? `conflicts: ${item.conflictFiles.slice(0, 5).join(', ')}`
+        : '';
+    const summary =
+      kind === 'merge_completed'
+        ? `Merged into ${item.targetBranch}${commitShort ? ` (${commitShort})` : ''}${item.rebased ? ' after rebase' : ''}.`
+        : conflictText || item.errorMessage || `Merge ${item.status}.`;
+    try {
+      const entry = this.db.appendInboxEntry({
+        repoPath: job?.repoPath || item.repoPath,
+        sessionKey: job?.dispatchOpts?.sessionKey ?? null,
+        waveId: job?.waveId ?? null,
+        jobId: item.jobId,
+        mergeItemId: item.id,
+        kind,
+        title: job?.title || item.jobId,
+        summary,
+        data: {
+          status: item.status,
+          targetBranch: item.targetBranch,
+          mergedCommit: item.mergedCommit ?? null,
+          conflictFiles: item.conflictFiles ?? [],
+        },
+      });
+      this._flushInboxUpdate(entry);
+      if (job?.waveId && job.team?.kind !== 'root') {
+        this._maybeEmitWaveSettled(job);
+      }
+    } catch {
+      // fail-open inbox write
+    }
+  }
+
+  _handleJobTransition(prev, updated) {
+    if (!updated) return;
+    if (updated.team?.kind === 'review' || updated.team?.kind === 'preflight') return;
+
+    // 1. Decision requested (team awaiting_decision)
+    if (updated.team?.stage === 'awaiting_decision' && prev?.team?.stage !== 'awaiting_decision') {
+      const decision = updated.team.pendingDecision;
+      const entry = this.db.appendInboxEntry({
+        repoPath: updated.repoPath,
+        sessionKey: updated.dispatchOpts?.sessionKey ?? null,
+        waveId: updated.waveId ?? null,
+        jobId: updated.id,
+        kind: 'awaiting_decision',
+        title: updated.title,
+        summary: decision?.summary || updated.blockedReason || 'Decision required to continue team mission.',
+        decisionId: decision?.id ?? null,
+        data: {
+          stage: updated.team.stage,
+          decisionKind: decision?.kind ?? null,
+        },
+      });
+      this._flushInboxUpdate(entry);
+      return;
+    }
+
+    const isTeamRoot = updated.team?.kind === 'root';
+    const justBecameTeamReady =
+      isTeamRoot && updated.team.stage === 'ready' && updated.status === 'completed' && prev?.team?.stage !== 'ready';
+    const justSettled = isBossSettledJob(updated) && !isBossSettledJob(prev);
+
+    if (!justBecameTeamReady && !justSettled) return;
+    // Do not emit intermediate inbox entry for finalized/merged transitions (handled by Refinery or operator).
+    if (['merged', 'kept', 'discarded', 'cancelled'].includes(updated.status)) {
+      if (updated.waveId && !isTeamRoot) {
+        this._maybeEmitWaveSettled(updated);
+      }
+      return;
+    }
+
+    // 2. Auto-enqueue into Refinery when onComplete === 'enqueue_merge'
+    const wantsAutoMerge =
+      updated.dispatchOpts?.onComplete === 'enqueue_merge' &&
+      updated.isolation === 'worktree' &&
+      Boolean(updated.worktreePath) &&
+      Boolean(updated.branchName) &&
+      updated.status === 'completed' &&
+      (isTeamRoot ? updated.team.stage === 'ready' : !updated.verifyCommand || updated.verifyExitCode === 0);
+
+    if (wantsAutoMerge && !this.db.hasActiveMergeQueueItem(updated.id)) {
+      const strategy = normalizeAutoMergeStrategy(updated.dispatchOpts?.mergeStrategy);
+      const targetJobId = updated.id;
+      queueMicrotask(() => {
+        if (this.stopping) return;
+        try {
+          this.refinery.enqueue({ jobId: targetJobId, strategy });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          try {
+            const failEntry = this.db.appendInboxEntry({
+              repoPath: updated.repoPath,
+              sessionKey: updated.dispatchOpts?.sessionKey ?? null,
+              waveId: updated.waveId ?? null,
+              jobId: targetJobId,
+              kind: 'auto_merge_failed',
+              title: updated.title,
+              summary: `Auto-merge enqueue failed: ${msg}`,
+            });
+            this._flushInboxUpdate(failEntry);
+          } catch {
+            // ignore
+          }
+        }
+      });
+      return;
+    }
+
+    // 3. Emit durable completion / failure inbox entry
+    if (updated.status === 'completed') {
+      const verifyTag = updated.verifyCommand
+        ? updated.verifyExitCode === 0
+          ? 'verify=pass'
+          : `verify=${updated.verifyExitCode ?? 'pending'}`
+        : 'verify=skip';
+      const detail = updated.summary ? String(updated.summary).replace(/\s+/g, ' ').trim().slice(0, 160) : '';
+      const entry = this.db.appendInboxEntry({
+        repoPath: updated.repoPath,
+        sessionKey: updated.dispatchOpts?.sessionKey ?? null,
+        waveId: updated.waveId ?? null,
+        jobId: updated.id,
+        kind: 'job_completed',
+        title: updated.title,
+        summary: `${verifyTag}, files=${updated.changedFilesCount ?? 0}${detail ? ` — ${detail}` : ''}`,
+        data: {
+          status: updated.status,
+          verifyExitCode: updated.verifyExitCode,
+          changedFilesCount: updated.changedFilesCount ?? 0,
+        },
+      });
+      this._flushInboxUpdate(entry);
+    } else if (updated.status === 'failed') {
+      const reason = [updated.errorKind, updated.errorMessage].filter(Boolean).join(': ') || 'Job failed.';
+      const entry = this.db.appendInboxEntry({
+        repoPath: updated.repoPath,
+        sessionKey: updated.dispatchOpts?.sessionKey ?? null,
+        waveId: updated.waveId ?? null,
+        jobId: updated.id,
+        kind: 'job_failed',
+        title: updated.title,
+        summary: reason.slice(0, 260),
+        data: {
+          status: updated.status,
+          errorKind: updated.errorKind ?? null,
+          verifyExitCode: updated.verifyExitCode ?? null,
+        },
+      });
+      this._flushInboxUpdate(entry);
+    }
+
+    if (updated.waveId && !isTeamRoot) {
+      this._maybeEmitWaveSettled(updated);
+    }
+  }
+
+  _maybeEmitWaveSettled(triggerJob) {
+    const waveId = triggerJob?.waveId;
+    if (!waveId) return;
+    const waveJobs = this.db
+      .listJobsByWave(waveId)
+      .filter((j) => j.team?.kind !== 'review' && j.team?.kind !== 'preflight');
+    if (waveJobs.length < 2) return;
+    const isPendingAutoMerge = (j) =>
+      j.dispatchOpts?.onComplete === 'enqueue_merge' &&
+      j.isolation === 'worktree' &&
+      Boolean(j.worktreePath && j.branchName) &&
+      j.status === 'completed' &&
+      (j.team?.kind === 'root' ? j.team.stage === 'ready' : !j.verifyCommand || j.verifyExitCode === 0);
+    const allSettled = waveJobs.every(
+      (j) => isBossSettledJob(j) && !this.db.hasActiveMergeQueueItem(j.id) && !isPendingAutoMerge(j),
+    );
+    if (!allSettled) return;
+    const fp = `${waveId}:${waveJobs.map((j) => `${j.id}:${j.status}:${j.finishedAt ?? ''}:${j.mergedCommit ?? ''}`).sort().join('|')}`;
+    if (this.waveSettledFingerprints.has(fp)) return;
+    this.waveSettledFingerprints.add(fp);
+    if (this.waveSettledFingerprints.size > 200) {
+      const first = this.waveSettledFingerprints.values().next().value;
+      this.waveSettledFingerprints.delete(first);
+    }
+    const counts = {};
+    for (const j of waveJobs) {
+      counts[j.status] = (counts[j.status] ?? 0) + 1;
+    }
+    const summary = Object.entries(counts)
+      .map(([k, v]) => `${v} ${k}`)
+      .join(', ');
+    const entry = this.db.appendInboxEntry({
+      repoPath: triggerJob.repoPath,
+      sessionKey: triggerJob.dispatchOpts?.sessionKey ?? null,
+      waveId,
+      jobId: null,
+      kind: 'wave_settled',
+      title: triggerJob.parentTitle || `Wave ${waveId}`,
+      summary: `${waveJobs.length} slices settled (${summary}).`,
+      data: { counts, total: waveJobs.length },
+    });
+    this._flushInboxUpdate(entry);
+  }
+
+  listInbox(filter = {}) {
+    return this.db.listInbox(filter);
+  }
+
+  ackInbox(filter = {}) {
+    const result = this.db.ackInbox(filter);
+    if (result.acked > 0) {
+      try {
+        syncInboxHintFile(this.db);
+      } catch {
+        // ignore hint write error
+      }
+    }
+    return result;
   }
 
   async applyMemberCooldown(memberId, cooldownSec, reason) {
@@ -804,6 +1084,12 @@ export class CrewEngine extends EventEmitter {
     const failoverOnIdle = Boolean(input.failoverOnIdle);
     const allowOverlap = Boolean(input.allowOverlap);
     const enrichBrief = Boolean(input.enrichBrief ?? repoCfg.config?.enrichBrief ?? false);
+    const onComplete = normalizeOnComplete(input.onComplete);
+    const mergeStrategy = normalizeAutoMergeStrategy(input.mergeStrategy);
+    const sessionKey =
+      typeof input.sessionKey === 'string' && input.sessionKey.trim()
+        ? input.sessionKey.trim().slice(0, 120)
+        : null;
 
     const roster = await this.listRoster(false);
     const rosterById = new Map(roster.map((m) => [m.id, m]));
@@ -816,6 +1102,9 @@ export class CrewEngine extends EventEmitter {
       failoverOnIdle,
       allowOverlap,
       enrichBrief,
+      onComplete,
+      mergeStrategy,
+      sessionKey,
       modelOverride: input.model?.trim() || null,
       baseBranch: input.baseBranch ?? null,
       excludeIds,
@@ -1061,6 +1350,9 @@ export class CrewEngine extends EventEmitter {
         queuePriority: slice.queuePriority,
         allowOverlap: input.allowOverlap !== undefined ? Boolean(input.allowOverlap) || item.allowOverlap : item.allowOverlap,
         enrichBrief: slice.enrichBrief !== undefined ? slice.enrichBrief : input.enrichBrief,
+        onComplete: slice.onComplete !== undefined ? slice.onComplete : input.onComplete,
+        mergeStrategy: slice.mergeStrategy !== undefined ? slice.mergeStrategy : input.mergeStrategy,
+        sessionKey: slice.sessionKey !== undefined ? slice.sessionKey : input.sessionKey,
         timeoutSec: slice.timeoutSec ?? input.timeoutSec,
         idleTimeoutSec: slice.idleTimeoutSec ?? input.idleTimeoutSec,
         idleTimeoutMs: slice.idleTimeoutMs ?? input.idleTimeoutMs,
@@ -1301,6 +1593,9 @@ export class CrewEngine extends EventEmitter {
       throw new Error(`Cannot resume job ${jobId}.`);
     }
     this.emitAndStoreEvent(jobId, 'status', teamHandoff ? 'Review findings handed back to the editor.' : 'Resuming job with follow-up feedback');
+    if (!teamHandoff) {
+      this.ackInbox({ jobId });
+    }
     this.scheduler.kick();
 
     return updated;
@@ -1905,6 +2200,7 @@ export class CrewEngine extends EventEmitter {
       if (input.action === 'discard') {
         await discardWorktree(job.repoPath, job.worktreePath, job.branchName, true);
         this.emitAndStoreEvent(jobId, 'status', `Discarded worktree and branch ${job.branchName}`);
+        this.ackInbox({ jobId });
         return this.updateAndEmitJob(jobId, {
           status: 'discarded',
           finishedAt: job.finishedAt ?? new Date().toISOString(),
@@ -1972,6 +2268,7 @@ export class CrewEngine extends EventEmitter {
         'status',
         `${strategy === 'squash' ? 'Squashed' : 'Merged'} ${job.branchName} into ${targetBranch} (${mergeRes.mergedCommit.slice(0, 8)})`,
       );
+      this.ackInbox({ jobId });
       const updated = this.updateAndEmitJob(
         jobId,
         {
@@ -2041,6 +2338,7 @@ export class CrewEngine extends EventEmitter {
   }
 
   decideTeam(jobId, input) {
+    this.ackInbox({ jobId });
     return decideTeam(this, jobId, input);
   }
 
@@ -2095,12 +2393,31 @@ export class CrewEngine extends EventEmitter {
         recovered.push(updated);
       }
     }
+    try {
+      syncInboxHintFile(this.db);
+    } catch {
+      // fail-open hint sync
+    }
     return recovered;
   }
 
-  async waitForJobs({ jobIds, waveId, mode = 'all', timeoutSec = 120, timeoutMs } = {}) {
+  async waitForJobs({ jobIds, waveId, mode = 'all', timeoutSec = 120, timeoutMs, earlyExitOn } = {}) {
     if (mode !== 'all' && mode !== 'any') {
       throw new Error("mode must be 'all' or 'any'.");
+    }
+    let earlyExitEvents = ['awaiting_decision'];
+    if (earlyExitOn !== undefined) {
+      if (!Array.isArray(earlyExitOn)) {
+        throw new Error("earlyExitOn must be an array containing 'awaiting_decision' and/or 'failed'.");
+      }
+      earlyExitEvents = [];
+      for (const raw of earlyExitOn) {
+        const clean = String(raw || '').trim();
+        if (!VALID_EARLY_EXIT_EVENTS.has(clean)) {
+          throw new Error(`Invalid earlyExitOn event '${clean}'. Allowed: awaiting_decision, failed.`);
+        }
+        if (!earlyExitEvents.includes(clean)) earlyExitEvents.push(clean);
+      }
     }
     let ids = Array.isArray(jobIds)
       ? Array.from(new Set(jobIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim())))
@@ -2118,15 +2435,47 @@ export class CrewEngine extends EventEmitter {
         (['completed', 'failed', 'merged', 'kept', 'cancelled', 'discarded'].includes(job.status) &&
           !isTeamActive(job.team)));
 
-    const snapshot = () => ids.map((id) => this.db.getJob(id)).filter(Boolean);
-    const isDone = (list) => {
-      if (list.length === 0) return true;
-      return mode === 'any' ? list.some(isSettled) : list.length === ids.length && list.every(isSettled);
+    const earlySet = new Set(earlyExitEvents);
+    const getEarlyExitMatch = (job) => {
+      if (!job) return null;
+      if (earlySet.has('awaiting_decision') && job.team?.stage === 'awaiting_decision') return 'awaiting_decision';
+      if (earlySet.has('failed') && job.status === 'failed' && !isTeamActive(job.team)) return 'failed';
+      return null;
     };
 
-    const formatResult = (list, timedOut) => ({
+    const snapshot = () => ids.map((id) => this.db.getJob(id)).filter(Boolean);
+    const evaluateDone = (list) => {
+      if (list.length === 0) return { done: true, earlyExit: false, earlyExitJobIds: [], earlyExitReason: null };
+      if (mode === 'any') {
+        return { done: list.some(isSettled), earlyExit: false, earlyExitJobIds: [], earlyExitReason: null };
+      }
+      if (list.length === ids.length && list.every(isSettled)) {
+        return { done: true, earlyExit: false, earlyExitJobIds: [], earlyExitReason: null };
+      }
+      if (earlySet.size > 0) {
+        const hits = [];
+        let reason = null;
+        for (const job of list) {
+          const match = getEarlyExitMatch(job);
+          if (match) {
+            hits.push(job.id);
+            if (!reason) reason = match;
+          }
+        }
+        if (hits.length > 0) {
+          return { done: true, earlyExit: true, earlyExitJobIds: hits, earlyExitReason: reason };
+        }
+      }
+      return { done: false, earlyExit: false, earlyExitJobIds: [], earlyExitReason: null };
+    };
+
+    const formatResult = (list, timedOut, exitInfo = { earlyExit: false, earlyExitJobIds: [], earlyExitReason: null }) => ({
       settled: !timedOut,
       timedOut,
+      earlyExit: Boolean(exitInfo.earlyExit),
+      ...(exitInfo.earlyExit
+        ? { earlyExitJobIds: exitInfo.earlyExitJobIds, earlyExitReason: exitInfo.earlyExitReason }
+        : {}),
       mode,
       waveId: waveId ?? null,
       jobs: list.map((job) => ({
@@ -2145,7 +2494,8 @@ export class CrewEngine extends EventEmitter {
     });
 
     const initial = snapshot();
-    if (isDone(initial)) return formatResult(initial, false);
+    const initialState = evaluateDone(initial);
+    if (initialState.done) return formatResult(initial, false, initialState);
 
     const waitMs =
       typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
@@ -2155,21 +2505,23 @@ export class CrewEngine extends EventEmitter {
 
     return new Promise((resolve) => {
       let finished = false;
-      const done = (timedOut) => {
+      const done = (timedOut, exitInfo) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
         this.removeListener('job_updated', onUpdate);
-        resolve(formatResult(snapshot(), timedOut));
+        resolve(formatResult(snapshot(), timedOut, exitInfo));
       };
       const onUpdate = (updatedJob) => {
         if (!updatedJob || !targetSet.has(updatedJob.id)) return;
-        if (isDone(snapshot())) done(false);
+        const st = evaluateDone(snapshot());
+        if (st.done) done(false, st);
       };
-      const timer = setTimeout(() => done(true), waitMs);
+      const timer = setTimeout(() => done(true, { earlyExit: false }), waitMs);
       timer.unref?.();
       this.on('job_updated', onUpdate);
-      if (isDone(snapshot())) done(false);
+      const recheck = evaluateDone(snapshot());
+      if (recheck.done) done(false, recheck);
     });
   }
 
