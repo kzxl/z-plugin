@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.21.0 (2026-12-24)
+
+- **Z-Crew Proactive Cross-IDE Delivery**: Replaced passive `zcrew_wait` polling loops with a 4-pillar host-agnostic delivery architecture:
+  - **Auto-merge policy (`onComplete: "enqueue_merge"`)**: Verified worktree and team-ready jobs automatically enqueue into the Refinery serial merge queue (`mergeStrategy: "merge" | "squash"`), eliminating redundant boss wakeups.
+  - **Durable Completion Inbox (`crew_inbox` + `inbox-hint.json`)**: Persists `job_completed`, `job_failed`, `awaiting_decision`, `wave_settled`, `merge_completed`, `merge_conflict`, `merge_failed`, and `auto_merge_failed` transitions in SQLite with deduplication, atomic `<dataDir>/inbox-hint.json` mirroring (`<2ms` idle reads), `GET /api/inbox`, `POST /api/inbox/ack`, GC pruning for acked entries, and the 19th MCP tool `zcrew_inbox`.
+  - **Shared MCP Stdio Push Transport (`packages/z-runtime/src/mcp-stdio.mjs`)**: Added `sendNotification`, client-aware `experimental` capability negotiation, `resources/subscribe` / `resources/unsubscribe`, and `ctx.sendProgress` (`notifications/progress`) synced across all plugins.
+  - **Adaptive Multi-Channel Delivery (`mcp-server.mjs` + `cli.mjs watch` + `crew-hook.mjs`)**: Session-scoped lazy SSE push bridge with opt-in Claude Code Channel (`notifications/claude/channel`, `ZCREW_CHANNEL=1` or Claude client), MCP resources (`zcrew://inbox`, `zcrew://jobs/{id}`, `zcrew://waves/{id}`), `_pendingInbox` piggyback (object responses) and banner block (array responses), progress-enabled `zcrew_wait` with `earlyExitOn`, SSE-backed `cli.mjs watch` for Antigravity Reactive Wakeup, and zero-overhead cross-IDE hooks (`SessionStart`, `PostToolUse`, `Stop`) for Antigravity, Claude Code, ZCode, and Cursor.
+  - **Ordering & Session Isolation Fixes**: Persisted inbox transitions and synced `inbox-hint.json` before emitting `job_updated`, and prioritized explicit `ZCREW_SESSION_KEY` over ambient host session env vars so concurrent IDE windows sharing port `4789` never leak notifications across sessions.
+
 ## 1.20.0 (2026-12-22)
 
 - **Z-Crew HQ for Windows**: Launch the English Mission Control dashboard with `npm run hq:windows`. The dashboard prioritizes decisions, blockers, and merge approvals, shows mission progress, and puts the Details and Agents panels side by side with the workflow.
