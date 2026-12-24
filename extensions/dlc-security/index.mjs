@@ -36,7 +36,7 @@ export function activateDlc(zruntime) {
   if (zruntime.eventBus) {
     zruntime.eventBus.emit('dlc:activated', {
       id: 'dlc-security',
-      version: '1.21.0',
+      version: '1.21.1',
       ruleCount: Object.keys(rules).length,
       synonymCount: Object.keys(synonyms).length
     });
@@ -46,7 +46,7 @@ export function activateDlc(zruntime) {
 
 export default {
   id: 'dlc-security',
-  version: '1.21.0',
+  version: '1.21.1',
   rules,
   synonyms,
   concepts,

@@ -17,7 +17,7 @@ import { formatInboxBanner, readInboxHintFile } from './lib/inbox.mjs';
 import { rpcError, startMcpServer, textResult } from './lib/mcp-stdio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-let pluginMeta = { name: 'z-crew', version: '1.21.0' };
+let pluginMeta = { name: 'z-crew', version: '1.21.1' };
 try {
   const metaPath = path.resolve(__dirname, '..', 'plugin.json');
   if (fs.existsSync(metaPath)) {
@@ -60,7 +60,7 @@ async function apiFetch(route, init) {
 }
 
 const expectedDataDir = resolveDefaultDataDir();
-const expectedVersion = pluginMeta.version || '1.21.0';
+const expectedVersion = pluginMeta.version || '1.21.1';
 const existingHealth = await isDaemonHealthy(baseUrl);
 if (!existingHealth) {
   ownedDb = new CrewDb(expectedDataDir);
@@ -991,7 +991,7 @@ const resources = {
 
 mcpHandle = startMcpServer({
   name: pluginMeta.name || 'z-crew',
-  version: pluginMeta.version || '1.21.0',
+  version: pluginMeta.version || '1.21.1',
   tools: TOOLS,
   callTool,
   resources,

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.21.1 (2026-12-24)
+
+- **Standardized GitHub Source Management Rules** (#8, #9):
+  - Added disclosed SSOT reference `plugins/z-gate/skills/z-gate/references/github-workflow.md` defining scope/stop conditions, a 6-stage decision table (Issue -> Branch -> Docs sync -> PR -> Merge -> Tag/Release), an ordered checklist, and a `R_PROOF` reporting contract.
+  - Added a compact always-on pointer in `plugins/z-gate/rules/AGENTS.md` (total 7-plugin `rules/AGENTS.md` budget: `7,318 / 7,500 B`).
+  - Enriched `R_GIT` and `R_VER` in `plugins/z-mind/scripts/lib/rules.mjs` in place (`github`, `pr`, `issue`, `changelog`, `docs`, `github-release` tags; exact 54 core rules preserved).
+  - Aligned `z-gate`, `pre-release-checklist` (added gate #6: Docs, Manifests & GitHub Release), `feature-implementation`, and `hotfix` skills to reference the single SSOT.
+  - Pinned the disclosed reference pointer and `github` tag lookup in `test/standardize-test.mjs` and `test/mind-test.mjs`.
+
 ## 1.21.0 (2026-12-24)
 
 - **Z-Crew Proactive Cross-IDE Delivery**: Replaced passive `zcrew_wait` polling loops with a 4-pillar host-agnostic delivery architecture:

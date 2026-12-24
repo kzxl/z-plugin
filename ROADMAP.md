@@ -1,6 +1,6 @@
 # z-plugin Roadmap
 
-Current release: **v1.21.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
+Current release: **v1.21.1**. Every milestone below is grounded in measured repository benchmarks and test gates.
 
 ---
 
@@ -24,6 +24,12 @@ Current release: **v1.21.0**. Every milestone below is grounded in measured repo
 - **Visual regression CSSOM-lite**: density / focal / overflow + bounded `<style>` computed-style hints (no headless browser required).
 - **Ledger calibrate apply**: dashboard hints + `--apply` write path; deterministic fixture coverage.
 - **Vector readiness gate**: `npm run measure:vector` records corpus size / paraphrase signal into `bench/VECTOR-INDEX.md` before any ONNX work.
+
+---
+
+## Shipped in v1.21.1
+
+- **GitHub Source Management Standardization (#8, #9)**: Added disclosed SSOT `plugins/z-gate/skills/z-gate/references/github-workflow.md`, compact pointer in `z-gate/rules/AGENTS.md` (`7,318 / 7,500 B`), enriched `R_GIT` & `R_VER` in `z-mind`, aligned `z-gate`/`pre-release-checklist`/`feature-implementation`/`hotfix` skills, and pinned assertions in `standardize-test.mjs` & `mind-test.mjs`.
 
 ---
 
