@@ -61,5 +61,6 @@ Follow red-green-refactor TDD: test only at seams pre-agreed with the user, one 
    git commit -m "feat(<domain>): implement <feature_name>"
    ```
    Then record the lesson via `zbrain_harvest(lesson: "[Feature: <Name>] | [Constraint / Edge Case] | [Pattern & Reusable Asset Applied]", tags: ["<domain>", "pattern"])`.
+   - When `origin` is GitHub, update affected docs/`CHANGELOG.md` and follow `z-gate/references/github-workflow.md` (Issue -> PR with `Closes #<id>` & empirical proof -> merge before releasing).
 
 **Done when** no caller breaks, build and tests exit `0`, the commit exists, and harvest ran.

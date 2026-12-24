@@ -61,6 +61,12 @@ ok(reactRules.some(r => r.code === "R_REACT"), "react tag matches R_REACT");
 const antiSlopRules = queryRules("anti-slop");
 ok(antiSlopRules.some(r => r.code === "R_ANTI_SLOP"), "anti-slop tag matches R_ANTI_SLOP");
 
+const githubRules = queryRules("github");
+ok(
+  githubRules.some(r => r.code === "R_GIT") && githubRules.some(r => r.code === "R_VER"),
+  "github tag matches R_GIT and R_VER"
+);
+
 console.log("z-mind: invariant audit checks");
 const passingPlan = auditPlan(`
 feat(auth): add OAuth2 refresh token rotation

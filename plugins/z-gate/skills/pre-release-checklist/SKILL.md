@@ -16,6 +16,7 @@ Run or inspect each gate and record concrete evidence (exit codes, counts, findi
 3. **Automated Tests (`run`):** Full unit and integration test suites pass (`exit 0`, `0 failed`).
 4. **Database & Migrations:** Forward migration scripts verified; backward rollback path documented; no destructive `DROP` without quarantine.
 5. **Dependencies & Config (`R_PKG`):** Zero hardcoded local drive paths, zero committed secrets/`.env`, and release version/tag consistency verified.
+6. **Docs, Manifests & GitHub Release (`R_GIT`, `R_VER`):** Verify `CHANGELOG.md`, `ROADMAP.md`, `README*`, and synced manifests/versions match the target release; on GitHub-hosted repos, confirm the PR is merged into the default branch with `Closes #<id>` and follow `z-gate/references/github-workflow.md` for annotated `vX.Y.Z` tag and `gh release create`.
 
 ## 2. Output Format
 

@@ -14,4 +14,5 @@ Z-GATE IS ACTIVE.
 - PreToolUse enforces targeted staging (blocks `git add -A`/`.`), secret guards (blocks `.env` reads/dumps), and Windows `Get-ChildItem -Hidden`.
 - Commit atomically in the repo's format (`.project-rule.md` or recent `git log`; fallback Conventional Commits), without subjective self-praise (`R_PROOF`).
 - Read `z-gate/references/safe-credentials.md` for silent checks/masked prompts, and `z-gate/references/partial-staging.md` when files hold unrelated user edits.
+- For GitHub-hosted repos (issue, branch, docs sync, PR, merge, or tag/release), read `z-gate/references/github-workflow.md` before pushing, opening a PR, or releasing (`R_VER`).
 <!-- z-gate:end -->

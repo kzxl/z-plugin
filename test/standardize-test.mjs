@@ -75,6 +75,7 @@ assert.ok(totalRuleBytes <= 7500, `Total plugins/*/rules/AGENTS.md size (${total
 
 const disclosedDocs = [
   "plugins/z-gate/skills/z-gate/references/safe-credentials.md",
+  "plugins/z-gate/skills/z-gate/references/github-workflow.md",
   "plugins/z-brain/skills/z-distill/SKILL.md",
   "plugins/z-brain/skills/z-distill/references/cli-skill-template.md",
   "plugins/z-brain/skills/z-brain/references/diagnostics.md",
@@ -83,6 +84,7 @@ const disclosedDocs = [
 for (const rel of disclosedDocs) {
   assert.ok(fs.existsSync(path.join(root, rel)), `${rel} exists on disk`);
 }
+assert.ok(rulesByPlugin["z-gate"].includes("github-workflow.md"), "z-gate/rules/AGENTS.md points to github-workflow.md");
 
 const installPs1 = fs.readFileSync(path.join(root, "install.ps1"), "utf8");
 assert.ok(installPs1.includes("ZCode") && installPs1.includes("[Read, Bash]"), "install.ps1 adapts Antigravity subagent frontmatter for ZCode compatibility");

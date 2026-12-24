@@ -276,9 +276,12 @@ export const ENGINEERING_RULES = {
       "git",
       "commit",
       "conventional-commits",
-      "atomic"
+      "atomic",
+      "github",
+      "pr",
+      "issue"
     ],
-    "summary": "Git & Commit Discipline: Atomic commits ONLY (1 feature/fix = 1 commit). Strictly follow Conventional Commits: <type>(<scope>): <subject>. Never bundle multiple independent controls/features into mega-commits. Keep documentation, refactoring, and releases isolated from functional feature commits."
+    "summary": "Git & Commit Discipline: Targeted staging and atomic Conventional Commits ONLY (1 feature/fix = 1 commit, <type>(<scope>): <subject>, docs/refactors/releases isolated). On GitHub-hosted repos, follow z-gate/references/github-workflow.md: Issue-linked branch, docs/manifest sync, PR with Closes #<id> and CI-parity empirical proof, and clean merge before release."
   },
   "R_ACT": {
     "title": "Action-First Cognitive Ergonomics",
@@ -568,9 +571,13 @@ export const ENGINEERING_RULES = {
       "versioning",
       "semver",
       "release",
-      "git-tag"
+      "git-tag",
+      "changelog",
+      "docs",
+      "github",
+      "github-release"
     ],
-    "summary": "Semantic Versioning & Release Governance: Strict SemVer 2.0.0 (MAJOR.MINOR.PATCH.REVISION). SSoT in Directory.Build.props / package.json. Git tag format 'vX.Y.Z'. Atomic 'chore(release): bump version to x.y.z' commits. Non-destructive forward-only rollback protocol (never reuse released version numbers, yank/deprecate poisoned artifacts, increment patch/minor for revert commits). Refer to standards/universal/versioning-and-release-standards.md."
+    "summary": "Semantic Versioning & Release Governance: Strict SemVer 2.0.0 (MAJOR.MINOR.PATCH.REVISION) with SSoT in Directory.Build.props / package.json. Synchronize CHANGELOG.md, ROADMAP.md, README*, and manifests before atomic 'chore(release): bump vX.Y.Z ...' commits. Tag merged default-branch commits with annotated 'vX.Y.Z' and publish via 'gh release create' on GitHub-hosted repos (z-gate/references/github-workflow.md). Forward-only rollback: never move or reuse released versions/tags."
   },
   "R_RUST": {
     "title": "Rust Zero-Cost & Safety Standards",
