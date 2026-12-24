@@ -20,7 +20,7 @@ function loadPluginVersion() {
   } catch {
     // use fallback version
   }
-  return '1.21.0';
+  return '1.21.1';
 }
 
 function sendJson(res, status, body) {
