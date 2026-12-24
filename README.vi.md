@@ -292,6 +292,19 @@ z-plugin wiki view --serve --open
 
 ---
 
+## Z-Crew Office (giao diện web)
+
+Daemon z-crew phục vụ một văn phòng isometric tại `http://127.0.0.1:4789/` (chạy `node plugins/z-crew/scripts/cli.mjs serve`, hoặc để MCP server z-crew tự khởi động). Mỗi đồ vật thể hiện trạng thái thật: màn hình sáng là nhiệm vụ đang chạy, thùng hàng trong khu bốc dỡ là nhánh chờ merge, băng chuyền cạnh cửa là merge queue, bàn tròn là nơi team làm chung một nhiệm vụ.
+
+![Z-Crew Office](docs/assets/z-crew-office-demo.png)
+
+- **Thao tác ngay trên sàn:** merge, đưa vào queue hoặc bỏ nhánh; dừng nhiệm vụ; gửi lại kèm góp ý; trả lời quyết định của team (phản biện trước khi làm, tranh luận review, sửa lặp vòng).
+- **Quản lý đội:** tuyển, sửa, cho nghỉ agent, đánh thức agent đang cooldown, điểm danh để kiểm tra từng CLI.
+- **Theo dõi:** hộp thư có số tin chưa đọc, âm thanh và thông báo desktop (tùy chọn), badge trên favicon, báo cáo tuần dạng PNG.
+- **Đội lớn:** chia phòng theo role, zoom và kéo với mini-map, bảng lệnh `Ctrl+K`, phím tắt `J`/`K`/`M`/`D`/`Esc`.
+
+Dashboard cũ vẫn mở được tại `/classic`.
+
 ## Z-Crew HQ cho Windows
 
 Chạy `npm run hq:windows` từ thư mục gốc repo để mở Mission Control trong cửa sổ riêng. Dashboard ưu tiên các nhiệm vụ cần quyết định, đang bị chặn, gặp lỗi hoặc chờ duyệt merge. Phần tổng quan hiển thị tiến độ, nhánh đích và thao tác tiếp theo.

@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { CrewDb } from '../scripts/lib/db.mjs';
 import { CrewEngine } from '../scripts/lib/crew-engine.mjs';
@@ -355,8 +355,33 @@ try {
       const health = await (await fetch(`${srv.url}/api/health`)).json();
       check(health.ok && health.service === 'z-crew', 'HTTP /api/health responds ok');
 
-      const uiHtml = await (await fetch(`${srv.url}/`)).text();
-      check(uiHtml.includes('Z-Crew Tactical HQ'), 'Web UI serves index.html');
+      const officeHtml = await (await fetch(`${srv.url}/`)).text();
+      check(
+        officeHtml.includes('id="stage"') && officeHtml.includes('id="palette"') && officeHtml.includes('src="/next/next.mjs"') && officeHtml.includes('href="/classic"'),
+        'Web UI serves the office view at / with a link to the classic view',
+      );
+      const officeJs = await (await fetch(`${srv.url}/next/next.mjs`)).text();
+      const sceneJs = await (await fetch(`${srv.url}/next/scene.mjs`)).text();
+      check(
+        officeJs.includes("from './scene.mjs'") && officeJs.includes('/decide') && officeJs.includes('/api/merge-queue') && officeJs.includes('/api/inbox') && sceneJs.includes('export function buildScene'),
+        'Office view modules are served and wired to decide, merge queue and inbox APIs',
+      );
+      const { buildScene } = await import(pathToFileURL(path.resolve(__dirname, '..', 'public', 'next', 'scene.mjs')).href);
+      const officeScene = buildScene({
+        agents: [{ id: 'a', driver: 'claude-cli', color: 'red', key: 'ready', level: 3, wave: true }, { id: 'b', driver: 'codex-cli', color: 'blue', key: 'cooldown', level: 1 }],
+        crates: [{ id: 'j1', color: 'red', files: 2, safety: 'safe' }], tickets: [{ color: 'red' }], running: 0, queued: 1,
+        stats: { bars: Array.from({ length: 24 }, () => ({ good: 1, bad: 0 })), caption: '24h' }, merges: 12,
+        team: { seats: [{ id: 'a', driver: 'claude-cli', color: 'red', key: 'ready', level: 1 }], id: 'root-1', waiting: true },
+        conveyor: [{ jobId: 'q1', status: 'merging', color: 'red' }, { jobId: 'q2', status: 'conflict', color: 'blue' }],
+        mail: 3, star: { name: 'a', color: 'red', caption: '3 wins' }, weather: 'rain',
+      });
+      check(
+        !/NaN|undefined/.test(officeScene.svg) && officeScene.svg.includes('class="rain"') && officeScene.svg.includes('data-mail') &&
+          officeScene.svg.includes('class="frame-t"') && officeScene.svg.includes('table waiting') && Object.keys(officeScene.world.beltAt).join() === 'q1,q2',
+        'Office scene renders belt, mailbox, star frame, weather and decision table without invalid coordinates',
+      );
+      const uiHtml = await (await fetch(`${srv.url}/classic`)).text();
+      check(uiHtml.includes('Z-Crew Tactical HQ'), 'Web UI serves the classic index.html at /classic');
       check(
         uiHtml.includes('commandFloor') &&
           uiHtml.includes('questTracker') &&

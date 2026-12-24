@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Z-Crew HQ</title>
+  <link id="icon" rel="icon" href="data:,">
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/next/next.css">
+  <script type="module" src="/next/next.mjs"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 21 7v10l-9 5-9-5V7l9-5Z"/><circle cx="12" cy="12" r="3"/></svg>
+      <span>Z-Crew HQ</span>
+    </div>
+    <span id="live" class="live" role="status">Connecting</span>
+    <nav>
+      <button type="button" id="open-palette" class="search">Search <kbd>Ctrl K</kbd></button>
+      <button type="button" id="inbox">Inbox</button>
+      <button type="button" id="sound" aria-pressed="false">Sounds</button>
+      <button type="button" id="alerts" aria-pressed="false">Alerts</button>
+      <button type="button" id="theme" title="Change lighting">Auto</button>
+      <a href="/classic">Classic view</a>
+    </nav>
+  </header>
+
+  <main>
+    <section id="stage" class="stage" tabindex="0" aria-label="Crew floor. Plus and minus zoom, arrow keys pan, zero resets.">
+      <nav id="rooms" class="rooms" aria-label="Rooms" hidden></nav>
+      <div id="room" class="room">
+        <div id="art" class="art" aria-hidden="true"></div>
+        <svg id="fx" class="fx" aria-hidden="true"></svg>
+        <div id="tags" class="tags"></div>
+      </div>
+      <div class="cam" role="group" aria-label="Zoom">
+        <button type="button" id="zoom-out" aria-label="Zoom out" disabled>−</button>
+        <button type="button" id="zoom-fit" disabled>Fit</button>
+        <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+      </div>
+      <div id="minimap" class="minimap" aria-hidden="true" hidden><div id="mm-art"></div><div id="mm-view" class="mm-view"></div></div>
+    </section>
+
+    <aside class="side" aria-label="Missions">
+      <div id="panel" class="panel" tabindex="-1" aria-busy="true"><p class="note">Loading the crew…</p></div>
+      <form id="order" class="order">
+        <label for="prompt" class="sr">Mission</label>
+        <textarea id="prompt" rows="2" required placeholder="Describe a mission for the crew"></textarea>
+        <div class="order-row">
+          <label for="target" class="sr">Assign to</label>
+          <select id="target"></select>
+          <label for="isolation" class="sr">Isolation</label>
+          <select id="isolation"><option value="worktree">Own worktree</option><option value="direct">Direct in repo</option></select>
+        </div>
+        <div class="order-row deploy-row">
+          <label for="repo" class="sr">Repository path</label>
+          <input id="repo" list="repos" required placeholder="Repository path" autocomplete="off">
+          <datalist id="repos"></datalist>
+          <span id="grip" class="grip" draggable="true" title="Drag onto a robot to give it this mission" aria-hidden="true"></span>
+          <button type="submit" id="deploy" class="go">Deploy</button>
+        </div>
+        <p id="order-note" class="note" role="status" hidden></p>
+      </form>
+    </aside>
+  </main>
+
+  <dialog id="palette" class="palette" aria-label="Command palette">
+    <input id="pal-q" type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" placeholder="Jump to an agent, a mission or a command" autocomplete="off">
+    <ul id="pal-list" role="listbox" aria-label="Results"></ul>
+  </dialog>
+</body>
+</html>

@@ -283,6 +283,19 @@ z-plugin wiki view --serve --open
 
 ---
 
+## Z-Crew Office (web UI)
+
+The z-crew daemon serves an isometric office at `http://127.0.0.1:4789/` (start it with `node plugins/z-crew/scripts/cli.mjs serve`, or let the z-crew MCP server boot it). Every object shows live state: lit monitors are running missions, crates in the bay are branches ready to merge, the belt by the door is the merge queue, and the round table seats a team mission.
+
+![Z-Crew Office](docs/assets/z-crew-office-demo.png)
+
+- **Act from the floor:** merge, queue, or discard branches; stop a mission; send it back with notes; answer team decisions (pre-flight challenge, review dispute, repair thrashing).
+- **Run the crew:** recruit, edit, or remove agents, wake one from cooldown, and run a roll call that checks every CLI.
+- **Stay informed:** inbox tray with unread count, optional sounds and desktop alerts, a favicon badge, and a weekly report PNG.
+- **Scale:** rooms per role for large crews, zoom and pan with a mini-map, `Ctrl+K` command palette, and `J`/`K`/`M`/`D`/`Esc` shortcuts.
+
+The previous dashboard stays available at `/classic`.
+
 ## Z-Crew HQ for Windows
 
 Run `npm run hq:windows` from the repository root to open Mission Control in its own window. The dashboard puts decisions, blockers, failed missions, and merge approvals first. The mission overview shows progress, the target branch, and the next action.
