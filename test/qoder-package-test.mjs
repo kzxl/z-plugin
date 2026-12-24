@@ -12,7 +12,22 @@ const archive = path.join(root, 'dist', `z-plugin-qoder-${meta.version}.zip`);
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'qoder-package-test-'));
 const unpacked = path.join(temp, 'plugin');
 const workspace = path.join(temp, 'workspace');
+// Read entry names from the ZIP central directory so separators are checked as stored, not as the extractor normalizes them.
+function zipEntryNames(file) {
+  const buf = fs.readFileSync(file), end = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06])), names = [];
+  assert(end >= 0, 'ZIP end of central directory found');
+  for (let n = buf.readUInt16LE(end + 10), at = buf.readUInt32LE(end + 16); n > 0; n--) {
+    assert.equal(buf.readUInt32LE(at), 0x02014b50, 'ZIP central directory entry');
+    const nameLen = buf.readUInt16LE(at + 28), extra = buf.readUInt16LE(at + 30), comment = buf.readUInt16LE(at + 32);
+    names.push(buf.toString('utf8', at + 46, at + 46 + nameLen));
+    at += 46 + nameLen + extra + comment;
+  }
+  return names;
+}
 try {
+  const entries = zipEntryNames(archive);
+  assert(entries.includes('.qoder-plugin/plugin.json'), 'ZIP stores the Qoder manifest at .qoder-plugin/plugin.json');
+  assert(!entries.some(name => name.includes('\\')), 'ZIP entry names use forward slashes');
   fs.mkdirSync(workspace);
   fs.writeFileSync(path.join(workspace, 'sample.mjs'), 'export function qoderFixture() { return 42; }\n');
   if (process.platform === 'win32') {
