@@ -1,6 +1,6 @@
 # z-plugin Roadmap
 
-Current release: **v1.21.1**. Every milestone below is grounded in measured repository benchmarks and test gates.
+Current release: **v1.22.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
 
 ---
 
@@ -24,6 +24,12 @@ Current release: **v1.21.1**. Every milestone below is grounded in measured repo
 - **Visual regression CSSOM-lite**: density / focal / overflow + bounded `<style>` computed-style hints (no headless browser required).
 - **Ledger calibrate apply**: dashboard hints + `--apply` write path; deterministic fixture coverage.
 - **Vector readiness gate**: `npm run measure:vector` records corpus size / paraphrase signal into `bench/VECTOR-INDEX.md` before any ONNX work.
+
+---
+
+## Shipped in v1.22.0
+
+- **Z-Crew Office web UI (#12, #13)**: isometric office at `/` (classic dashboard at `/classic`) with live desks, rooms, merge bay and queue belt, inbox tray, team decision cards, stop/resume/merge/discard actions, in-panel recruiting and roll call, weekly report PNG, command palette and keyboard shortcuts.
 
 ---
 

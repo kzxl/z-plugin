@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.22.0 (2026-12-24)
+
+- **Z-Crew Office web UI** (#12, #13): `/` now serves an isometric office (`plugins/z-crew/public/next`); the previous dashboard moves to `/classic`.
+  - Live floor: desks per agent, lounge for off-duty/cooldown agents, role rooms for crews over 8, zoom/pan with mini-map, day/dusk/night lighting, courier/merge/shred effects, merge-safety straps from verify + mergeability, and a meeting table for team missions.
+  - Ops: stop/cancel missions, send back with feedback (`/resume`), team decision cards for `preflight_challenge`, `review_dispute` and `repair_thrashing` (`/decide`).
+  - Queue: merge-queue conveyor belt with retry/remove and a `Merge via queue` action; inbox tray with unread badge and ack.
+  - Crew: in-panel recruit/edit/remove, wake from cooldown, roll call (`/api/roster/health`).
+  - Extras: employee of the month, level-up confetti, weather from the recent failure rate, weekly report PNG, `Ctrl+K` palette and `J`/`K`/`M`/`D`/`Esc`/`?` shortcuts, opt-in sounds and desktop alerts, favicon badge.
+  - `z-crew-test.mjs` pins the office page, its API wiring, and `buildScene` output (83 assertions).
+
 ## 1.21.1 (2026-12-24)
 
 - **Standardized GitHub Source Management Rules** (#8, #9):
