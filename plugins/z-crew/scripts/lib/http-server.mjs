@@ -8,6 +8,7 @@ import { recoverTeamMissions } from './team-workflow.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '..', '..', 'public');
+const PAGE_ROUTES = { '/': 'next/index.html', '/classic': 'index.html', '/classic/': 'index.html' };
 const VALID_FINALIZE_STRATEGIES = new Set(['merge', 'squash', 'keep_branch']);
 
 function loadPluginVersion() {
@@ -378,7 +379,7 @@ export async function startHttpServer(engine, options = {}) {
         return;
       }
 
-      const relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      const relPath = PAGE_ROUTES[pathname] ?? pathname.replace(/^\/+/, '');
       const candidate = path.resolve(publicDir, relPath);
       if (!candidate.startsWith(publicDir + path.sep) && candidate !== path.join(publicDir, 'index.html')) {
         res.writeHead(403);
