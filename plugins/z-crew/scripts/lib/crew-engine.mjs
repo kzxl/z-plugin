@@ -2517,8 +2517,8 @@ export class CrewEngine extends EventEmitter {
         const st = evaluateDone(snapshot());
         if (st.done) done(false, st);
       };
+      // Kept ref'd: a caller awaiting only this result must not let the process exit before it settles.
       const timer = setTimeout(() => done(true, { earlyExit: false }), waitMs);
-      timer.unref?.();
       this.on('job_updated', onUpdate);
       const recheck = evaluateDone(snapshot());
       if (recheck.done) done(false, recheck);

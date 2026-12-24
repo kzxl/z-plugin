@@ -333,7 +333,7 @@ try {
   const gitDb = getDb(gitDbPath);
   const gitInit = await initWiki(gitDb, gitRepoDir);
   ok(Boolean(gitInit.baselineCommit), 'git initWiki records baseline_commit');
-  ok(getWikiMeta(gitDb, gitRepoDir)?.baseline_commit === gitInit.baselineCommit, 'wiki_meta stores baseline_commit');
+  ok(getWikiMeta(gitDb, gitInit.workspace)?.baseline_commit === gitInit.baselineCommit, 'wiki_meta stores baseline_commit');
 
   fs.writeFileSync(path.join(gitRepoDir, 'modA', 'a.mjs'), 'export function fnA() { return 42; }\n');
   const gitStale = await checkWikiStale(gitDb, gitRepoDir);

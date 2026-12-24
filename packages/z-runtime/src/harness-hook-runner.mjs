@@ -14,14 +14,14 @@ export { TEST_COMMAND_REGEX, isTestCommand };
 export function pruneCleanGitDirtyFiles(state, cwd) {
   const dirtyKeys = Object.keys(state?.dirtyFiles || {});
   if (dirtyKeys.length === 0 || !cwd) return state;
-  const topRes = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+  const topRes = spawnSync('git', ['rev-parse', '--show-toplevel', '--show-prefix'], {
     cwd,
     encoding: 'utf8',
     windowsHide: true,
     timeout: 5000,
   });
   if (topRes.error || topRes.status !== 0) return state;
-  const topLevel = topRes.stdout.trim();
+  const [topLevel = '', prefix = ''] = topRes.stdout.split(/\r?\n/).map((s) => s.trim());
   if (!topLevel) return state;
 
   const statusRes = spawnSync('git', ['-c', 'core.quotepath=off', 'status', '--porcelain', '-uall'], {
@@ -37,7 +37,7 @@ export function pruneCleanGitDirtyFiles(state, cwd) {
     const clean = String(p || '').replaceAll('\\', '/').replace(/^(\.\/)+/, '');
     return ci ? clean.toLowerCase() : clean;
   };
-  const absCwd = path.resolve(cwd);
+  // Relative keys go through git's own prefix: cwd may be an 8.3 short path while topLevel is the long form.
   const gitDirty = new Set();
   for (const rawLine of statusRes.stdout.split(/\r?\n/)) {
     if (rawLine.length < 4) continue;
@@ -45,9 +45,8 @@ export function pruneCleanGitDirtyFiles(state, cwd) {
     const arrow = entry.indexOf(' -> ');
     if (arrow >= 0) entry = entry.slice(arrow + 4);
     entry = entry.replace(/^"(.*)"$/, '$1');
-    const absFile = path.resolve(topLevel, entry);
-    const rel = path.relative(absCwd, absFile).replaceAll('\\', '/');
-    const normalized = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : absFile.replaceAll('\\', '/');
+    const underCwd = !prefix || normKey(entry).startsWith(normKey(prefix));
+    const normalized = underCwd ? entry.slice(prefix.length) : path.resolve(topLevel, entry).replaceAll('\\', '/');
     gitDirty.add(normKey(normalized));
   }
 
