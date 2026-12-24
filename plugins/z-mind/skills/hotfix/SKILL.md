@@ -20,4 +20,5 @@ description: Minimal-risk production hotfix workflow with pre-fetch, blast-radiu
 ## 3. Rollback Readiness & Harvest
 - State explicit **deployment** and **rollback** steps (revert commit or feature flag) if the defect impacts live services.
 - Commit only the hotfix files using targeted `git add <files>`.
+- When `origin` is GitHub, link the hotfix Issue, update `CHANGELOG.md`, merge via PR (`Closes #<id>`), and follow `z-gate/references/github-workflow.md` for patch release tagging (`R_VER`).
 - Call `zbrain_harvest(lesson: "<symptom> | <root cause> | <minimal fix>", tags: ["hotfix", "<tech>"], trust_level: "verified_fact")`.
