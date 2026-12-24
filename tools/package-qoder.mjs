@@ -81,8 +81,9 @@ try {
   }
   fs.mkdirSync(path.dirname(output), { recursive: true });
   if (process.platform === 'win32') {
+    // Windows PowerShell's CreateFromDirectory stores '\' in entry names, which Qoder rejects; ZIP entries must use '/'.
     const literal = value => `'${value.replaceAll("'", "''")}'`;
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory(${literal(stage)}, ${literal(output)})`], { stdio: 'inherit' });
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem; $src = ${literal(stage)}; $zip = [System.IO.Compression.ZipFile]::Open(${literal(output)}, 'Create'); try { Get-ChildItem -LiteralPath $src -Recurse -File -Force | ForEach-Object { [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $_.FullName.Substring($src.Length + 1).Replace('\\', '/')) } } finally { $zip.Dispose() }`], { stdio: 'inherit' });
   } else {
     execFileSync('zip', ['-q', '-r', output, '.'], { cwd: stage, stdio: 'inherit' });
   }
