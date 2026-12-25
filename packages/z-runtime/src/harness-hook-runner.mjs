@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { TEST_COMMAND_REGEX, isTestCommand } from './harness-gate.mjs';
+import { TEST_COMMAND_REGEX, isTestCommand, parseTestOutcome, readToolResult, resultText } from './harness-gate.mjs';
 
 export { TEST_COMMAND_REGEX, isTestCommand };
 
@@ -71,20 +71,7 @@ export function checkHarvestAdvice(ev, input, { testRegex = TEST_COMMAND_REGEX }
   const command = input.command || input.CommandLine || '';
   if (!testRegex.test(command)) return null;
 
-  const result = ev.tool_result || ev.toolResult || {};
-  const exitCode =
-    typeof result.exit_code === 'number'
-      ? result.exit_code
-      : typeof result.exitCode === 'number'
-        ? result.exitCode
-        : 0;
-  const output = typeof result === 'string' ? result : result.output || result.stdout || '';
-
-  const hasFailures =
-    exitCode !== 0 ||
-    /\b(build failed|test run failed)\b/i.test(output) ||
-    /\b(?:failed|failures?)\s*[:=]\s*[1-9]\d*/i.test(output);
-  if (hasFailures) return null;
+  if (!parseTestOutcome(readToolResult(ev, command)).passed) return null;
 
   const session = String(ev.session_id || ev.sessionId || ev.conversation_id || 'default').replace(
     /[^\w.-]/g,
@@ -106,7 +93,7 @@ export function checkHarvestAdvice(ev, input, { testRegex = TEST_COMMAND_REGEX }
   } catch {}
 
   return (
-    '[z-brain] Test suite passed with exit code 0! If you just resolved a bug or completed a refactoring, remember to satisfy R_TDD and R_PROOF by harvesting your lesson via zbrain_harvest(lesson: "<problem> | <cause> | <fix>", project: "<project>", tags: ["<domain>", "<tech>"]).'
+    '[z-brain] Test suite passed! If you just resolved a bug or completed a refactoring, remember to satisfy R_TDD and R_PROOF by harvesting your lesson via zbrain_harvest(lesson: "<problem> | <cause> | <fix>", project: "<project>", tags: ["<domain>", "<tech>"]).'
   );
 }
 
@@ -114,7 +101,7 @@ export function checkHarvestAdvice(ev, input, { testRegex = TEST_COMMAND_REGEX }
  * Apply post-tool harness updates (proposal claim, edit dirtying, test evidence, thrash).
  * @returns {{ thrashMessage?: string } | void}
  */
-export function updateHarnessPost(h, cfg, { sessionId, cwd, tool, input, toolResult, error, contexts }) {
+export function updateHarnessPost(h, cfg, { sessionId, cwd, tool, input, toolResult, toolResponse, error, contexts }) {
   if (!h || cfg?.harness?.enabled === false) return;
   if (!sessionId) return;
   const traceOn = cfg?.harness?.trace?.enabled !== false;
@@ -154,6 +141,11 @@ export function updateHarnessPost(h, cfg, { sessionId, cwd, tool, input, toolRes
   if (!isShell) return;
 
   const command = String(input.command || input.CommandLine || input.cmd || '');
+  const isClaudeResponse = (toolResult === undefined || toolResult === null) && toolResponse !== undefined && toolResponse !== null;
+  if (isClaudeResponse) {
+    toolResult = readToolResult({ tool_response: toolResponse }, command);
+    if (toolResult === undefined) return; // still running in the background: nothing observed yet
+  }
   const state = h.loadHarnessState(sessionId, cwd);
   h.mergeAcceptance(state, cfg?.harness?.acceptance);
   const acceptanceId = h.matchAcceptance(command, state.contract?.acceptance || []);
@@ -168,7 +160,8 @@ export function updateHarnessPost(h, cfg, { sessionId, cwd, tool, input, toolRes
     if (typeof toolResult === 'string') {
       hasTextTestSignal = Boolean(outcome?.conclusive);
     } else {
-      const text = String(toolResult?.output || toolResult?.stdout || toolResult?.stderr || '');
+      // Claude shell output is often a log or source being read, so there only known test commands count.
+      const text = isClaudeResponse ? '' : resultText(toolResult);
       hasTextTestSignal = text.trim().length > 0 && Boolean(h.parseTestOutcome(text)?.conclusive);
     }
   } else if (typeof error === 'string' && error.trim().length > 0) {

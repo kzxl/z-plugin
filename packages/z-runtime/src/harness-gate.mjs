@@ -54,6 +54,39 @@ function textPassed(output) {
   return PASS_PATTERNS.some((re) => re.test(output));
 }
 
+/** Runners split their summary across streams (jest reports on stderr), so all of them are read. */
+export function resultText(toolResult) {
+  if (typeof toolResult === 'string') return toolResult;
+  return [toolResult?.output, toolResult?.stdout, toolResult?.stderr].filter(Boolean).join('\n');
+}
+
+/** True when a zero exit status of the whole command line may hide a failing part of it. */
+function masksExitCode(command) {
+  const bare = String(command || '')
+    .replace(/"[^"]*"|'[^']*'/g, '')
+    .replace(/&&|\d*>&\d+|&>>?/g, ' ')
+    .trim();
+  return /[|;&\n]/.test(bare);
+}
+
+/**
+ * Normalizes what a post-tool event says about a shell run.
+ * Claude Code sends `tool_response` without an exit code, and only when the command exited 0
+ * (failures go to a separate event). Returns undefined when the event carries no finished result.
+ */
+export function readToolResult(ev, command = '') {
+  const direct = ev?.tool_result ?? ev?.toolResult;
+  if (direct !== undefined && direct !== null) return direct;
+  const response = ev?.tool_response;
+  if (response === undefined || response === null || response.backgroundTaskId) return undefined;
+  if (response.interrupted) return {};
+  const text = resultText(response);
+  if (parseTestOutcome(text).conclusive || EMPTY_RUN.test(text) || masksExitCode(command)) {
+    return response;
+  }
+  return { exit_code: 0, output: text };
+}
+
 export function parseTestOutcome(toolResult = {}) {
   if (typeof toolResult === 'string') {
     const failed = textFailed(toolResult);
@@ -65,13 +98,10 @@ export function parseTestOutcome(toolResult = {}) {
     };
   }
 
-  const exitCode =
-    typeof toolResult?.exit_code === 'number'
-      ? toolResult.exit_code
-      : typeof toolResult?.exitCode === 'number'
-        ? toolResult.exitCode
-        : 0;
-  const output = String(toolResult?.output || toolResult?.stdout || toolResult?.stderr || '');
+  const exitCode = toolResult?.exit_code ?? toolResult?.exitCode;
+  const output = resultText(toolResult);
+  // Without an exit code only the runner's own summary counts; assuming 0 turned red runs green.
+  if (typeof exitCode !== 'number') return parseTestOutcome(output);
   const hasFailText = textFailed(output);
 
   const passed = exitCode === 0 && !hasFailText;
