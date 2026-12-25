@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -15,6 +15,40 @@ function ok(cond, msg) {
   assert.ok(cond, msg);
   console.log('  ok  ', msg);
   passed++;
+}
+
+// The GUI section drives real windows. It runs on a private Windows desktop, because on the visible one a
+// covering window, a mouse movement or an Esc press by the person at the computer changes the result.
+//   ZVISION_TEST_VISIBLE=1  run on the current desktop instead (debugging; keep hands off mouse and keyboard)
+//   ZVISION_TEST_DESKTOP    set by this file for the child process: name of its private desktop
+let guiSkipReason = process.env.ZVISION_SKIP_GUI === '1' ? 'ZVISION_SKIP_GUI=1' : '';
+const privateDesktop = process.env.ZVISION_TEST_DESKTOP || '';
+if (process.platform === 'win32' && !guiSkipReason && !privateDesktop && process.env.ZVISION_TEST_VISIBLE !== '1') {
+  const { findCsc } = await import('../plugins/z-vision/scripts/lib/native-builder.mjs');
+  const EXIT_DESKTOP_UNAVAILABLE = 90;
+  const csc = findCsc();
+  if (!csc) {
+    guiSkipReason = 'stock csc.exe not found, cannot build the private desktop launcher';
+  } else {
+    const launcherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'z-vision-desktop-'));
+    let exitCode;
+    try {
+      const launcher = path.join(launcherDir, 'launcher.exe');
+      const build = spawnSync(csc, ['/nologo', `/out:${launcher}`, path.join(__dirname, 'helpers', 'PrivateDesktopLauncher.cs')], { encoding: 'utf8' });
+      assert.equal(build.status, 0, `Private desktop launcher failed to compile: ${build.stdout}${build.stderr}`);
+      const name = `ZVisionTest-${process.pid}`;
+      const run = spawnSync(launcher, [name, process.execPath, fileURLToPath(import.meta.url)], {
+        stdio: 'inherit',
+        env: { ...process.env, ZVISION_TEST_DESKTOP: name }
+      });
+      if (run.error) throw run.error;
+      exitCode = run.status ?? 1;
+    } finally {
+      fs.rmSync(launcherDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+    if (exitCode !== EXIT_DESKTOP_UNAVAILABLE) process.exit(exitCode);
+    guiSkipReason = 'Windows refused to create a private desktop in this session';
+  }
 }
 
 console.log('z-vision: TDD safety policy, vision engine, MCP & native verification\n');
@@ -503,6 +537,35 @@ ok(hammingDistanceHex('0000000000000000', '000000000000000f') === 4, 'hammingDis
   });
   ok(parRes.ok === true && parRes.lanes.length === 2 && Boolean(parRes.observation), 'parallel executes multi-lane virtual strokes and returns fresh observation');
 
+  // Click delivery: a virtual click the host did not verify must not look like plain success
+  const obsUnreported = await engine.observe({ hwnd: 4242, with_image: false });
+  const unreported = await engine.act({ hwnd: 4242, observation_id: obsUnreported.observation_id, action: 'click', mode: 'virtual', index: 3, reason: 'Click Apply' });
+  ok(unreported.delivery === 'unverified' && /^delivery_unreported: /.test(unreported.warning), 'Virtual click is unverified when the host reports no delivery');
+  const obsPhysical = await engine.observe({ hwnd: 4242, with_image: false });
+  const physicalClick = await engine.act({ hwnd: 4242, observation_id: obsPhysical.observation_id, action: 'click', mode: 'physical', index: 3, reason: 'Click Apply' });
+  ok(physicalClick.delivery === undefined && physicalClick.warning === undefined, 'Physical click carries no delivery field');
+
+  const warnEngine = createVisionEngine({
+    client: {
+      async request(cmd, params = {}) {
+        if (cmd === 'plan_batch') return { ok: true, completed_steps: params.steps.length, warnings: [{ step: 1, message: 'target_occluded: test' }] };
+        return mockClient.request(cmd, params);
+      }
+    }
+  });
+  const obsWarn = await warnEngine.observe({ hwnd: 4242, with_image: false });
+  const warnPlan = await warnEngine.plan({
+    hwnd: 4242,
+    observation_id: obsWarn.observation_id,
+    mode: 'virtual',
+    steps: [
+      { action: 'refresh_uia' },
+      { action: 'sleep', ms: 1 },
+      { action: 'click', index: 3, reason: 'Click Apply' }
+    ]
+  });
+  ok(warnPlan.ok === true && warnPlan.warnings?.length === 1 && warnPlan.warnings[0].step === 2, 'plan maps batch warnings to the step index of the whole plan');
+
   // Single-RPC plan_batch + refresh_uia mock test
   const batchCalls = [];
   const batchEngine = createVisionEngine({
@@ -674,9 +737,10 @@ if (process.platform === 'win32') {
     ok(typeof st.pen_injection_available === 'boolean', `Native status reports pen_injection_available=${st.pen_injection_available}`);
     ok(st.region_lock && st.region_lock.active === false, 'Native status reports region_lock.active=false initially');
 
-    if (process.env.ZVISION_SKIP_GUI === '1') {
-      console.log('  skip  Interactive WinForms desktop probe (ZVISION_SKIP_GUI=1)');
+    if (guiSkipReason) {
+      console.log(`  skip  Interactive WinForms desktop probe (${guiSkipReason})`);
     } else {
+    if (privateDesktop) ok(st.desktop === privateDesktop, `GUI section runs on private desktop ${st.desktop}`);
     // Always spawn an isolated WinForms probe window in this desktop for safe virtual click + parallel + Phase 1/2 tests
     const markerTplPath = path.join(tmpNativeDir, 'marker-tpl.png');
     const escapedMarkerPath = markerTplPath.replace(/'/g, "''");
@@ -696,7 +760,8 @@ if (process.platform === 'win32') {
       "$btn.Text = 'ApplyProbe'",
       "$btn.Name = 'btnApplyProbe'",
       '$btn.SetBounds(20, 80, 140, 40)',
-      "$btn.Add_Click({ $lbl.Text = 'CLICKED_VIRTUAL' })",
+      '$script:clicks = 0',
+      "$btn.Add_Click({ $script:clicks++; $lbl.Text = if ($script:clicks -eq 1) { 'CLICKED_VIRTUAL' } else { 'CLICKED_VIRTUAL_' + $script:clicks } })",
       '$cmb = New-Object System.Windows.Forms.ComboBox',
       "$cmb.Name = 'cmbMode'",
       "$cmb.DropDownStyle = 'DropDownList'",
@@ -727,8 +792,12 @@ if (process.platform === 'win32') {
       '$pic = New-Object System.Windows.Forms.PictureBox',
       '$pic.SetBounds(340, 220, 48, 48)',
       '$pic.Image = $mbmp',
+      "$pic.Add_Click({ $lbl.Text = 'CLICKED_PICTURE' })",
+      '$cover = New-Object System.Windows.Forms.Form',
+      "$cover.Text = 'ZVisionCoverWindow'; $cover.TopMost = $true; $cover.ShowInTaskbar = $false",
+      "$cover.StartPosition = 'Manual'; $cover.SetBounds(700, 40, 560, 400)",
       '$f.Controls.AddRange(@($lbl, $btn, $cmb, $btnDlg, $lv, $pic))',
-      "$f.Add_Shown({ [Console]::Out.WriteLine('READY:' + $f.Handle.ToInt64()); [Console]::Out.Flush() })",
+      "$f.Add_Shown({ $cover.Show(); $f.Activate(); [Console]::Out.WriteLine('READY:' + $f.Handle.ToInt64()); [Console]::Out.Flush() })",
       '[System.Windows.Forms.Application]::Run($f)'
     ].join('\n');
     const encodedPs = Buffer.from(psScript, 'utf16le').toString('base64');
@@ -739,7 +808,12 @@ if (process.platform === 'win32') {
     let probeErr = '';
     probeFormProc.stderr.on('data', (d) => { probeErr += d.toString('utf8'); });
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Probe WinForms window timed out: ${probeErr}`)), 15000);
+      // PowerShell start-up alone can exceed 15 s on a loaded machine; a crash is reported at once below.
+      const timer = setTimeout(() => reject(new Error(`Probe WinForms window timed out: ${probeErr}`)), 60000);
+      probeFormProc.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Probe WinForms process exited early (code ${code}): ${probeErr}`));
+      });
       probeFormProc.stdout.on('data', (d) => {
         if (d.toString('utf8').includes('READY:')) {
           clearTimeout(timer);
@@ -791,7 +865,21 @@ if (process.platform === 'win32') {
     // Verify virtual mouse click triggers WinForms button without hijacking hardware cursor
     const btnNode = obs.nodes.find((n) => n.name === 'ApplyProbe' || n.aid === 'btnApplyProbe');
     ok(Boolean(btnNode), 'Probe UIA tree contains ApplyProbe button');
-    const cursorBefore = (await engine.status()).cursor_pos;
+    // Posted clicks are handled asynchronously, so wait for the label instead of trusting the first frame.
+    // UIA can report the new text before the control has repainted, so needFrame also waits for the changed frame.
+    const waitForLabel = async (text, { first = null, timeoutMs = 5000, needFrame = false } = {}) => {
+      const deadline = Date.now() + timeoutMs;
+      let snap = first || await engine.observe({ hwnd: candidate.hwnd, with_image: false });
+      let changed = null;
+      for (;;) {
+        if (snap.visual_changed === true && Array.isArray(snap.dirty_rect)) changed = snap;
+        const found = snap.nodes.some((n) => n.name === text);
+        if ((found && (changed || !needFrame)) || Date.now() >= deadline) return { found, changed, snap };
+        await new Promise((r) => setTimeout(r, 100));
+        snap = await engine.observe({ hwnd: candidate.hwnd, with_image: false });
+      }
+    };
+    const pointerBefore = await engine.status();
     const vClick = await engine.act({
       hwnd: candidate.hwnd,
       observation_id: obs.observation_id,
@@ -803,16 +891,56 @@ if (process.platform === 'win32') {
       observe_after: true
     });
     ok(vClick.ok === true, 'Virtual click succeeded');
-    const cursorAfter = (await engine.status()).cursor_pos;
-    ok(cursorBefore[0] === cursorAfter[0] && cursorBefore[1] === cursorAfter[1], 'Virtual click left hardware cursor untouched');
-    const updatedLbl = (vClick.observation?.nodes || []).find((n) => n.name === 'CLICKED_VIRTUAL');
-    ok(Boolean(updatedLbl), 'Virtual click triggered WinForms button Click event (label -> CLICKED_VIRTUAL)');
-    ok(vClick.observation?.visual_changed === true && Array.isArray(vClick.observation?.dirty_rect), 'Post-click observation detects visual_changed and dirty_rect');
+    const pointerAfter = await engine.status();
+    const landed = await waitForLabel('CLICKED_VIRTUAL', { first: vClick.observation, needFrame: true });
+    ok(landed.found, 'Virtual click triggered WinForms button Click event (label -> CLICKED_VIRTUAL)');
+    ok(Boolean(landed.changed), 'Post-click observation detects visual_changed and dirty_rect');
+    let latestObs = landed.snap;
+
+    if (buildInfo.backend === 'rust') {
+      console.log('  skip  Click delivery and pointer_inputs_sent checks (the Rust host does not report them)');
+    } else {
+      ok(vClick.delivery === 'posted' && !vClick.warning, 'Virtual click on an uncovered button reports delivery=posted');
+      // Count what the host sent instead of comparing cursor positions: a person may move the mouse meanwhile.
+      ok(typeof pointerBefore.pointer_inputs_sent === 'number' && pointerAfter.pointer_inputs_sent === pointerBefore.pointer_inputs_sent, 'Virtual click left hardware cursor untouched (0 pointer inputs sent)');
+      if (privateDesktop) {
+        const obsMove = await engine.observe({ hwnd: candidate.hwnd, with_image: false, with_uia: 'off' });
+        await engine.act({ hwnd: candidate.hwnd, observation_id: obsMove.observation_id, action: 'move', mode: 'physical', x: 300, y: 150, coord_space: 'client', reason: 'Positive control for pointer_inputs_sent' });
+        ok((await engine.status()).pointer_inputs_sent > pointerAfter.pointer_inputs_sent, 'pointer_inputs_sent rises when the host drives the real cursor');
+      }
+
+      // A window over the target: WinForms hit-tests the click on mouse-up and drops it
+      const coverHwnd = (await engine.windows({ filter: 'ZVisionCoverWindow' })).windows[0].hwnd;
+      const moveCover = async (x, y) => {
+        const o = await engine.observe({ hwnd: coverHwnd, with_image: false, with_uia: 'off' });
+        await engine.act({ hwnd: coverHwnd, observation_id: o.observation_id, action: 'move_window', x, y, reason: 'Move cover window' });
+      };
+      const picClick = { action: 'click', x: 364, y: 244, coord_space: 'client', mode: 'virtual', show_arrows: false, reason: 'Click PictureBox' };
+      const freshObs = async () => (await engine.observe({ hwnd: candidate.hwnd, with_image: false })).observation_id;
+
+      await moveCover(30, 30);
+      const coveredBtn = await engine.act({ hwnd: candidate.hwnd, observation_id: await freshObs(), action: 'click', mode: 'virtual', show_arrows: false, index: btnNode.i, reason: 'Click covered button' });
+      ok(coveredBtn.delivery === 'bm_click', `Virtual click on a covered WinForms button switches to BM_CLICK (${coveredBtn.delivery})`);
+      ok((await waitForLabel('CLICKED_VIRTUAL_2')).found, 'Covered WinForms button received exactly one more Click event');
+
+      const coveredPic = await engine.act({ hwnd: candidate.hwnd, observation_id: await freshObs(), ...picClick });
+      ok(coveredPic.delivery === 'unverified' && /^target_occluded: /.test(coveredPic.warning || ''), 'Virtual click on another covered WinForms control is reported as unverified');
+      const coveredPlan = await engine.plan({ hwnd: candidate.hwnd, observation_id: await freshObs(), steps: [{ action: 'sleep', ms: 1 }, picClick] });
+      ok(coveredPlan.warnings?.length === 1 && coveredPlan.warnings[0].step === 1 && /^target_occluded: /.test(coveredPlan.warnings[0].message), 'Plan reports the covered click as a warning on its step');
+      const coveredLane = await engine.parallel({ hwnd: candidate.hwnd, observation_id: await freshObs(), show_arrows: false, lanes: [{ id: 'covered', steps: [picClick] }] });
+      ok(/^target_occluded: /.test(coveredLane.lanes[0].warnings?.[0]?.message || ''), 'Parallel lane reports the covered click as a warning');
+      ok(!(await waitForLabel('CLICKED_PICTURE', { timeoutMs: 500 })).found, 'WinForms dropped the covered PictureBox clicks, as the warning says');
+
+      await moveCover(700, 40);
+      const openPic = await engine.act({ hwnd: candidate.hwnd, observation_id: await freshObs(), ...picClick });
+      ok(openPic.delivery === 'posted' && (await waitForLabel('CLICKED_PICTURE')).found, 'The same PictureBox click lands once it is uncovered');
+      latestObs = await engine.observe({ hwnd: candidate.hwnd, with_image: false });
+    }
 
     // Verify native 1-RPC plan_batch with batch_strokes in virtual mode
     const planBatchRes = await engine.plan({
       hwnd: candidate.hwnd,
-      observation_id: vClick.observation.observation_id,
+      observation_id: latestObs.observation_id,
       mode: 'virtual',
       coord_space: 'client',
       show_arrows: false,
@@ -835,7 +963,6 @@ if (process.platform === 'win32') {
       "$bmp.Save('" + testImgPath.replace(/'/g, "''") + "', [System.Drawing.Imaging.ImageFormat]::Png)",
       '$g.Dispose(); $bmp.Dispose()'
     ].join('; ');
-    const { spawnSync } = await import('node:child_process');
     spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psImg], { encoding: 'utf8' });
 
     const vecRes = await engine.vectorizeImage({
@@ -956,7 +1083,8 @@ if (process.platform === 'win32') {
     ok(selAct.ok === true && (cmbAfter?.val === 'Beta' || cmbAfter?.name === 'Beta'), `Native select_item updated ComboBox to Beta (val=${cmbAfter?.val})`);
 
     // Phase 1: Verify Rich Clipboard (text + image) with restore
-    priorClipRestore = await engine.clipboardGet();
+    // The clipboard is shared with the visible desktop, so keep whatever the person has on it
+    priorClipRestore = await engine.clipboardGet({ save_image_path: path.join(tmpNativeDir, 'prior-clipboard.png') });
     const setTxt = await engine.clipboardSet({ kind: 'text', text: 'ZVISION_CLIP_2026' });
     const getTxt = await engine.clipboardGet();
     ok(setTxt.ok === true && getTxt.has_text === true && getTxt.text === 'ZVISION_CLIP_2026', 'Native clipboard text roundtrip succeeded');
@@ -1223,7 +1351,9 @@ if (process.platform === 'win32') {
   } finally {
     if (engine && priorClipRestore) {
       try {
-        if (priorClipRestore.has_text) await engine.clipboardSet({ kind: 'text', text: priorClipRestore.text });
+        if (priorClipRestore.has_files) await engine.clipboardSet({ kind: 'files', files: priorClipRestore.files });
+        else if (priorClipRestore.has_text) await engine.clipboardSet({ kind: 'text', text: priorClipRestore.text });
+        else if (priorClipRestore.saved_image_path) await engine.clipboardSet({ kind: 'image', image_path: priorClipRestore.saved_image_path });
         else await engine.clipboardSet({ kind: 'clear' });
       } catch {}
     }

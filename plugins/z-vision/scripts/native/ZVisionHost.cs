@@ -78,6 +78,8 @@ namespace ZVision.Native
             return 0;
         }
 
+        // Internal slot in the action's parameter dictionary that carries the click outcome back to the caller.
+        private const string ClickDeliveryKey = "__click_delivery";
         private static readonly object UiaHashLock = new object();
         private static readonly Dictionary<long, string> LastUiaHashByHwnd = new Dictionary<long, string>();
         private static readonly object CapLock = new object();
@@ -139,6 +141,7 @@ namespace ZVision.Native
             res["touch_injection_available"] = VirtualPointer.IsTouchAvailable();
             res["pen_injection_available"] = VirtualPointer.IsPenAvailable();
             res["cursor_pos"] = new List<object> { cx, cy };
+            res["pointer_inputs_sent"] = InputArm.GetPointerInputsSent();
             res["winrt_ocr_available"] = VisionMath.IsWinRtOcrAvailable();
             res["ocr_languages"] = VisionMath.GetOcrLanguages();
             res["region_lock"] = RegionLockOverlay.GetState();
@@ -985,7 +988,7 @@ namespace ZVision.Native
                 int clicks = action == "double_click" ? 2 : JsonMini.GetInt(p, "clicks", 1);
                 if (execMode == "virtual" && hwnd != IntPtr.Zero)
                 {
-                    VirtualPointer.VirtualClick(hwnd, x, y, btn, clicks, arrowId, showArrows);
+                    p[ClickDeliveryKey] = VirtualPointer.VirtualClick(hwnd, x, y, btn, clicks, arrowId, showArrows);
                 }
                 else if (execMode == "pen" && action != "right_click")
                 {
@@ -1397,6 +1400,7 @@ namespace ZVision.Native
                                 {
                                     resolvedMode = "physical";
                                     physicalExecuted = true;
+                                    p.Remove(ClickDeliveryKey);
                                     semanticUsed = ExecuteSingleAction(p, hwnd, action, "physical", arrowId, showArrows, speed, pxPerStep, pressure, x, y, index, true, true);
                                     SetCachedCapability(hwnd.ToInt64(), "physical");
                                 }
@@ -1442,6 +1446,13 @@ namespace ZVision.Native
             res["mode"] = requestedMode;
             res["resolved_mode"] = resolvedMode;
             if (semanticUsed) res["semantic"] = true;
+            object deliveryObj;
+            if (p.TryGetValue(ClickDeliveryKey, out deliveryObj) && deliveryObj is VirtualPointer.ClickDelivery)
+            {
+                VirtualPointer.ClickDelivery delivery = (VirtualPointer.ClickDelivery)deliveryObj;
+                res["delivery"] = delivery.Status;
+                if (delivery.Warning != null) res["warning"] = delivery.Warning;
+            }
             return res;
         }
 
@@ -1492,6 +1503,7 @@ namespace ZVision.Native
 
             int completed = 0;
             List<object> resolvedModes = new List<object>();
+            List<object> warnings = new List<object>();
             try
             {
                 for (int i = 0; i < steps.Count; i++)
@@ -1530,6 +1542,7 @@ namespace ZVision.Native
                         string rm = JsonMini.GetString(stepRes, "resolved_mode", stepMode);
                         if (rm == "physical") anyPhysicalUsed = true;
                         if (!resolvedModes.Contains(rm)) resolvedModes.Add(rm);
+                        AddStepWarning(warnings, i, stepRes);
                     }
                     completed++;
                 }
@@ -1539,6 +1552,7 @@ namespace ZVision.Native
                 okRes["completed_steps"] = completed;
                 okRes["resolved_modes"] = resolvedModes;
                 okRes["region_locked"] = didLockRegion;
+                if (warnings.Count > 0) okRes["warnings"] = warnings;
                 return okRes;
             }
             catch (Exception ex)
@@ -1560,6 +1574,7 @@ namespace ZVision.Native
                 failRes["completed_steps"] = completed;
                 failRes["failed_step"] = completed;
                 failRes["error"] = errObj;
+                if (warnings.Count > 0) failRes["warnings"] = warnings;
                 return failRes;
             }
             finally
@@ -1567,6 +1582,16 @@ namespace ZVision.Native
                 if (didLockRegion) RegionLockOverlay.Unlock();
                 if (shouldRestore && anyPhysicalUsed) InputArm.RestoreCursor(savedCx, savedCy);
             }
+        }
+
+        private static void AddStepWarning(List<object> warnings, int stepIndex, Dictionary<string, object> stepRes)
+        {
+            string message = JsonMini.GetString(stepRes, "warning", "");
+            if (message.Length == 0) return;
+            Dictionary<string, object> w = new Dictionary<string, object>(StringComparer.Ordinal);
+            w["step"] = stepIndex;
+            w["message"] = message;
+            warnings.Add(w);
         }
 
         private static List<int[]> ParseStrokeList(List<object> ptsObj)
@@ -1680,6 +1705,7 @@ namespace ZVision.Native
                     Dictionary<string, object> lr = new Dictionary<string, object>(StringComparer.Ordinal);
                     lr["id"] = laneId;
                     int done = 0;
+                    List<object> warnings = new List<object>();
                     try
                     {
                         for (int s = 0; s < stepsList.Count; s++)
@@ -1699,7 +1725,7 @@ namespace ZVision.Native
                                 if (!execP.ContainsKey("hwnd") && laneHwnd != 0) execP["hwnd"] = laneHwnd;
                                 execP["mode"] = "virtual";
                                 execP["show_arrows"] = showArrows;
-                                ExecuteActInternal(execP, laneIndex + 1);
+                                AddStepWarning(warnings, s, ExecuteActInternal(execP, laneIndex + 1));
                             }
                             done++;
                         }
@@ -1712,6 +1738,7 @@ namespace ZVision.Native
                         lr["completed_steps"] = done;
                         lr["error"] = ex.Message;
                     }
+                    if (warnings.Count > 0) lr["warnings"] = warnings;
                     laneResults[laneIndex] = lr;
                 });
                 threads[i].IsBackground = true;

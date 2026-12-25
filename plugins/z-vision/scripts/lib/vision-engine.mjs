@@ -112,6 +112,19 @@ function resolveTarget(obs, opts) {
   return { node: null, screenX: undefined, screenY: undefined };
 }
 
+const CLICK_ACTIONS = new Set(['click', 'double_click', 'right_click']);
+
+// Hosts that predate delivery reporting (the Rust host) only prove that the messages were posted.
+function withClickDelivery(execRes, payload) {
+  const usedMode = execRes?.resolved_mode || payload.mode;
+  if (execRes?.delivery || usedMode !== 'virtual' || !CLICK_ACTIONS.has(payload.action)) return execRes;
+  return {
+    ...execRes,
+    delivery: 'unverified',
+    warning: 'delivery_unreported: this native host does not check whether another window covers the target; confirm the effect in a new observation.'
+  };
+}
+
 export function createVisionEngine({ client = null, store = null, dataDir = null, audit = true } = {}) {
   const host = client || createHostClient();
   const observations = store || new ObservationStore();
@@ -401,7 +414,7 @@ export function createVisionEngine({ client = null, store = null, dataDir = null
     const t0 = Date.now();
     let execRes;
     try {
-      execRes = await host.request('act', payload);
+      execRes = withClickDelivery(await host.request('act', payload), payload);
       auditLog.log({
         event: 'act',
         hwnd: obs.hwnd,
@@ -409,6 +422,7 @@ export function createVisionEngine({ client = null, store = null, dataDir = null
         action: opts.action,
         mode: payload.mode,
         resolved_mode: execRes?.resolved_mode || payload.mode,
+        ...(execRes?.delivery ? { delivery: execRes.delivery } : {}),
         ok: true,
         duration_ms: Date.now() - t0
       });
@@ -517,7 +531,13 @@ export function createVisionEngine({ client = null, store = null, dataDir = null
       currentObs: obs,
       completed: 0,
       assertions_passed: 0,
-      retries_used: 0
+      retries_used: 0,
+      warnings: []
+    };
+    const collectWarnings = (list, offset) => {
+      for (const w of Array.isArray(list) ? list : []) {
+        state.warnings.push({ step: offset + (w.step || 0), message: w.message });
+      }
     };
     const isNonRetryable = (code) => (
       code === 'emergency_stopped' || code === 'blocked_process' ||
@@ -771,6 +791,7 @@ export function createVisionEngine({ client = null, store = null, dataDir = null
                     steps: [payload]
                   }, { timeoutMs: 30000 });
                   singleHandled = true;
+                  collectWarnings(batchRes?.warnings, segStart);
                   if (batchRes && batchRes.ok === false) {
                     const err = new Error(batchRes.error?.message || 'Step failed');
                     err.code = batchRes.error?.code || 'step_failed';
@@ -835,6 +856,7 @@ export function createVisionEngine({ client = null, store = null, dataDir = null
             }
             const batchRes = await host.request('plan_batch', batchReq, { timeoutMs: Math.max(30000, batchPayloads.length * 1000) });
             batchHandled = true;
+            collectWarnings(batchRes?.warnings, segStart);
             if (batchRes && batchRes.ok === false) {
               const doneInBatch = batchRes.completed_steps || 0;
               const err = new Error(batchRes.error?.message || 'Batch step failed');
@@ -897,6 +919,7 @@ export function createVisionEngine({ client = null, store = null, dataDir = null
         retries_used: state.retries_used,
         failed_step: err.failedIndex ?? 0,
         error: { code: err.code || 'step_failed', message: err.message },
+        ...(state.warnings.length ? { warnings: state.warnings } : {}),
         observation: postObs
       };
     }
@@ -926,6 +949,7 @@ export function createVisionEngine({ client = null, store = null, dataDir = null
       completed_steps: state.completed,
       assertions_passed: state.assertions_passed,
       retries_used: state.retries_used,
+      ...(state.warnings.length ? { warnings: state.warnings } : {}),
       observation: finalObs
     };
   }
