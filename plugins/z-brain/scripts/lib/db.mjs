@@ -809,7 +809,11 @@ export function getFileObserverStats(db, { workspace = null } = {}) {
   return { totalEvents: total, eventsToday: today, trackedFiles: tracked, lastEventAt: last ? last.created_at : null };
 }
 
-export function pruneFileEvents(db, { patchDays = 30, eventDays = 365, maxRows = 100000 } = {}) {
+/**
+ * One bounded pass over file_events; `done: false` means the row cap needs another pass.
+ * Over the cap, events of `dropFirst` workspaces go before the oldest events of real projects.
+ */
+export function pruneFileEvents(db, { patchDays = 30, eventDays = 365, maxRows = 100000, batchRows = 5000, dropFirst = () => false } = {}) {
   const now = Date.now();
   const patchCutoff = new Date(now - patchDays * 86400000).toISOString();
   const eventCutoff = new Date(now - eventDays * 86400000).toISOString();
@@ -820,11 +824,24 @@ export function pruneFileEvents(db, { patchDays = 30, eventDays = 365, maxRows =
   const eventsDeleted = db.prepare('DELETE FROM file_events WHERE created_at < ?').run(eventCutoff).changes;
 
   const total = db.prepare('SELECT count(*) AS c FROM file_events').get().c;
-  const rowsCapped = total > maxRows
-    ? db.prepare('DELETE FROM file_events WHERE id IN (SELECT id FROM file_events ORDER BY id ASC LIMIT ?)').run(total - maxRows).changes
-    : 0;
+  const excess = Math.max(0, total - maxRows);
+  let quota = Math.min(excess, batchRows);
+  let rowsCapped = 0;
+  if (quota > 0) {
+    const workspaces = db.prepare('SELECT DISTINCT workspace FROM file_events').all().map((r) => r.workspace).filter(dropFirst);
+    const dropWorkspace = db.prepare('DELETE FROM file_events WHERE id IN (SELECT id FROM file_events WHERE workspace = ? ORDER BY id ASC LIMIT ?)');
+    for (const workspace of workspaces) {
+      const removed = Number(dropWorkspace.run(workspace, quota).changes);
+      rowsCapped += removed;
+      quota -= removed;
+      if (quota === 0) break;
+    }
+    if (quota > 0) {
+      rowsCapped += Number(db.prepare('DELETE FROM file_events WHERE id IN (SELECT id FROM file_events ORDER BY id ASC LIMIT ?)').run(quota).changes);
+    }
+  }
 
-  return { patchesCleared, eventsDeleted, rowsCapped };
+  return { patchesCleared, eventsDeleted, rowsCapped, done: rowsCapped >= excess };
 }
 
 // ---------------------------------------------------------------- Repo Wiki store

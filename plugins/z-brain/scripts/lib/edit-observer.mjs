@@ -222,10 +222,12 @@ export function flushSpool(db, { limit = 500 } = {}) {
   let lines = [];
   try {
     lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
-  } catch {
+  } catch {}
+  if (lines.length === 0) {
+    // The spool is normally empty; retention must not depend on it.
+    applyRetention(db);
     return { flushed: 0, remaining: 0 };
   }
-  if (lines.length === 0) return { flushed: 0, remaining: 0 };
 
   const failures = [];
   let flushed = 0;
@@ -265,10 +267,12 @@ export function flushSpool(db, { limit = 500 } = {}) {
   return { flushed, remaining: remaining.length };
 }
 
-export function applyRetention(db, { force = false } = {}) {
+/** Prunes at most once a day; a backlog is worked off one bounded pass per call. */
+export function applyRetention(db, { force = false, ...limits } = {}) {
   const last = getMeta(db, 'observer:last_prune');
   if (!force && last && Date.now() - new Date(last).getTime() < RETENTION_INTERVAL_MS) return null;
-  const result = pruneFileEvents(db);
+  const result = transact(db, () => pruneFileEvents(db, { dropFirst: isNonProjectSystemDir, ...limits }));
+  if (!result.done) return result;
   setMeta(db, 'observer:last_prune', new Date().toISOString());
   try {
     db.exec('PRAGMA optimize;');
@@ -845,6 +849,7 @@ export function ensureObserver(db, { cwd = process.cwd(), watch = true } = {}) {
       });
       if (lease.leader) {
         if (!observerState.leader) becomeLeader();
+        applyRetention(db);
       } else if (observerState.leader) {
         stepDown();
       }

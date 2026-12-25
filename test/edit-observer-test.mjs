@@ -195,6 +195,35 @@ const stats = dbApi.getFileObserverStats(db, { workspace: workspace.resolveWorks
 ok(stats.totalEvents >= 3, "observer stats count events");
 ok(stats.trackedFiles >= 1, "observer stats count indexed files");
 
+console.log("z-brain observer: watch scope and retention");
+const home = os.homedir();
+ok(workspace.isNonProjectSystemDir(home), "the home directory is not a project");
+ok(workspace.isNonProjectSystemDir(path.dirname(home)) && workspace.isNonProjectSystemDir(path.parse(home).root),
+  "folders above home are not projects");
+ok(!workspace.isNonProjectSystemDir(path.join(home, "code", "app")), "a folder inside home is still a project");
+
+const root = workspace.resolveWorkspace(repo);
+db.prepare("DELETE FROM file_events").run();
+const addEvent = db.prepare("INSERT INTO file_events (project_id, workspace, session_id, path, op, source, created_at, updated_at) VALUES ('p', ?, 's', ?, 'update', 'watch', ?, ?)");
+const nowIso = new Date().toISOString();
+const seed = (ws, n) => dbApi.transact(db, () => { for (let i = 0; i < n; i++) addEvent.run(ws, `f${i}`, nowIso, nowIso); });
+const count = (ws) => db.prepare("SELECT count(*) AS c FROM file_events WHERE workspace = ?").get(ws).c;
+seed(root, 30);
+seed(home, 50);
+const step = observer.applyRetention(db, { maxRows: 20, batchRows: 40 });
+ok(step.done === false && count(home) === 10 && count(root) === 30, "one pass is bounded and drops non-project events first");
+ok(!dbApi.getMeta(db, "observer:last_prune"), "an unfinished prune is not marked as done");
+const last = observer.applyRetention(db, { maxRows: 20, batchRows: 40 });
+ok(last.done === true && count(home) === 0 && count(root) === 20, "the next pass reaches the cap");
+ok(observer.applyRetention(db, { maxRows: 5 }) === null, "a finished prune waits for the interval");
+
+seed(home, 5);
+db.prepare("DELETE FROM observer_meta WHERE key = 'observer:last_prune'").run();
+fs.rmSync(process.env.ZBRAIN_SPOOL_DIR, { recursive: true, force: true });
+observer.flushSpool(db);
+ok(Boolean(dbApi.getMeta(db, "observer:last_prune")), "retention runs even when the spool is empty");
+ok(count(home) === 5, "events under the cap are kept");
+
 dbApi.closeDb();
 fs.rmSync(tempDir, { recursive: true, force: true });
 
