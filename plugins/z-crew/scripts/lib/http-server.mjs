@@ -21,7 +21,7 @@ function loadPluginVersion() {
   } catch {
     // use fallback version
   }
-  return '1.22.0';
+  return '1.23.0';
 }
 
 function sendJson(res, status, body) {

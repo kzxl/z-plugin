@@ -17,7 +17,7 @@ import { formatInboxBanner, readInboxHintFile } from './lib/inbox.mjs';
 import { rpcError, startMcpServer, textResult } from './lib/mcp-stdio.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-let pluginMeta = { name: 'z-crew', version: '1.22.0' };
+let pluginMeta = { name: 'z-crew', version: '1.23.0' };
 try {
   const metaPath = path.resolve(__dirname, '..', 'plugin.json');
   if (fs.existsSync(metaPath)) {
@@ -76,7 +76,7 @@ async function apiFetch(route, init) {
 }
 
 const expectedDataDir = resolveDefaultDataDir();
-const expectedVersion = pluginMeta.version || '1.22.0';
+const expectedVersion = pluginMeta.version || '1.23.0';
 // Set when the daemon this process attached to differs from this plugin copy;
 // returned with tool results so the agent and user see it (stderr is usually hidden).
 let daemonWarning = null;
@@ -1051,7 +1051,7 @@ const resources = {
 
 mcpHandle = startMcpServer({
   name: pluginMeta.name || 'z-crew',
-  version: pluginMeta.version || '1.22.0',
+  version: pluginMeta.version || '1.23.0',
   tools: TOOLS,
   callTool: async (name, args, ctx) => attachDaemonWarning(await callTool(name, args, ctx)),
   resources,

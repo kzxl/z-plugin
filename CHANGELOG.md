@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.23.0 (2026-12-25)
+
+- **Account-bound members via aip** (#20, #21): new `aip-cli` driver runs a member on one [aip](https://github.com/kzxl/ai-profiles) profile with `aip exec <tool> <profile> --stream --cwd <worktree> --sandbox read-only|workspace-write`.
+  - Dispatched by `memberId` only: never chosen by role, never a `fallbackTo` target, never fails over (`allowFallback` has no effect). `permissionMode: "full"` is refused.
+  - aip's cooldown is the source of truth: a profile at its usage limit fails the job with `errorKind: rate_limit` and aip's reason; z-crew keeps no cooldown for these members. Resume continues the same aip task session.
+  - Grok `thinking` deltas are no longer written to the job event log.
+  - `test/aip-driver-test.mjs` covers argument building, stream parsing, refusal mapping and the no-failover rules.
+- **Daemon takeover across IDEs** (#20, #21): when the IDE that owns the daemon on port `4789` closes, attached MCP servers no longer fail every call. A refused or reset connection starts an embedded daemon (serialized; the loser of a port race attaches to the winner) and retries once; the SSE push bridge reconnects the same way.
+- **Version mismatch surfaced**: a daemon from another z-crew version or data directory is reported in tool results as a `WARNING:` line, not only on stderr. The daemon and MCP server now report `1.23.0`.
+
 ## 1.22.0 (2026-12-24)
 
 - **Z-Crew Office web UI** (#12, #13): `/` now serves an isometric office (`plugins/z-crew/public/next`); the previous dashboard moves to `/classic`.
