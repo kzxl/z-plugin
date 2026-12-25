@@ -177,6 +177,7 @@ async function updateHarnessPost(cfg, ev, cwd, tool, input, contexts) {
     tool,
     input: ev.tool_input ?? input,
     toolResult: ev.tool_result ?? ev.toolResult,
+    toolResponse: ev.tool_response,
     error: ev.error,
     contexts,
   });

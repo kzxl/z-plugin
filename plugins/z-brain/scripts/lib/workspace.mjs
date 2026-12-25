@@ -7,6 +7,7 @@
 import cp from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export const MAX_INDEX_BYTES = 2 * 1024 * 1024;
@@ -51,10 +52,17 @@ function git(root, args, { timeout = 3000, maxBuffer = 64 * 1024 * 1024 } = {}) 
 
 const NON_PROJECT_DIR_RE = /(?:^|[\\/])(?:appdata[\\/]local[\\/]programs|program files(?: \(x86\))?|windows[\\/]system32|\.gemini[\\/]config[\\/]plugins|\.zcode[\\/]plugins)(?:[\\/]|$)/i;
 
+/** The home directory and everything above it hold every project and private folder, never one project. */
+function containsHome(dir) {
+  const rel = path.relative(dir, path.resolve(os.homedir()));
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
 export function isNonProjectSystemDir(dirPath) {
   if (!dirPath) return true;
   const normalized = path.resolve(String(dirPath));
   if (NON_PROJECT_DIR_RE.test(normalized)) return true;
+  if (containsHome(normalized)) return true;
   if (/^\/(?:Applications|System|usr|bin|sbin)(?:\/|$)/.test(normalized)) return true;
   return false;
 }

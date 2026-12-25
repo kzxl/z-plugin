@@ -32,6 +32,20 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
+
+/**
+ * Listening on loopback does not keep web pages out: a browser will send a cross-site POST here, or resolve a
+ * hostile name to 127.0.0.1. Browsers always attach Origin to such a POST and the hostile name to Host.
+ * CLI and MCP clients send no Origin.
+ */
+function isTrustedRequest(req) {
+  const host = req.headers.host ?? '';
+  if (!LOOPBACK_HOST_RE.test(host)) return false;
+  const origin = req.headers.origin;
+  return origin === undefined || origin.toLowerCase() === `http://${host.toLowerCase()}`;
+}
+
 async function readJsonBody(req) {
   const chunks = [];
   let total = 0;
@@ -46,6 +60,11 @@ async function readJsonBody(req) {
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
+  if (!/^application\/json\s*(?:;|$)/i.test(req.headers['content-type'] ?? '')) {
+    const err = new Error('Request body must be sent as application/json.');
+    err.code = 'UNSUPPORTED_MEDIA_TYPE';
+    throw err;
+  }
   return JSON.parse(raw);
 }
 
@@ -117,6 +136,9 @@ export async function startHttpServer(engine, options = {}) {
   const startedAt = new Date().toISOString();
 
   const server = http.createServer(async (req, res) => {
+    if (!isTrustedRequest(req)) {
+      return sendJson(res, 403, { error: 'Refused: z-crew only accepts requests from its own page or local clients.' });
+    }
     const method = req.method ?? 'GET';
     const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     const pathname = parsedUrl.pathname;
@@ -397,6 +419,9 @@ export async function startHttpServer(engine, options = {}) {
       fs.createReadStream(candidate).pipe(res);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (err?.code === 'UNSUPPORTED_MEDIA_TYPE') {
+        return sendJson(res, 415, { error: msg });
+      }
       if (err?.code === 'WORKTREE_SCOPE') {
         return sendJson(res, 409, { error: msg, outOfScopeFiles: err.outside });
       }

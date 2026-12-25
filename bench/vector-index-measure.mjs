@@ -2,11 +2,12 @@
 /**
  * Part F gate: measure whether an optional ONNX vector index is warranted.
  * Reports atom count (+ paraphrase recall from bench/RETRIEVAL.md when present).
- * Always exits 0; writes bench/VECTOR-INDEX.md with recommendation implement|defer.
+ * Writes bench/VECTOR-INDEX.md with recommendation implement|defer; exits 1 when the corpus cannot be read.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -23,18 +24,45 @@ function resolveBrainDb() {
   return null;
 }
 
-async function main() {
-  const { DatabaseSync } = await import("node:sqlite");
-  const dbPath = resolveBrainDb();
-  let atoms = 0;
-  if (dbPath) {
-    try {
-      const db = new DatabaseSync(dbPath, { readOnly: true });
-      const row = db.prepare("SELECT COUNT(*) AS c FROM knowledge").get();
-      atoms = Number(row?.c || 0);
-      db.close();
-    } catch {}
+/** Live atoms only: superseded and compacted ones are not searched. Throws when the corpus cannot be read. */
+export function countAtoms(dbPath) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const row = db
+      .prepare("SELECT COUNT(*) AS c FROM knowledge_atoms WHERE superseded_by IS NULL AND compacted_into IS NULL")
+      .get();
+    return Number(row.c);
+  } finally {
+    db.close();
   }
+}
+
+/** Implement only on a large corpus with a measured paraphrase gap (plan Part F). */
+export function recommend(atoms, paraphraseRecall5) {
+  const largeCorpus = atoms >= ATOM_THRESHOLD;
+  const recallGap = paraphraseRecall5 != null && paraphraseRecall5 < 90;
+  if (largeCorpus && recallGap) {
+    return {
+      recommendation: "implement",
+      rationale: `Corpus ≥${ATOM_THRESHOLD} with paraphrase recall@5=${paraphraseRecall5}% < 90; optional ONNX INT8 embedding is warranted.`,
+    };
+  }
+  if (!largeCorpus) {
+    return { recommendation: "defer", rationale: `Corpus ${atoms} < ${ATOM_THRESHOLD}; keep FTS5+trigram default (ONNX deferred).` };
+  }
+  return {
+    recommendation: "defer",
+    rationale:
+      paraphraseRecall5 == null
+        ? "Corpus large but paraphrase recall is unmeasured; run eval:retrieval first."
+        : `Corpus large but paraphrase recall@5=${paraphraseRecall5}% is healthy; keep FTS5+trigram default.`,
+  };
+}
+
+function main() {
+  const dbPath = resolveBrainDb();
+  if (!dbPath) throw new Error("z-brain database not found; set ZBRAIN_DB_PATH.");
+  const atoms = countAtoms(dbPath);
 
   let paraphraseRecall5 = null;
   const retrievalMd = path.join(root, "bench", "RETRIEVAL.md");
@@ -52,24 +80,7 @@ async function main() {
     }
   }
 
-  // Implement only on a large corpus with a measured paraphrase gap (plan Part F).
-  // Small/empty DBs never unlock ONNX even if RETRIEVAL.md parses a low recall figure.
-  const largeCorpus = atoms >= ATOM_THRESHOLD;
-  const recallGap = paraphraseRecall5 != null && paraphraseRecall5 < 90;
-  const recommendation = largeCorpus && recallGap ? "implement" : "defer";
-
-  const report = {
-    atoms,
-    atomThreshold: ATOM_THRESHOLD,
-    paraphraseRecall5,
-    recommendation,
-    rationale:
-      recommendation === "defer"
-        ? !largeCorpus
-          ? `Corpus ${atoms} < ${ATOM_THRESHOLD}; keep FTS5+trigram default (ONNX deferred).`
-          : `Corpus large but paraphrase recall@5=${paraphraseRecall5}% is healthy; keep FTS5+trigram default.`
-        : `Corpus ≥${ATOM_THRESHOLD} with paraphrase recall@5=${paraphraseRecall5}% < 90; optional ONNX INT8 embedding is warranted.`,
-  };
+  const report = { atoms, atomThreshold: ATOM_THRESHOLD, paraphraseRecall5, ...recommend(atoms, paraphraseRecall5) };
   console.log(JSON.stringify(report, null, 2));
   fs.writeFileSync(
     path.join(root, "bench", "VECTOR-INDEX.md"),
@@ -77,7 +88,11 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main();
+  } catch (err) {
+    console.error(err);
+    process.exit(1);
+  }
+}

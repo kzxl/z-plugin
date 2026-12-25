@@ -56,6 +56,8 @@ for (const [name, output, expected] of CASES) {
 assert.equal(parseTestOutcome({ exit_code: 1, output: "PASS everything" }).passed, false, "exit code 1 beats PASS text");
 assert.equal(parseTestOutcome({ exit_code: 0, output: "1 failed, 2 passed" }).passed, false, "failure text beats exit code 0");
 assert.equal(parseTestOutcome({ exit_code: 0, output: "all good" }).passed, true, "exit code 0 with no failure text passes");
+assert.deepEqual(parseTestOutcome({ stdout: "" }), { passed: false, exitCode: null, conclusive: false }, "no exit code and no verdict is inconclusive");
+assert.equal(parseTestOutcome({ stdout: "ok", stderr: "Tests: 1 failed, 2 passed" }).passed, false, "a verdict on stderr counts");
 
 assert.equal(bad, 0, `${bad} parser cases failed`);
-console.log(`PASS: ${CASES.length} parser cases + 3 structured-result checks`);
+console.log(`PASS: ${CASES.length} parser cases + 5 structured-result checks`);

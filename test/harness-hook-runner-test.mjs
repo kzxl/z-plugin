@@ -15,9 +15,11 @@ import {
   saveHarnessState,
 } from '../packages/z-runtime/src/harness-state.mjs';
 import { evaluateStopGate, parseTestOutcome } from '../packages/z-runtime/src/harness-gate.mjs';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 assert.ok(TEST_COMMAND_REGEX.test('pnpm test'), 'pnpm test matched');
 assert.ok(TEST_COMMAND_REGEX.test('yarn test'), 'yarn test matched');
@@ -71,6 +73,47 @@ try {
   if (prevDir === undefined) delete process.env.Z_HARNESS_DIR;
   else process.env.Z_HARNESS_DIR = prevDir;
   fs.rmSync(tmpDir, { recursive: true, force: true });
+}
+
+// Claude Code sends `tool_response` without an exit code. Reading only `tool_result` recorded every run as green.
+{
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'z-runner-claude-'));
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const harnessDir = path.join(work, 'harness');
+  const run = (script, sid, command, response) => spawnSync(process.execPath, [path.join(repoRoot, script), 'post'], {
+    cwd: work,
+    encoding: 'utf8',
+    env: { ...process.env, Z_HARNESS_DIR: harnessDir, TEMP: work, TMP: work, TMPDIR: work },
+    input: JSON.stringify({
+      hook_event_name: 'PostToolUse', session_id: sid, cwd: work,
+      tool_name: 'Bash', tool_input: { command }, tool_response: response,
+    }),
+  }).stdout;
+  const RED = 'FAIL test/a-test.mjs\nAssertionError [ERR_ASSERTION]: x\nrun-tests: 1/2 test files passed, 0 skipped';
+  const claude = { stdout: '', stderr: '', interrupted: false };
+  const cases = [
+    ['masked-red', 'npm test | tail -5', { ...claude, stdout: RED }, false, false],
+    ['stderr-red', 'npx jest; true', { ...claude, stdout: 'done', stderr: 'Tests: 1 failed, 2 passed' }, false, false],
+    ['green', 'npm test', { ...claude, stdout: 'run-tests: 2/2 test files passed, 0 skipped' }, true, true],
+    ['quiet-green', 'cd app && npm test 2>&1', claude, true, true],
+    ['quiet-masked', 'npm test > log.txt || true', claude, false, false],
+    ['empty-run', 'pytest', { ...claude, stdout: 'collected 0 items' }, false, false],
+    ['interrupted', 'npm test', { ...claude, interrupted: true }, false, false],
+    ['background', 'npm test', { ...claude, backgroundTaskId: 'b1' }, null, false],
+    ['reading', 'cat old.log', { ...claude, stdout: RED }, null, false],
+  ];
+  try {
+    for (const [sid, command, response, recorded, advised] of cases) {
+      const out = run('plugins/z-token/scripts/unified-hook.mjs', sid, command, response);
+      const last = loadHarnessState(sid, work, { harnessDir }).lastTest;
+      assert.equal(last ? last.passed : null, recorded, `Claude ${sid}: recorded verdict`);
+      assert.equal(out.includes('zbrain_harvest'), advised, `Claude ${sid}: harvest advice`);
+      const advisor = run('plugins/z-brain/scripts/harvest-advisor.mjs', `advisor-${sid}`, command, response);
+      assert.equal(advisor.includes('zbrain_harvest'), advised, `Claude ${sid}: standalone advisor agrees`);
+    }
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 }
 
 console.log('harness-hook-runner-test: ok');
