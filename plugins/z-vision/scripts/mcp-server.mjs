@@ -260,6 +260,10 @@ function formatObserveResult(res) {
   return { content };
 }
 
+function formatWarnings(warnings) {
+  return (warnings || []).map((w) => `\nWARNING: step ${w.step}: ${w.message}`).join('');
+}
+
 async function handleTool(name, args = {}) {
   switch (name) {
     case 'zvision_status': {
@@ -286,7 +290,8 @@ async function handleTool(name, args = {}) {
       const res = await engine.act(args);
       if (res.observation) {
         const obsFmt = formatObserveResult(res.observation);
-        obsFmt.content[0].text = `[Z-VISION ACT OK] action=${res.action} resolved_mode=${res.resolved_mode || res.mode || 'physical'}\n` + obsFmt.content[0].text;
+        const verdict = res.delivery === 'unverified' ? 'UNVERIFIED' : 'OK';
+        obsFmt.content[0].text = `[Z-VISION ACT ${verdict}] action=${res.action} resolved_mode=${res.resolved_mode || res.mode || 'physical'}${res.delivery ? ` delivery=${res.delivery}` : ''}\n${res.warning ? `WARNING: ${res.warning}\n` : ''}` + obsFmt.content[0].text;
         return obsFmt;
       }
       return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
@@ -326,9 +331,9 @@ async function handleTool(name, args = {}) {
             reason: args.reason
           })
         : await engine.plan(args);
-      const summary = res.ok
+      const summary = (res.ok
         ? `[Z-VISION PLAN OK] completed=${res.completed_steps}${res.assertions_passed ? ` assertions=${res.assertions_passed}` : ''}${res.macro ? ` macro=${res.macro}` : ''}`
-        : `[Z-VISION PLAN STOPPED] completed=${res.completed_steps} failed_step=${res.failed_step} error=${res.error?.code}: ${res.error?.message}`;
+        : `[Z-VISION PLAN STOPPED] completed=${res.completed_steps} failed_step=${res.failed_step} error=${res.error?.code}: ${res.error?.message}`) + formatWarnings(res.warnings);
       if (res.observation) {
         const obsFmt = formatObserveResult(res.observation);
         obsFmt.content[0].text = summary + '\n' + obsFmt.content[0].text;
@@ -339,7 +344,8 @@ async function handleTool(name, args = {}) {
     case 'zvision_parallel': {
       const res = await engine.parallel(args);
       const laneSummary = (res.lanes || []).map((l) => `${l.id}:${l.ok ? 'ok' : `fail(${l.error || 'err'})`}`).join(', ');
-      const summary = `[Z-VISION PARALLEL ${res.ok ? 'OK' : 'PARTIAL'}] mode=${res.mode} lanes=[${laneSummary}]`;
+      const summary = `[Z-VISION PARALLEL ${res.ok ? 'OK' : 'PARTIAL'}] mode=${res.mode} lanes=[${laneSummary}]`
+        + (res.lanes || []).map((l) => formatWarnings(l.warnings)).join('');
       if (res.observation) {
         const obsFmt = formatObserveResult(res.observation);
         obsFmt.content[0].text = summary + '\n' + obsFmt.content[0].text;

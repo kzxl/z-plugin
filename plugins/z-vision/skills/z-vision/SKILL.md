@@ -20,7 +20,7 @@ Use `zvision_*` MCP tools to inspect and automate real Windows desktop apps with
      - `zvision_plan`: up to **200** steps via 1-RPC `plan_batch`, per-step `retry`/`backoff_ms`, `wait_*` (`wait_control`/`wait_window`/`wait_ocr`/`wait_pixel_color`/`wait_template`/`wait_settle`), `if_control`/`if_ocr`/`if_pixel` branches, `assert_*` E2E checks, and 0-token `macro_action` (`save|run|list|delete`).
      - `zvision_parallel`: up to 8 concurrent `virtual`/`touch` lanes.
      - `zvision_analyze`: `extract_table` (`auto_scroll: true` for virtualized tables), `clipboard_get`/`clipboard_set` (`text|image|files|clear`), multi-scale `match_template`, `sample_pixels`, `find_color_bounds`, `vectorize_image`, `compare_reference`.
-4. **Verify**: Inspect returned post-action observation (`dhash`, `assertions_passed`, UIA state, or screenshot) before claiming completion.
+4. **Verify**: Inspect returned post-action observation (`dhash`, `assertions_passed`, UIA state, or screenshot) before claiming completion. A virtual click with `delivery: "unverified"` or a `WARNING:` line may not have landed (covered window).
 
 ## Safety & Token Rules
 

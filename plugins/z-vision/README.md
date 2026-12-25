@@ -37,6 +37,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Preset desktop
   - **`mode: "auto"`**: Resolves the least-intrusive working path automatically — semantic UIA -> cached/probed `pen` (`PT_PEN`) or `virtual` verified via frame diff -> `physical` fallback.
   - **Semantic UIA (`mode: "uia"`)**: `click`, `set_value`, `expand`, `collapse`, `toggle`, `select_item`, `set_range`, and `scroll_into_view`.
   - **Virtual Mouse (`mode: "virtual"`)**: Resolves leaf child windows (`ChildWindowFromPointEx` + `ScreenToClient`) and posts `WM_MOUSEMOVE` / `WM_LBUTTON*` / `WM_MOUSEWHEEL` / `WM_CHAR` directly to `HWND` without hijacking the hardware cursor or stealing focus.
+    - Click results carry `delivery`: `posted` (messages queued to an uncovered target), `bm_click` (a covered WinForms button, clicked through `BM_CLICK`; raises `Click`, not `MouseDown`/`MouseUp`/`MouseClick`) or `unverified` (with a `warning`). WinForms drops the `Click` of any other control while another window covers it. `plan` and `parallel` lanes list the same messages in `warnings`.
   - **Physical & Pen (`mode: "physical"` / `"pen"` / `"touch"`)**: Pixel-center `SendInput` / `PT_PEN` with `restore_cursor`, `hover`, `modifiers`, `modifier_drag`, UTF-16/Vietnamese `KEYEVENTF_UNICODE` typing, STA clipboard-preserving `paste`, and hotkey chords (`key`).
   - **Window Manager & `#32770` File Dialogs**: `move_window`, `snap_window`, `minimize`, `maximize`, `restore`, `close_window`, and native `file_dialog` automation (address bar, filename box, Confirm/Open button).
   - **Visual Targeting & Vector Shapes**: Target controls by `som_id` or `template_path`, draw native geometry primitives (`draw_shape`: `bezier` / `ellipse` / `rect` / `polygon`), and execute up to 8 concurrent `zvision_parallel` lanes (`virtual` or `touch`) with numbered click-through topmost arrows (`ArrowOverlay.cs`).
@@ -71,7 +72,9 @@ node plugins/z-vision/scripts/cli.mjs stop [reset]
 
 ## Native Host Backends
 
-Both backends implement the full 20-command NDJSON RPC contract and pass all 132 verification assertions in `test/vision-test.mjs`:
+Both backends implement the full 20-command NDJSON RPC contract. The Rust host does not check click delivery yet, so its virtual clicks are reported as `delivery: "unverified"`, and `test/vision-test.mjs` skips the delivery assertions for it.
+
+`test/vision-test.mjs` runs its GUI section on a private Windows desktop, so it neither shows windows on your screen nor reacts to your mouse and keyboard. Only the clipboard is shared: it is used briefly and then restored. Set `ZVISION_TEST_VISIBLE=1` to run on the current desktop, or `ZVISION_SKIP_GUI=1` to skip the section.
 
 | Env Variable | Values | Behavior |
 | :--- | :--- | :--- |

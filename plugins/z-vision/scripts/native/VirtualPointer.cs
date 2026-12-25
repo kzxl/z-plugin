@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 namespace ZVision.Native
@@ -97,7 +98,38 @@ namespace ZVision.Native
             PostMessage(target, WM_MOUSEMOVE, IntPtr.Zero, MakeLParam(cx, cy));
         }
 
-        public static void VirtualClick(IntPtr rootHwnd, int sx, int sy, string button, int clicks, int arrowId, bool showArrows)
+        /// <summary>
+        /// Outcome of a virtual click. Status is "posted" (messages queued to an uncovered target),
+        /// "bm_click" (covered WinForms button clicked through BM_CLICK) or "unverified" (see Warning).
+        /// </summary>
+        public sealed class ClickDelivery
+        {
+            public string Status;
+            public string Warning;
+        }
+
+        private static string GetClassNameOf(IntPtr hwnd)
+        {
+            StringBuilder sb = new StringBuilder(256);
+            return GetClassName(hwnd, sb, sb.Capacity) > 0 ? sb.ToString() : "";
+        }
+
+        /// <summary>
+        /// True when a click at the screen point is hit-tested to the target. WinForms compares
+        /// WindowFromPoint with the control's own handle on mouse-up and silently drops the Click on a
+        /// mismatch; other toolkits only need the point to belong to the same top-level window.
+        /// </summary>
+        private static bool IsHitTarget(IntPtr target, bool winForms, int sx, int sy, out IntPtr hit)
+        {
+            POINT pt = new POINT();
+            pt.X = sx;
+            pt.Y = sy;
+            hit = WindowFromPoint(pt);
+            if (hit == target) return true;
+            return !winForms && hit != IntPtr.Zero && GetAncestor(hit, GA_ROOT) == GetAncestor(target, GA_ROOT);
+        }
+
+        public static ClickDelivery VirtualClick(IntPtr rootHwnd, int sx, int sy, string button, int clicks, int arrowId, bool showArrows)
         {
             if (InputArm.IsEmergencyStopped) throw new InvalidOperationException("emergency_stopped: Esc or Stop halted input");
             IntPtr target;
@@ -114,16 +146,55 @@ namespace ZVision.Native
             else if (btn == "middle") { downMsg = WM_MBUTTONDOWN; upMsg = WM_MBUTTONUP; dblMsg = WM_MBUTTONDBLCLK; downKey = new IntPtr(MK_MBUTTON); }
 
             IntPtr lp = MakeLParam(cx, cy);
-            PostMessage(target, WM_MOUSEMOVE, IntPtr.Zero, lp);
             int count = Math.Max(1, Math.Min(3, clicks));
+            string cls = GetClassNameOf(target);
+            bool winForms = cls.StartsWith("WindowsForms10.", StringComparison.OrdinalIgnoreCase);
+            ClickDelivery delivery = new ClickDelivery();
+            delivery.Status = "posted";
+
+            IntPtr hit;
+            bool reachable = IsHitTarget(target, winForms, sx, sy, out hit);
+            if (!reachable && btn == "left" && cls.StartsWith("WindowsForms10.BUTTON.", StringComparison.OrdinalIgnoreCase))
+            {
+                // WinForms maps BM_CLICK to OnClick without a hit test, so a covered button still receives it.
+                for (int c = 0; c < count; c++)
+                {
+                    if (InputArm.IsEmergencyStopped) throw new InvalidOperationException("emergency_stopped: Esc or Stop halted input");
+                    PostClickMessage(target, BM_CLICK, IntPtr.Zero, IntPtr.Zero, c == 0);
+                }
+                delivery.Status = "bm_click";
+                return delivery;
+            }
+
+            PostMessage(target, WM_MOUSEMOVE, IntPtr.Zero, lp);
             for (int c = 0; c < count; c++)
             {
                 if (InputArm.IsEmergencyStopped) throw new InvalidOperationException("emergency_stopped: Esc or Stop halted input");
-                PostMessage(target, (c == 1) ? dblMsg : downMsg, downKey, lp);
+                PostClickMessage(target, (c == 1) ? dblMsg : downMsg, downKey, lp, c == 0);
                 Thread.Sleep(12);
+                // The first click may legitimately cover or close the target, so only its own press is re-checked.
+                if (c == 0 && reachable) reachable = IsHitTarget(target, winForms, sx, sy, out hit);
                 PostMessage(target, upMsg, IntPtr.Zero, lp);
                 if (c + 1 < count) Thread.Sleep(30);
             }
+
+            if (!reachable)
+            {
+                delivery.Status = "unverified";
+                delivery.Warning = string.Format(
+                    "target_occluded: point ({0},{1}) hit-tests to {2}, not to the target hwnd={3}; {4}. Bring the window to front, or use mode=uia or mode=physical.",
+                    sx, sy,
+                    hit == IntPtr.Zero ? "no window" : "hwnd=" + hit.ToInt64() + " class=" + GetClassNameOf(hit),
+                    target.ToInt64(),
+                    winForms ? "WinForms controls drop the Click event in this state" : "the click may have been ignored");
+            }
+            return delivery;
+        }
+
+        private static void PostClickMessage(IntPtr target, uint msg, IntPtr wParam, IntPtr lParam, bool required)
+        {
+            if (!PostMessage(target, msg, wParam, lParam) && required)
+                throw new InvalidOperationException("post_failed: click message was rejected by hwnd=" + target.ToInt64() + " (Win32 error " + Marshal.GetLastWin32Error() + ")");
         }
 
         public static void VirtualDrag(IntPtr rootHwnd, List<int[]> points, string button, int stepsPerSegment, int arrowId, bool showArrows)
@@ -418,6 +489,9 @@ namespace ZVision.Native
         private const uint CWP_SKIPDISABLED = 0x0002;
         private const uint CWP_SKIPTRANSPARENT = 0x0004;
 
+        private const uint GA_ROOT = 2;
+        private const uint BM_CLICK = 0x00F5;
+
         private const uint WM_MOUSEMOVE = 0x0200;
         private const uint WM_LBUTTONDOWN = 0x0201;
         private const uint WM_LBUTTONUP = 0x0202;
@@ -528,6 +602,9 @@ namespace ZVision.Native
         }
 
         [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
+        [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT pt);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
         [DllImport("user32.dll")] private static extern IntPtr ChildWindowFromPointEx(IntPtr hwndParent, POINT pt, uint flags);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
