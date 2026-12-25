@@ -44,14 +44,30 @@ async function isDaemonHealthy(url) {
   }
 }
 
+function isConnectionRefused(err) {
+  const code = err?.cause?.code ?? err?.code;
+  return code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'UND_ERR_SOCKET';
+}
+
 async function apiFetch(route, init) {
-  const res = await fetch(`${baseUrl}${route}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  });
+  const send = () =>
+    fetch(`${baseUrl}${route}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+    });
+  let res;
+  try {
+    res = await send();
+  } catch (err) {
+    // The host window that owned the daemon closed: take it over (or attach to
+    // whoever did first) and retry once. A refused connection never reached a server.
+    if (shuttingDown || !isConnectionRefused(err)) throw err;
+    await ensureDaemon();
+    res = await send();
+  }
   const body = await res.json();
   if (!res.ok) {
     throw new Error(typeof body.error === 'string' ? body.error : `HTTP ${res.status}`);
@@ -61,35 +77,63 @@ async function apiFetch(route, init) {
 
 const expectedDataDir = resolveDefaultDataDir();
 const expectedVersion = pluginMeta.version || '1.22.0';
-const existingHealth = await isDaemonHealthy(baseUrl);
-if (!existingHealth) {
-  ownedDb = new CrewDb(expectedDataDir);
-  ownedEngine = new CrewEngine(ownedDb);
-  try {
-    ownedServer = await startHttpServer(ownedEngine, { port });
-    process.stderr.write(`[z-crew] Embedded dashboard running at ${ownedServer.url}\n`);
-  } catch (err) {
-    if (err?.code !== 'EADDRINUSE') {
-      throw err;
+// Set when the daemon this process attached to differs from this plugin copy;
+// returned with tool results so the agent and user see it (stderr is usually hidden).
+let daemonWarning = null;
+let ensuring = null;
+let shuttingDown = false;
+
+// Becomes the daemon owner when none answers on the port, otherwise attaches.
+// Concurrent callers share one attempt; losing the port race means attaching.
+function ensureDaemon() {
+  ensuring ??= (async () => {
+    try {
+      const health = await isDaemonHealthy(baseUrl);
+      if (health) {
+        attachTo(health);
+        return;
+      }
+      if (ownedEngine) return;
+      const db = new CrewDb(expectedDataDir);
+      const engine = new CrewEngine(db);
+      try {
+        ownedServer = await startHttpServer(engine, { port });
+        ownedDb = db;
+        ownedEngine = engine;
+        daemonWarning = null;
+        process.stderr.write(`[z-crew] Embedded dashboard running at ${ownedServer.url}\n`);
+      } catch (err) {
+        await engine.shutdown?.().catch(() => {});
+        db.close();
+        if (err?.code !== 'EADDRINUSE') throw err;
+        process.stderr.write(`[z-crew] Attaching to existing daemon at ${baseUrl}\n`);
+        const winner = await isDaemonHealthy(baseUrl);
+        if (winner) attachTo(winner);
+      }
+    } finally {
+      ensuring = null;
     }
-    ownedDb.close();
-    ownedDb = null;
-    ownedEngine = null;
-    process.stderr.write(`[z-crew] Attaching to existing daemon at ${baseUrl}\n`);
-  }
-} else {
-  if (existingHealth.version && existingHealth.version !== expectedVersion) {
-    process.stderr.write(
-      `[z-crew] WARNING: daemon version mismatch (daemon=${existingHealth.version}, mcp=${expectedVersion}) at ${baseUrl}\n`,
+  })();
+  return ensuring;
+}
+
+function attachTo(health) {
+  const warnings = [];
+  if (health.version && health.version !== expectedVersion) {
+    warnings.push(
+      `The z-crew daemon on port ${port} runs version ${health.version} but this plugin is ${expectedVersion}; ` +
+        'features of this version may be missing. Restart the host that started the daemon (or stop it when no jobs run) so a current copy takes over.',
     );
   }
-  if (existingHealth.dataDir && path.resolve(existingHealth.dataDir) !== expectedDataDir) {
-    process.stderr.write(
-      `[z-crew] WARNING: daemon dataDir mismatch (daemon=${existingHealth.dataDir}, expected=${expectedDataDir}) at ${baseUrl}\n`,
-    );
+  if (health.dataDir && path.resolve(health.dataDir) !== expectedDataDir) {
+    warnings.push(`The z-crew daemon uses data dir ${health.dataDir}, not ${expectedDataDir}.`);
   }
+  daemonWarning = warnings.length ? warnings.join(' ') : null;
+  for (const w of warnings) process.stderr.write(`[z-crew] WARNING: ${w}\n`);
   process.stderr.write(`[z-crew] Connected to running daemon at ${baseUrl}\n`);
 }
+
+await ensureDaemon();
 
 const TOOLS = [
   {
@@ -470,7 +514,6 @@ const deliveredInboxIds = new Set();
 const sseJobListeners = new Set();
 let lastInboxId = 0;
 let channelEnabled = process.env.ZCREW_CHANNEL === '1';
-let shuttingDown = false;
 let sseReq = null;
 let sseReconnectTimer = null;
 let sseBackoffMs = 500;
@@ -570,8 +613,9 @@ function scheduleSseReconnect() {
   if (shuttingDown || sseReconnectTimer) return;
   const delay = sseBackoffMs;
   sseBackoffMs = Math.min(sseBackoffMs * 2, 3000);
-  sseReconnectTimer = setTimeout(() => {
+  sseReconnectTimer = setTimeout(async () => {
     sseReconnectTimer = null;
+    await ensureDaemon().catch(() => {});
     connectSseBridge(true);
   }, delay);
   sseReconnectTimer.unref?.();
@@ -662,6 +706,22 @@ function attachPendingInbox(result) {
     };
   }
   return { ...result, _pendingInbox: items.slice(0, 5) };
+}
+
+function attachDaemonWarning(result) {
+  if (!daemonWarning || !result || typeof result !== 'object') return result;
+  if (Array.isArray(result.content)) {
+    return { ...result, content: [...result.content, { type: 'text', text: `WARNING: ${daemonWarning}` }] };
+  }
+  if (Array.isArray(result)) {
+    return {
+      content: [
+        { type: 'text', text: JSON.stringify(result, null, 2) },
+        { type: 'text', text: `WARNING: ${daemonWarning}` },
+      ],
+    };
+  }
+  return { ...result, _daemonWarning: daemonWarning };
 }
 
 async function ackBestEffort(payload) {
@@ -993,7 +1053,7 @@ mcpHandle = startMcpServer({
   name: pluginMeta.name || 'z-crew',
   version: pluginMeta.version || '1.22.0',
   tools: TOOLS,
-  callTool,
+  callTool: async (name, args, ctx) => attachDaemonWarning(await callTool(name, args, ctx)),
   resources,
   experimental: (clientInfo) => {
     const forcedOff = process.env.ZCREW_CHANNEL === '0';
