@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { getDriver, listDrivers, mergeUsage, normalizeUsage, resolveMemberBinaryName, VALID_DRIVER_IDS } from './drivers.mjs';
+import { getDriver, isExplicitAccount, listDrivers, mergeUsage, normalizeUsage, resolveMemberBinaryName, VALID_DRIVER_IDS } from './drivers.mjs';
 import { classifyFailure } from './error-classifier.mjs';
 import { runArtifactGc } from './gc.mjs';
 import { syncInboxHintFile } from './inbox.mjs';
@@ -368,6 +368,17 @@ export class CrewEngine extends EventEmitter {
       if (input.driver === 'generic-cli' && (!input.binaryOverride || !String(input.binaryOverride).trim())) {
         throw new Error("Driver 'generic-cli' requires binaryOverride.");
       }
+      if (input.driver === 'aip-cli') {
+        if (!Array.isArray(input.customArgs) || !/^[a-z0-9][a-z0-9_-]*\/\S+$/.test(String(input.customArgs[0] ?? ''))) {
+          throw new Error("Driver 'aip-cli' requires customArgs [\"<tool>/<profile>\"], for example [\"codex/work\"].");
+        }
+        if (input.defaultPermission === 'full') {
+          throw new Error("Driver 'aip-cli' never runs with full access; use read_only or auto_edit.");
+        }
+        if (input.fallbackTo) {
+          throw new Error("Driver 'aip-cli' members are bound to one account and cannot have fallbackTo.");
+        }
+      }
     } else if (input.driver !== undefined && !VALID_DRIVER_IDS.includes(input.driver)) {
       throw new Error(`Invalid driver '${input.driver}'. Valid: ${VALID_DRIVER_IDS.join(', ')}`);
     }
@@ -534,7 +545,7 @@ export class CrewEngine extends EventEmitter {
       if (check.ok) {
         return { member: primary, reroutedFrom: null, rerouteReason: null };
       }
-      if (!allowFallback) {
+      if (!allowFallback || isExplicitAccount(primary)) {
         throw new Error(`Crew member '${memberId}' unavailable: ${check.reason}.`);
       }
 
@@ -545,7 +556,7 @@ export class CrewEngine extends EventEmitter {
         seen.add(cursor.fallbackTo);
         const next = byId.get(cursor.fallbackTo);
         if (!next) break;
-        if (isEligible(next).ok) {
+        if (!isExplicitAccount(next) && isEligible(next).ok) {
           return {
             member: next,
             reroutedFrom: primary.id,
@@ -563,10 +574,10 @@ export class CrewEngine extends EventEmitter {
     if (role) {
       const targetRole = String(role).trim().toLowerCase();
       const matching = roster.filter((m) =>
-        Array.isArray(m.roles) && m.roles.some((r) => String(r).toLowerCase() === targetRole),
+        !isExplicitAccount(m) && Array.isArray(m.roles) && m.roles.some((r) => String(r).toLowerCase() === targetRole),
       );
       if (matching.length === 0) {
-        throw new Error(`No crew member has role '${targetRole}'.`);
+        throw new Error(`No crew member has role '${targetRole}' (account-bound members such as aip profiles need an explicit memberId).`);
       }
 
       const skipped = [];
@@ -592,8 +603,10 @@ export class CrewEngine extends EventEmitter {
     const roster = await this.listRoster(false);
     const byId = new Map(roster.map((m) => [m.id, m]));
 
+    if (isExplicitAccount(currentMember)) return null;
     const isReady = (m) =>
       m &&
+      !isExplicitAccount(m) &&
       !excludeIds.has(m.id) &&
       m.enabled &&
       m.available &&
@@ -974,13 +987,17 @@ export class CrewEngine extends EventEmitter {
       }
 
       const transients = primaryCheck.state === 'transient' ? [primaryCheck] : [];
-      if (allowFallback) {
+      if (allowFallback && !isExplicitAccount(primary)) {
         const seen = new Set([primary.id, ...excludeIds]);
         let cursor = primary;
         while (cursor.fallbackTo && !seen.has(cursor.fallbackTo)) {
           seen.add(cursor.fallbackTo);
           const next = rosterById.get(cursor.fallbackTo);
           if (!next) break;
+          if (isExplicitAccount(next)) {
+            cursor = next;
+            continue;
+          }
           const nextCheck = classify(next);
           if (nextCheck.state === 'ok') {
             return {
@@ -1012,11 +1029,16 @@ export class CrewEngine extends EventEmitter {
 
     if (role) {
       const targetRole = String(role).trim().toLowerCase();
+      // Account-bound members run only when dispatched by memberId.
       const matching = roster
-        .filter((m) => Array.isArray(m.roles) && m.roles.some((r) => String(r).toLowerCase() === targetRole))
+        .filter((m) => !isExplicitAccount(m) && Array.isArray(m.roles) && m.roles.some((r) => String(r).toLowerCase() === targetRole))
         .sort((a, b) => a.priority - b.priority || a.activeJobs - b.activeJobs || a.id.localeCompare(b.id));
       if (matching.length === 0) {
-        return { permanent: true, errorKind: 'unavailable', reason: `No crew member has role '${targetRole}'.` };
+        return {
+          permanent: true,
+          errorKind: 'unavailable',
+          reason: `No crew member has role '${targetRole}' (account-bound members such as aip profiles need an explicit memberId).`,
+        };
       }
       const transients = [];
       const skipped = [];
@@ -1770,6 +1792,7 @@ export class CrewEngine extends EventEmitter {
     let lastMessageText = '';
     let finalResultText = '';
     let spawnErrorMsg = '';
+    let workerError = null;
     let attemptUsage = null;
     const stderrLines = [];
     const stdoutLines = [];
@@ -1813,6 +1836,9 @@ export class CrewEngine extends EventEmitter {
       }
       if (parsed.finalText) {
         finalResultText = parsed.finalText;
+      }
+      if (parsed.workerError) {
+        workerError = parsed.workerError;
       }
       for (const evt of parsed.events) {
         if (evt.kind === 'message' && evt.text) {
@@ -1860,8 +1886,10 @@ export class CrewEngine extends EventEmitter {
       cancelled: execState.cancelled,
       stderrTail: stderrLines.join('\n'),
       stdoutTail: stdoutLines.join('\n'),
+      workerError,
       errorMessage:
         spawnErrorMsg ||
+        (workerError && exitCode !== 0 ? workerError.message : '') ||
         (execState.stalled
           ? `Worker stalled (no output for ${Math.round(idleTimeoutMs / 1000)}s).`
           : execState.timedOut
@@ -2004,7 +2032,7 @@ export class CrewEngine extends EventEmitter {
       }
 
       // Failure classification & optional fallback
-      const classification = classifyFailure({
+      let classification = classifyFailure({
         exitCode: result.exitCode,
         stderrTail: result.stderrTail,
         stdoutTail: result.stdoutTail,
@@ -2013,6 +2041,16 @@ export class CrewEngine extends EventEmitter {
         stalled: result.stalled,
         failoverOnIdle: Boolean(runtimeOpts.failoverOnIdle),
       });
+      // An account-bound member reports its own failure kind and keeps its own cooldown
+      // (e.g. aip refuses a profile that hit a limit); the job fails instead of moving on.
+      if (isExplicitAccount(currentMember)) {
+        classification = {
+          kind: result.timedOut || result.stalled ? classification.kind : result.workerError?.kind ?? 'runtime_error',
+          retryable: false,
+          cooldownSec: 0,
+          reason: result.workerError?.message || classification.reason,
+        };
+      }
 
       attempts.push({
         attempt: attemptNum,

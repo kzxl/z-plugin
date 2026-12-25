@@ -126,6 +126,44 @@ function parseClaudeLikeLine(line, label) {
   return { events, sessionId, finalText, usage };
 }
 
+// aip reports these failure kinds on its result line; mapped to z-crew's error kinds.
+export const AIP_ERROR_KINDS = Object.freeze({
+  rate_limited: 'rate_limit',
+  out_of_credits: 'rate_limit',
+  auth: 'auth_error',
+  timeout: 'timeout',
+  canceled: 'cancelled',
+  error: 'runtime_error',
+});
+
+const AIP_PROFILE_RE = /^([a-z0-9][a-z0-9_-]{0,39})\/([\p{L}\p{N}][\p{L}\p{N}_.-]{0,63})$/u;
+
+// Events of the CLI that aip runs, passed through by `aip exec --stream`.
+// Session ids are dropped: z-crew resumes through the aip task id.
+function parseAipInnerLine(line) {
+  const obj = tryParseJson(line);
+  if (!obj) return fallbackPlainLine(line);
+  const type = String(obj.type ?? '');
+  let parsed;
+  if (type === 'thinking') {
+    return { events: [] };
+  } else if (/^(thread|item|turn)\./.test(type)) {
+    parsed = DRIVERS['codex-cli'].parseOutputLine(line);
+  } else if ((obj.part && typeof obj.part === 'object') || type === 'step_finish') {
+    parsed = DRIVERS['opencode-cli'].parseOutputLine(line);
+  } else if (type === 'init' || type === 'tool_result' || (type === 'message' && obj.role) || (type === 'result' && 'response' in obj)) {
+    parsed = DRIVERS['gemini-cli'].parseOutputLine(line);
+  } else {
+    parsed = parseClaudeLikeLine(line, 'Worker');
+  }
+  return { events: parsed.events, finalText: parsed.finalText, usage: parsed.usage };
+}
+
+/** True for members bound to one account: they are never rerouted and never used as a fallback. */
+export function isExplicitAccount(member) {
+  return Boolean(member && DRIVERS[member.driver]?.capabilities?.explicitAccount);
+}
+
 export const DRIVERS = Object.freeze({
   'claude-cli': {
     id: 'claude-cli',
@@ -399,6 +437,68 @@ export const DRIVERS = Object.freeze({
       }
 
       return { events, sessionId, finalText, usage };
+    },
+  },
+
+  'aip-cli': {
+    id: 'aip-cli',
+    displayName: 'aip profile (one explicit account)',
+    kind: 'cli',
+    defaultBinary: 'aip',
+    capabilities: {
+      headless: true,
+      streamingJson: true,
+      resume: true,
+      modelSelect: true,
+      permissionModes: ['read_only', 'auto_edit'],
+      explicitAccount: true,
+      notes:
+        'Runs `aip exec <tool> <profile> --stream` on the aip profile in customArgs[0] ("codex/work"). ' +
+        'Never fails over and is never picked by role or as a fallback; a profile in cooldown fails the job with aip\'s reason. No full access.',
+    },
+    buildInvocation(req, resolvedCommand, member) {
+      const match = AIP_PROFILE_RE.exec(String(member?.customArgs?.[0] ?? ''));
+      if (!match) {
+        throw new Error(`aip member '${member?.id}' needs customArgs ["<tool>/<profile>"], for example ["codex/work"].`);
+      }
+      if (req.permissionMode === 'full') {
+        throw new Error('aip never grants full access; dispatch with permissionMode read_only or auto_edit.');
+      }
+      const args = req.sessionId
+        ? ['resume', validateSafeArg(req.sessionId, 'sessionId'), '--stream']
+        : ['exec', match[1], match[2], '--stream', '--cwd', req.cwd,
+          '--sandbox', req.permissionMode === 'read_only' ? 'read-only' : 'workspace-write'];
+      if (req.model) {
+        args.push('--model', validateSafeArg(req.model, 'model'));
+      }
+      args.push('-');
+      return { command: resolvedCommand, args, stdinText: req.prompt };
+    },
+    parseOutputLine(line) {
+      const obj = tryParseJson(line);
+      if (!obj || typeof obj.type !== 'string' || !obj.type.startsWith('aip.')) {
+        return parseAipInnerLine(line);
+      }
+      const t = obj.task && typeof obj.task === 'object' ? obj.task : {};
+      if (obj.type === 'aip.task') {
+        return {
+          sessionId: t.id,
+          events: [{ kind: 'status', text: `aip task ${t.id} on ${t.tool}/${t.profile} (${t.sandbox})` }],
+        };
+      }
+      if (obj.type === 'aip.result') {
+        if (obj.status === 'succeeded') {
+          const text = String(t.lastMessage ?? '').trim();
+          return { events: [], finalText: text || undefined };
+        }
+        const kind = obj.errorKind || t.errorKind || 'error';
+        const message = String(obj.error || t.error || `aip task ${obj.status}`);
+        return {
+          events: [{ kind: 'error', text: `aip: ${message}`, data: { errorKind: kind, retryAfterSec: obj.retryAfterSec, retryAt: obj.retryAt ?? t.retryAt } }],
+          workerError: { kind: AIP_ERROR_KINDS[kind] ?? 'runtime_error', message },
+        };
+      }
+      return { events: [] }; // aip.heartbeat
     },
   },
 

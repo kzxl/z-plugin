@@ -25,7 +25,7 @@ Coordinate heterogeneous CLI coding agents as a dynamic, resilient crew with zer
    - Call `zcrew_dispatch` with either `memberId` or `role` (auto-routes to the highest-priority healthy member below `maxConcurrency`).
    - For flat multi-slice batches, call `zcrew_dispatch_wave` (`POST /api/waves/dispatch`) to validate disjoint `allowedFiles` pairwise upfront before creating any job under a shared `waveId` (returns `409 WAVE_OVERLAP` on collisions unless `allowOverlap: true` or a slice is `read_only`).
    - Pass `onComplete: "enqueue_merge"` (with optional `mergeStrategy: "merge" | "squash"`) when verified worktree / team-ready jobs should automatically enqueue into the Refinery serial merge queue without waking the boss first.
-   - Leave `allowFallback: true` so rate limits, quota exhaustion, auth failures, sandbox errors, or crashes automatically cool down the failing member and fail over along the `fallbackTo` chain or sibling role members.
+   - Leave `allowFallback: true` so rate limits, quota exhaustion, auth failures, sandbox errors, or crashes automatically cool down the failing member and fail over along the `fallbackTo` chain or sibling role members. Account-bound `aip-cli` members are the exception: they never fail over (see below).
 4. **Proactive delivery, wait & inspect**:
    - **Claude Code Channels**: Set `ZCREW_CHANNEL=1` (or connect as a Claude client without `ZCREW_CHANNEL=0`) to receive session-scoped `notifications/claude/channel` pushes on `job_completed`, `job_failed`, `awaiting_decision`, `wave_settled`, and `merge_*`.
    - **Antigravity Reactive Wakeup**: After `zcrew_dispatch` / `zcrew_dispatch_wave`, launch `node scripts/cli.mjs watch --wave <waveId> --ack --timeout 1800` as a background shell task and end the turn; the SSE watcher exits `0` immediately on settlement or early exit (`awaiting_decision` / `failed`).
@@ -59,6 +59,20 @@ node scripts/cli.mjs merge-queue list --repo E:/path/to/repo
 node scripts/cli.mjs merge-queue enqueue --wave <waveId> --strategy merge
 node scripts/cli.mjs merge-queue retry <itemId>
 ```
+
+## Account-bound members (aip)
+
+Run a worker on one specific account managed by aip profiles (isolated `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, ...):
+
+```json
+{ "id": "codex-work", "driver": "aip-cli", "binaryOverride": "C:\\Users\\<you>\\.ai-profiles\\runtime\\aip.exe", "customArgs": ["codex/work"], "roles": ["dev"], "maxConcurrency": 2 }
+```
+
+- `binaryOverride` can be omitted when `aip` is on PATH. The runtime copy (created by `aip connect install`) is kept current by aip and never blocks rebuilding aip itself.
+- Runs `aip exec <tool> <profile> --stream --cwd <worktree> --sandbox read-only|workspace-write`; z-crew still owns the worktree, review, verify and merge. Resume continues the same aip task session.
+- Dispatch these members **by `memberId` only**. They are never chosen by `role`, never used as a `fallbackTo` target, and never fail over: `allowFallback` has no effect on them.
+- A profile that hit a usage limit is refused by aip; the job fails with `errorKind: rate_limit` and aip's reason (retry time included). Pick another member yourself if you want to, or retry later on the same one.
+- `permissionMode: "full"` is refused (aip never grants full access). z-crew keeps no cooldown for them; aip's cooldown is the source of truth (`aip list`).
 
 ## Notes
 
