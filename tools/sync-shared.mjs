@@ -3,7 +3,7 @@
  * Copies shared runtime modules from packages/z-runtime into each plugin so plugins remain installable
  * standalone (marketplace / Qoder packages ship one plugin directory without packages/).
  *
- * Only mcp-stdio, sqlite-store, and capability-loader are copied. Harness, DLC loader, and orchestrator
+ * Only mcp-stdio, sqlite-store, capability-loader, and linked-worktree are copied. Harness, DLC loader, and orchestrator
  * still require a full `packages/z-runtime` tree (install.ps1 / install.sh sync it to the host config).
  *
  *   node tools/sync-shared.mjs          write copies
@@ -32,6 +32,11 @@ export const SHARED_MODULES = [
     source: "packages/z-runtime/src/capability-loader.mjs",
     dest: "scripts/lib/capability-loader.mjs",
     appliesTo: (pluginDir) => referencesModule(path.join(pluginDir, "scripts"), "capability-loader.mjs"),
+  },
+  {
+    source: "packages/z-runtime/src/linked-worktree.mjs",
+    dest: "scripts/lib/linked-worktree.mjs",
+    appliesTo: (pluginDir) => referencesModule(path.join(pluginDir, "scripts"), "linked-worktree.mjs"),
   },
 ];
 

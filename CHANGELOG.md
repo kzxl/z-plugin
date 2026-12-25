@@ -6,6 +6,7 @@
 - **z-crew refuses requests from web pages**: the daemon now rejects any request whose `Host` is not loopback or whose `Origin` is not its own page (`403`), and any body not sent as `application/json` (`415`). Previously a page open in the browser could dispatch jobs, add members, or trust repo commands. CLI and MCP clients are unaffected.
 - **Test verdicts on Claude Code**: hooks read `tool_response`; a red run hidden by a pipe (`npm test | tail`) is no longer recorded as passed. Without an exit code or a runner summary the result is inconclusive. `harvest-advisor` shares the same verdict.
 - **z-brain observer scope and retention**: the home directory and folders above it are no longer watched. Retention now runs even when the hook spool is empty, in bounded passes, and drops events of non-project folders before the oldest project events (cap: 100,000 rows).
+- **z-token, z-probe, z-gate, and z-mind skip other checkouts**: linked git worktrees inside the project (for example `.claude/worktrees/`) are no longer scanned. Their files duplicated z-token search and symbol results, could make its `build` tool pick a solution from another branch, inflated the z-probe payload with tests from other branches, and could make `zgate_find_helpers` suggest helpers this checkout does not have. The z-mind doctors no longer report their code. Submodules, and scans started inside a worktree, are unaffected.
 - **`measure:vector`** counts live `knowledge_atoms` and exits `1` when the corpus cannot be read, instead of reporting 0 atoms.
 
 ## 1.23.0 (2026-12-25)

@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { detectProject } from './bootstrap.mjs';
+import { isLinkedWorktree } from './linked-worktree.mjs';
 
 export function runDoctor(cwd = process.cwd()) {
   const issues = [];
@@ -68,6 +69,7 @@ export function runDoctor(cwd = process.cwd()) {
     if (depth > 3 || !fs.existsSync(dir)) return;
     try {
       const entries = fs.readdirSync(dir, { withFileTypes: true });
+      if (depth > 0 && isLinkedWorktree(dir, entries)) return;
       for (const ent of entries) {
         if (ent.isDirectory()) {
           const lower = ent.name.toLowerCase();

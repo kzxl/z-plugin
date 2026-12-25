@@ -8,6 +8,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { isLinkedWorktree } from "./linked-worktree.mjs";
 
 export const SKIP_DIRS = new Set([
   "node_modules", ".git", ".vs", "bin", "obj", "packages", "dist",
@@ -287,7 +288,7 @@ export function readTextCached(file, statOrOpts, maybeOpts) {
 
 // ---------------------------------------------------------------- walking
 
-function walk(dir, rules, out, exts, opts) {
+function walk(dir, rules, out, exts, opts, nested = false) {
   const local = opts.respectGitignore ? [...rules, ...loadRules(dir)] : rules;
   let entries;
   try {
@@ -295,13 +296,14 @@ function walk(dir, rules, out, exts, opts) {
   } catch {
     return out;
   }
+  if (nested && isLinkedWorktree(dir, entries)) return out;
   for (const e of entries) {
     if (out.length >= opts.limit) return out;
     const full = path.join(dir, e.name);
     if (e.isDirectory()) {
       if (SKIP_DIRS.has(e.name)) continue;
       if (opts.respectGitignore && isIgnored(full, local)) continue;
-      walk(full, local, out, exts, opts);
+      walk(full, local, out, exts, opts, true);
     } else if (e.isFile()) {
       const ext = path.extname(e.name).toLowerCase();
       if (BINARY_EXT.has(ext)) continue;

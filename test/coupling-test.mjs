@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pluginsDir = path.join(root, "plugins");
-const GENERATED = new Set(["capability-loader.mjs", "mcp-stdio.mjs", "sqlite-store.mjs"]);
+const GENERATED = new Set(["capability-loader.mjs", "linked-worktree.mjs", "mcp-stdio.mjs", "sqlite-store.mjs"]);
 const plugins = fs.readdirSync(pluginsDir).filter((d) => fs.existsSync(path.join(pluginsDir, d, "z-plugin.manifest.json")));
 const manifests = Object.fromEntries(
   plugins.map((p) => [p, JSON.parse(fs.readFileSync(path.join(pluginsDir, p, "z-plugin.manifest.json"), "utf8"))])
