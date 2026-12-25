@@ -364,7 +364,7 @@ const TOOLS = [
   },
   {
     name: 'zcrew_get_diff',
-    description: 'Inspect committed and uncommitted changes from merge-base inside a job worktree, including scope check and mergeability preflight.',
+    description: 'Inspect committed and uncommitted changes from merge-base inside a job worktree, including scope check and mergeability preflight. branchIssue appears when the branch can no longer be merged: landed (already in history) or lost.',
     inputSchema: {
       type: 'object',
       required: ['jobId'],
@@ -400,13 +400,13 @@ const TOOLS = [
   },
   {
     name: 'zcrew_finalize_job',
-    description: 'Merge a completed worktree branch back into the base branch or discard the worktree.',
+    description: 'Merge a completed worktree branch back into the base branch, discard the worktree, or close a job whose work already landed outside Z-Crew.',
     inputSchema: {
       type: 'object',
       required: ['jobId', 'action'],
       properties: {
         jobId: { type: 'string' },
-        action: { type: 'string', enum: ['merge', 'discard'] },
+        action: { type: 'string', enum: ['merge', 'discard', 'mark_merged'], description: "mark_merged only updates the job and needs branchIssue.state 'landed' from zcrew_get_diff." },
         commitMessage: { type: 'string' },
         strategy: { type: 'string', enum: ['merge', 'squash', 'keep_branch'], description: 'Finalize strategy when action is merge (default: merge).' },
         allowBranchSwitch: { type: 'boolean', description: 'Explicitly allow switching the main repository branch to targetBranch before merging (default: false).' },
