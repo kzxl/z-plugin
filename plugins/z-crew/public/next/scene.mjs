@@ -1,7 +1,7 @@
 // Isometric crew floor. Every object encodes state: a lit monitor is a running mission, a crate is a branch waiting for merge,
 // a robot on the sofa is off duty or cooling down, robots at the round table are working one team mission.
 const U = 80, C = 0.866, S = 0.5;
-const COLS = 4, BAY = 2.7, GAP_X = 2.5, GAP_Y = 2.45, WALL = 2.7;
+const COLS = 4, BAY = 2.7, GAP_X = 2.5, GAP_Y = 2.45, WALL = 3.05;
 export const P = (x, y, z = 0) => [(x - y) * C * U, (x + y) * S * U - z * U];
 const pts = (list) => list.map(([x, y]) => x.toFixed(1) + ',' + y.toFixed(1)).join(' ');
 const poly = (list, fill, extra = '') => `<polygon points="${pts(list)}" style="fill:${fill}" ${extra}/>`;
@@ -146,7 +146,7 @@ function windowPane(w, h, seed, weather) {
 
 // Merge queue: crates ride a belt along the bay door; the one being rebased or merged glows, a stuck one raises a red flag.
 function belt(x, y, len, items) {
-  let out = shadow(x + 0.35, y + len / 2, 40, 120) + box(x, y, 0, 0.7, len, 0.16, 'var(--belt)', 3);
+  let out = floor(x + 0.05, y + 0.08, 0.76, len, 'var(--cast)') + box(x, y, 0, 0.7, len, 0.16, 'var(--belt)', 3);
   for (let k = 0; k * 0.3 < len - 0.1; k++) out += poly([P(x + 0.04, y + 0.1 + k * 0.3, 0.161), P(x + 0.66, y + 0.1 + k * 0.3, 0.161), P(x + 0.66, y + 0.14 + k * 0.3, 0.161), P(x + 0.04, y + 0.14 + k * 0.3, 0.161)], 'var(--belt-line)');
   items.forEach((it, k) => {
     const cy = y + 0.1 + k * 0.74, live = ['rebasing', 'verifying', 'merging'].includes(it.status), stuck = it.status === 'failed' || it.status === 'conflict';
@@ -219,7 +219,7 @@ export function buildScene({ agents, crates, tickets, running, queued, stats, me
   const staff = agents.filter((a) => !lounge.includes(a));
   const rows = Math.max(2, Math.ceil((staff.length + 1) / COLS));
   const W = BAY + COLS * GAP_X + 0.2, L0 = rows * GAP_Y + 1.1;
-  const sofaStart = BAY + (team ? 4.4 : 0.5), perRow = Math.max(1, Math.floor((W - 1.8 - sofaStart) / 2.4));
+  const sofaStart = BAY + (team ? 4.4 : 0.5), perRow = Math.max(1, Math.floor((W - 2.8 - sofaStart) / 2.4));
   const sofas = Math.max(1, Math.ceil(lounge.length / 2)), sofaRows = Math.ceil(sofas / perRow);
   const D = L0 + Math.max(team ? 2.5 : 0, 0.6 + sofaRows * 1.6) + 0.3;
   const spots = [...staff, null].map((_, i) => ({ x: BAY + 0.35 + (i % COLS) * GAP_X, y: 1.75 + Math.floor(i / COLS) * GAP_Y }));
@@ -242,13 +242,13 @@ export function buildScene({ agents, crates, tickets, running, queued, stats, me
   s += poly([P(0, 0, 0), P(W, 0, 0), P(W, 0, WALL), P(0, 0, WALL)], 'var(--wall)') + poly([P(0, 0, 0), P(0, D, 0), P(0, D, WALL), P(0, 0, WALL)], 'var(--wall-b)');
   s += poly([P(0, 0, WALL), P(W, 0, WALL), P(W, -0.14, WALL), P(-0.14, -0.14, WALL), P(-0.14, D, WALL), P(0, D, WALL)], 'var(--wall-top)');
   s += poly([P(0, 0, 0.14), P(W, 0, 0.14), P(W, 0, 0), P(0, 0, 0)], 'var(--skirt)') + poly([P(0, 0, 0.14), P(0, D, 0.14), P(0, D, 0), P(0, 0, 0)], 'var(--skirt)');
-  s += side(0, 1.75, 2.3, windowPane(1.3, 1.3, 3, weather)) + front(W - 2.5, 0, 2.3, windowPane(1.8, 1.3, 1, weather));
+  s += side(0, 1.75, 2.65, windowPane(1.3, 1.3, 3, weather)) + front(W - 2.5, 0, 2.65, windowPane(1.8, 1.3, 1, weather));
   if (star) s += starFrame(D - 0.5, star);
   s += mailbox(1.25, mail);
 
   // Wall board: live counts plus 24 hours of outcomes, one bar per hour.
   const bw = 5.6, bars = stats.bars, peak = Math.max(1, ...bars.map((b) => Math.max(b.good, b.bad)));
-  s += front(3.4, 0, 2.42, rect(-0.08, -0.08, bw + 0.16, 1.5, 'var(--metal)', 'rx="8"') + rect(0, 0, bw, 1.34, 'var(--board-bg)', 'rx="4"') +
+  s += front(3.4, 0, 2.88, rect(-0.08, -0.08, bw + 0.16, 1.5, 'var(--metal)', 'rx="8"') + rect(0, 0, bw, 1.34, 'var(--board-bg)', 'rx="4"') +
     [[running, 'running'], [crates.filter((c) => c.files).length, 'to merge'], [queued, 'queued']].map(([n, label], k) =>
       `<text class="wall-n" x="${(0.2 + k * 1.2) * U}" y="${0.72 * U}">${n}</text><text class="wall-t" x="${(0.2 + k * 1.2) * U}" y="${1.06 * U}">${label}</text>`).join('') +
     `<text class="wall-t" x="${3.7 * U}" y="${1.2 * U}">${esc(stats.caption)}</text>` + rect(3.7, 0.66, 1.75, 0.012, 'var(--board-dim)') +
@@ -257,7 +257,7 @@ export function buildScene({ agents, crates, tickets, running, queued, stats, me
 
   // Pin board: one sticky note per queued mission.
   const notes = tickets.slice(0, 8);
-  s += front(9.18, 0, 2.36, rect(-0.05, -0.05, 1.1, 1.36, 'var(--frame)', 'rx="5"') + rect(0, 0, 1.0, 1.26, 'var(--cork)', 'rx="3"') +
+  s += front(9.18, 0, 2.8, rect(-0.05, -0.05, 1.1, 1.36, 'var(--frame)', 'rx="5"') + rect(0, 0, 1.0, 1.26, 'var(--cork)', 'rx="3"') +
     notes.map((t, i) => rect(0.07 + (i % 2) * 0.47, 0.08 + Math.floor(i / 2) * 0.29, 0.4, 0.24, t.color, `rx="2" class="note-pin" style="--d:${i * 0.15}s"`) + rect(0.12 + (i % 2) * 0.47, 0.15 + Math.floor(i / 2) * 0.29, 0.26, 0.025, 'rgb(0 0 0 / .25)')).join('') +
     (tickets.length > 8 ? `<text class="wall-t" x="${0.5 * U}" y="${1.22 * U}" text-anchor="middle">+${tickets.length - 8}</text>` : ''));
 
@@ -301,7 +301,7 @@ export function buildScene({ agents, crates, tickets, running, queued, stats, me
       svg: sofa(sx, sy) + pair.map((a, n) => { tagAt.set(a.id, [sx + 0.55 + n * 0.9, sy + 0.42, tagHeight(a) - 0.05]); return `<g class="desk" data-member="${esc(a.id)}" style="--d:${n * 0.8}s">${a.selected ? floor(sx + 0.1 + n * 0.9, sy - 0.3, 0.9, 1.3, 'var(--pick)') : ''}${robot(sx + 0.55 + n * 0.9, sy + 0.42, a)}</g>`; }).join('') + sofaArm(sx, sy),
     });
   }
-  items.push({ k: W - 1.6 + L0, svg: coffee(W - 1.6, L0 + 0.4) });
+  items.push({ k: W - 2.6 + L0 + 1, svg: coffee(W - 2.6, L0 + 1) });
   const shredAt = { x: 0.8, y: doorY + 0.45, z: 0.72 };
   items.push({ k: 0.5 + doorY + 0.2, svg: shredder(0.45, doorY + 0.2) });
 

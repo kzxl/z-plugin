@@ -41,7 +41,10 @@ const deciding = (j) => j.team?.kind === 'root' && j.team.stage === 'awaiting_de
 const MQ_LIVE = new Set(['queued', 'rebasing', 'verifying', 'merging']);
 const queueItem = (jobId) => S.queue.find((q) => q.jobId === jobId);
 const inQueue = (j) => MQ_LIVE.has(queueItem(j.id)?.status);
-const toMerge = (j) => j.isolation === 'worktree' && j.status === 'completed' && (j.team?.kind !== 'root' || j.team.stage === 'ready') && !inQueue(j);
+const unmerged = (j) => j.isolation === 'worktree' && j.status === 'completed' && (j.team?.kind !== 'root' || j.team.stage === 'ready') && !inQueue(j);
+// Set when the branch or its base was removed outside Z-Crew: 'landed' work is already in the base, 'lost' work is not.
+const branchIssue = (j) => (unmerged(j) ? S.safety.get(j.id)?.issue : null) || null;
+const toMerge = (j) => unmerged(j) && !branchIssue(j);
 const waitingAgent = (j) => j.status === 'queued' && !deciding(j);
 const memberOf = (id) => S.roster.find((m) => m.id === id);
 const jobsOf = (id) => S.jobs.filter((j) => j.memberId === id);
@@ -113,20 +116,22 @@ function safetyOf(j) {
   if (m === 'conflict') return 'risky';
   return j.verifyExitCode === 0 && m === 'clean' ? 'safe' : 'unverified';
 }
+const PROBE_MS = 5 * 60000;
 let probing = false;
-async function probeSafety() {
+async function probeSafety(redraw = true) {
   if (probing) return;
   probing = true;
   let changed = false;
   try {
-    await Promise.all(S.jobs.filter((j) => toMerge(j) && j.changedFilesCount && S.safety.get(j.id)?.at !== j.updatedAt).slice(0, 16).map(async (j) => {
-      let next = { at: j.updatedAt, status: 'unknown', files: [] };
-      try { const d = await api(`/api/jobs/${encodeURIComponent(j.id)}/diff?maxChars=1`); next = { at: j.updatedAt, status: d.mergeability?.status || 'unknown', files: d.mergeability?.conflictFiles || [] }; } catch { /* keep unknown */ }
-      changed ||= next.status !== S.safety.get(j.id)?.status;
+    await Promise.all(S.jobs.filter((j) => { const s = S.safety.get(j.id); return unmerged(j) && j.changedFilesCount && (s?.at !== j.updatedAt || Date.now() - s.probed > PROBE_MS); }).slice(0, 16).map(async (j) => {
+      const was = S.safety.get(j.id);
+      let next = { at: j.updatedAt, probed: Date.now(), status: 'unknown', files: [], issue: was?.issue ?? null };
+      try { const d = await api(`/api/jobs/${encodeURIComponent(j.id)}/diff?maxChars=1`); next = { ...next, status: d.mergeability?.status || 'unknown', files: d.mergeability?.conflictFiles || [], issue: d.branchIssue ?? null }; } catch { /* keep unknown */ }
+      changed ||= next.status !== was?.status || next.issue?.state !== was?.issue?.state;
       S.safety.set(j.id, next);
     }));
   } finally { probing = false; }
-  if (changed) draw();
+  if (changed && redraw) draw();
 }
 
 function statsOf() {
@@ -189,7 +194,7 @@ function drawRoom() {
   const place = (p) => `left:${p.left}%;top:${p.top}%`;
   const focused = document.activeElement?.dataset?.tag, full = waiting.filter((j) => j.changedFilesCount).length;
   const busy = agents.filter((a) => a.key === 'working').length;
-  $('tags').className = `tags${agents.length > 6 ? ' crowded' : ''}${busy <= 4 ? ' chatty' : ''}`;
+  $('tags').className = `tags${agents.length > 6 ? ' compact' : ''}${busy <= 4 ? ' chatty' : ''}`;
   $('tags').replaceChildren(
     ...agents.filter((a) => scene.tags[a.id]).map((a) => el('button', { type: 'button', class: 'tag', 'data-tag': a.id, 'data-key': a.key, 'aria-pressed': String(a.selected), style: place(scene.tags[a.id]), onclick: () => go({ kind: 'agent', id: a.id }) },
       el('span', { class: 'bubble', 'aria-hidden': 'true' }), a.id, el('small'))),
@@ -340,10 +345,13 @@ const section = (title, rows) => (rows.length ? [el('h2', {}, title), el('ul', {
 const live = (job) => row(job, el('span', {}, `${job.memberId}, ${OUTCOME[job.status].toLowerCase()} for `, el('span', { 'data-since': job.id }, since(job))), el('span', { class: 'say', 'data-say': job.id }, saying(job)));
 const dot = (j) => el('i', { class: `safe-dot ${safetyOf(j)}`, 'aria-hidden': 'true' });
 
+const staleNote = (i) => (i.state === 'landed' ? `already in ${i.landedIn}` : i.branchExists ? 'base branch is gone' : 'branch is gone, work not found');
+const staleRow = (j) => row(j, el('span', {}, el('i', { class: `safe-dot ${branchIssue(j).state === 'landed' ? 'safe' : 'risky'}`, 'aria-hidden': 'true' }), `${j.memberId}, ${staleNote(branchIssue(j))}, ${ago(j.finishedAt)}`));
+
 function home() {
   const waiting = S.jobs.filter(toMerge), full = waiting.filter((j) => j.changedFilesCount), empty = waiting.filter((j) => !j.changedFilesCount);
-  const running = S.jobs.filter((j) => j.status === 'running' || j.status === 'verifying'), queued = S.jobs.filter(waitingAgent), calls = S.jobs.filter(deciding);
-  const recent = S.jobs.filter((j) => !isActive(j) && !toMerge(j) && !inQueue(j)).slice(0, 6);
+  const running = S.jobs.filter((j) => j.status === 'running' || j.status === 'verifying'), queued = S.jobs.filter(waitingAgent), calls = S.jobs.filter(deciding), stale = S.jobs.filter(branchIssue);
+  const recent = S.jobs.filter((j) => !isActive(j) && !unmerged(j) && !inQueue(j)).slice(0, 6);
   const title = calls.length ? `${plural(calls.length, 'team mission needs', 'team missions need')} your call` : full.length ? `${plural(full.length, 'branch is', 'branches are')} ready for you to merge` : running.length ? `The crew is on ${plural(running.length, 'mission')}` : S.jobs.length ? 'All clear. The crew is free.' : 'No missions yet';
   const oldest = full.map((j) => j.finishedAt).filter(Boolean).sort()[0];
   return [
@@ -355,6 +363,7 @@ function home() {
     ...section('Running now', running.map(live)),
     ...section('Merge queue', belted().map((q) => { const j = S.jobs.find((x) => x.id === q.jobId); return j ? row(j, `${MQ[q.status] || q.status}${q.errorMessage && !MQ_LIVE.has(q.status) ? `: ${q.errorMessage.slice(0, 80)}` : ''}`) : null; }).filter(Boolean)),
     ...section('Ready to merge', full.map((j) => row(j, el('span', {}, dot(j), `${j.memberId}, ${plural(j.changedFilesCount, 'file')}, ${checks(j)}, ${ago(j.finishedAt)}`)))),
+    ...section('Branch no longer available', stale.map(staleRow)),
     ...section('Waiting for an agent', queued.map((j) => row(j, `${j.memberId || 'unassigned'}, queued ${ago(j.createdAt)}`))),
     ...section('Finished without changes', empty.map((j) => row(j, `${j.memberId}, nothing to merge, ${ago(j.finishedAt)}`))),
     ...section('Recently closed', recent.map((j) => row(j, `${OUTCOME[j.status] || j.status}, ${j.memberId}, ${ago(j.finishedAt || j.updatedAt)}`))),
@@ -377,14 +386,15 @@ function agent(id) {
       el('button', { type: 'button', onclick: () => go({ kind: 'edit', id }) }, 'Edit')),
     ...section('Running now', mine.filter(isActive).map(live)),
     ...section('Ready to merge', mine.filter(toMerge).map((j) => row(j, el('span', {}, dot(j), `${plural(j.changedFilesCount ?? 0, 'file')}, ${checks(j)}, ${ago(j.finishedAt)}`)))),
-    ...section('Recent missions', mine.filter((j) => !isActive(j) && !toMerge(j)).slice(0, 8).map((j) => row(j, `${OUTCOME[j.status] || j.status}, ${ago(j.finishedAt || j.updatedAt)}`))),
+    ...section('Branch no longer available', mine.filter(branchIssue).map(staleRow)),
+    ...section('Recent missions', mine.filter((j) => !isActive(j) && !unmerged(j)).slice(0, 8).map((j) => row(j, `${OUTCOME[j.status] || j.status}, ${ago(j.finishedAt || j.updatedAt)}`))),
   ].filter(Boolean);
 }
 
 function job(id) {
   const j = S.jobs.find((x) => x.id === id);
   if (!j) return [el('p', { class: 'note' }, 'This mission is no longer listed.')];
-  const v = S.view, ready = toMerge(j), files = j.changedFilesCount ?? 0, clash = S.safety.get(j.id), q = queueItem(j.id), url = `/api/jobs/${encodeURIComponent(id)}`;
+  const v = S.view, issue = branchIssue(j), ready = toMerge(j), files = j.changedFilesCount ?? 0, clash = S.safety.get(j.id), q = queueItem(j.id), url = `/api/jobs/${encodeURIComponent(id)}`;
   const ask = (action) => () => { v.ask = action; draw(); $('confirm')?.focus(); };
   const confirmed = (e) => run(e.currentTarget, async () => {
     if (v.ask === 'cancel') await api(`${url}/cancel`, {});
@@ -395,16 +405,18 @@ function job(id) {
   const QUESTION = {
     merge: [`Merge ${j.branchName || 'this branch'} into ${j.baseBranch || 'its base branch'}?`, 'Merge branch', 'go'],
     queue: [`Put ${j.branchName || 'this branch'} on the merge queue? It is rebased on the latest ${j.baseBranch || 'base'}, checked again, then merged.`, 'Add to queue', 'go'],
-    discard: [`Delete ${j.branchName || 'this branch'} and its worktree? This cannot be undone.`, 'Discard branch', 'danger'],
+    discard: [issue ? `Delete the leftover folder${issue.branchExists ? ` and ${j.branchName}` : ''}? It may hold the only copy of this work, and this cannot be undone.` : `Delete ${j.branchName || 'this branch'} and its worktree? This cannot be undone.`, issue ? 'Delete for good' : 'Discard branch', 'danger'],
+    mark_merged: ['Close this mission as merged? Nothing changes in the repository.', 'Mark as merged', 'go'],
     cancel: [`Stop ${j.memberId || 'the agent'} and cancel this mission?`, 'Stop mission', 'danger'],
   }[v.ask];
-  const canResume = !isActive(j) && !['merged', 'discarded', 'kept'].includes(j.status) && !['review', 'preflight'].includes(j.team?.kind) && !deciding(j) && !inQueue(j);
+  const canResume = !isActive(j) && !['merged', 'discarded', 'kept'].includes(j.status) && !['review', 'preflight'].includes(j.team?.kind) && !deciding(j) && !inQueue(j) && !issue;
   return [
     el('div', { class: 'who' }, face(j.driver), el('span', { class: 'note' }, `${j.memberId}, ${isActive(j) ? 'started ' + ago(j.startedAt || j.createdAt) : ago(j.finishedAt || j.updatedAt)}`)),
     el('h1', { class: 'small', style: 'margin-top:12px' }, j.title),
-    el('p', { class: 'lede' }, ready ? (files ? `${plural(files, 'changed file')}, ${checks(j)}. Merges into ${j.baseBranch || 'the base branch'}.` : 'No changed files were recorded. Read the report before you discard it.') : deciding(j) ? `Waiting for your call, ${plural(files, 'changed file')} so far.` : `${OUTCOME[j.status] || j.status}${j.errorKind && j.errorKind !== j.status ? `: ${j.errorKind.replaceAll('_', ' ')}` : ''}, ${plural(files, 'changed file')}, ${checks(j)}.`),
+    el('p', { class: 'lede' }, ready ? (files ? `${plural(files, 'changed file')}, ${checks(j)}. Merges into ${j.baseBranch || 'the base branch'}.` : 'No changed files were recorded. Read the report before you discard it.') : issue ? `${plural(files, 'changed file')}, but the branch can no longer be merged.` : deciding(j) ? `Waiting for your call, ${plural(files, 'changed file')} so far.` : `${OUTCOME[j.status] || j.status}${j.errorKind && j.errorKind !== j.status ? `: ${j.errorKind.replaceAll('_', ' ')}` : ''}, ${plural(files, 'changed file')}, ${checks(j)}.`),
     j.team?.kind === 'root' && el('p', { class: 'note' }, `Team mission, ${STAGE[j.team.stage] || j.team.stage}.`),
     ready && clash?.status === 'conflict' && el('p', { class: 'note bad' }, `Conflicts with ${j.baseBranch || 'the base branch'} in ${clash.files.join(', ') || 'some files'}. Merging will stop and leave the branch in place.`),
+    issue && issueCard(j, issue, !QUESTION && ask),
     deciding(j) && decisionCard(j),
     q && (MQ_LIVE.has(q.status) || ['failed', 'conflict'].includes(q.status)) && queueCard(q),
     QUESTION && el('div', { class: 'ask' }, el('p', {}, QUESTION[0]),
@@ -412,9 +424,58 @@ function job(id) {
     !QUESTION && ready && el('div', { class: 'acts' }, files > 0 && el('button', { type: 'button', class: 'go', 'data-key': 'm', onclick: ask('merge') }, 'Merge branch'), files > 0 && el('button', { type: 'button', onclick: ask('queue') }, 'Merge via queue'), el('button', { type: 'button', class: 'danger', 'data-key': 'd', onclick: ask('discard') }, 'Discard')),
     !QUESTION && isActive(j) && !deciding(j) && el('div', { class: 'acts' }, el('button', { type: 'button', class: 'danger', onclick: ask('cancel') }, j.status === 'queued' ? 'Cancel mission' : 'Stop mission')),
     canResume && sendBack(j),
-    ...(isActive(j) ? [el('h2', {}, 'Live'), el('p', { class: 'log', 'data-log': id }, S.said.get(id)?.text || 'Waiting for the first message…')] : j.summary ? [el('h2', {}, 'Report'), el('p', { class: 'log' }, j.summary)] : []),
-    ...(files && j.isolation === 'worktree' ? [el('h2', {}, 'Changes'), diffView(v)] : []),
+    ...(isActive(j) ? [el('h2', {}, 'Live'), el('p', { class: 'log', 'data-log': id }, S.said.get(id)?.text || 'Waiting for the first message…')] : j.summary ? [el('h2', {}, 'Report'), report(j.summary)] : []),
+    ...(files && j.isolation === 'worktree' && !issue ? [el('h2', {}, 'Changes'), diffView(v)] : []),
   ].filter(Boolean);
+}
+function issueCard(j, issue, ask) {
+  const landed = issue.state === 'landed', base = j.baseBranch || 'the base branch';
+  const copy = async (e) => {
+    const btn = e.currentTarget;
+    try { await navigator.clipboard.writeText(issue.folder); btn.textContent = 'Copied'; } catch { btn.textContent = 'Copy blocked'; }
+  };
+  const why = landed ? `This work is already in ${issue.landedIn}, up to commit ${issue.commit.slice(0, 7)}. ${issue.branchExists ? `Its base branch ${base} was removed` : 'Its branch was removed'} outside Z-Crew.`
+    : issue.branchExists ? (issue.baseExists ? `The branch ${j.branchName} is safe, but its worktree is no longer linked to git. Merge the branch by hand.` : `The branch ${j.branchName} is safe, but ${base} no longer exists, so there is nothing to merge into.`)
+      : `The branch ${j.branchName} no longer exists, and no matching commit was found in ${base}.`;
+  return el('section', { class: `decide${landed ? ' ok' : ' bad'}` }, el('h2', {}, landed ? `Already in ${issue.landedIn}` : issue.branchExists ? 'Needs a manual merge' : 'Work not found in git'),
+    el('p', {}, why),
+    !landed && issue.folder && el('p', { class: 'note' }, 'Changes that were never committed exist only in this folder:'),
+    !landed && issue.folder && el('p', { class: 'path' }, issue.folder),
+    ask && el('div', { class: 'acts' }, landed && el('button', { type: 'button', class: 'go', onclick: ask('mark_merged') }, 'Mark as merged'),
+      !landed && issue.folder && el('button', { type: 'button', onclick: copy }, 'Copy folder path'), !landed && el('button', { type: 'button', class: 'danger', onclick: ask('discard') }, 'Discard')));
+}
+// Agents report in Markdown. Only the common marks are rendered, always as text nodes and never as HTML.
+function inline(text) {
+  return text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)\s]+\))/).filter(Boolean).map((t) => {
+    if (/^`.+`$/.test(t)) return el('code', {}, t.slice(1, -1));
+    if (/^\*\*.+\*\*$/.test(t)) return el('strong', {}, ...inline(t.slice(2, -2)));
+    const link = t.match(/^\[(.+)\]\((.+)\)$/);
+    return link ? el('span', { title: link[2] }, ...inline(link[1])) : t;
+  });
+}
+function report(text) {
+  const out = el('div', { class: 'report' });
+  let list = null, para = null;
+  text.split(/(```[^\n]*\n[\s\S]*?(?:```|$))/).forEach((part) => {
+    if (part.startsWith('```')) { list = para = null; out.append(el('pre', { tabindex: '0' }, part.replace(/^```[^\n]*\n/, '').replace(/\n?```$/, ''))); return; }
+    for (const line of part.split('\n')) {
+      const head = line.match(/^#{1,6}\s+(.*)/), item = line.match(/^\s*(?:[-*]|(\d+)[.)])\s+(.*)/);
+      if (!line.trim()) { para = null; if (list) list.gap = true; continue; }
+      if (head) { list = para = null; out.append(el('h3', {}, ...inline(head[1]))); continue; }
+      if (item) {
+        const tag = item[1] ? 'OL' : 'UL';
+        para = null;
+        if (list?.node.tagName !== tag) { list = { node: el(tag, item[1] ? { start: item[1] } : {}) }; out.append(list.node); }
+        list.gap = false;
+        list.node.append(el('li', {}, ...inline(item[2])));
+        continue;
+      }
+      if (list && !list.gap) { list.node.lastChild.append(' ', ...inline(line.trim())); continue; }
+      list = null;
+      if (para) para.append(el('br'), ...inline(line)); else { para = el('p', {}, ...inline(line)); out.append(para); }
+    }
+  });
+  return out;
 }
 // Panel redraws on every live update, so typed text lives on the view and is put back after each redraw.
 const kept = (key, props = {}) => el('textarea', { id: key, rows: '3', ...props, oninput: (e) => { S.view[key] = e.target.value; } }, S.view[key] || '');
@@ -618,7 +679,7 @@ async function go(view) {
   $('panel').scrollTop = 0;
   if (view.kind !== 'job') return;
   const j = S.jobs.find((x) => x.id === view.id);
-  if (!j?.changedFilesCount || j.isolation !== 'worktree') return;
+  if (!j?.changedFilesCount || j.isolation !== 'worktree' || branchIssue(j)) return;
   try { const d = await api(`/api/jobs/${encodeURIComponent(view.id)}/diff`); view.diff = /^\[.*\]$/.test(d.diffText?.trim() ?? '') ? '' : d.diffText ?? ''; } catch (e) { view.diffError = e.message; }
   if (S.view === view) draw();
 }
@@ -631,15 +692,38 @@ function fillOrder() {
   );
   t.value = keep || 'r:bugfix';
   if (t.selectedIndex < 0) t.selectedIndex = 0;
-  $('repos').replaceChildren(...[...new Set(S.jobs.map((j) => j.repoPath).filter(Boolean))].slice(0, 12).map((r) => el('option', { value: r })));
+  const seen = new Set(), repos = S.jobs.map((j) => j.repoPath).filter((r) => r && !seen.has(repoKey(r)) && seen.add(repoKey(r)));
+  $('repos').replaceChildren(...repos.slice(0, 12).map((r) => el('option', { value: r })));
+  if (!order.ready) {
+    order.ready = true;
+    if (!$('repo').value) $('repo').value = store.get('zcrew-next-repo', '');
+    suggestCheck();
+  }
 }
+// The check command follows the repository, taken from its latest mission, until the user types their own.
+const order = { ready: false, ownCheck: false };
+const repoKey = (r) => r.trim().replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+const scopeList = () => $('scope').value.split(/[\n,]/).map((f) => f.trim()).filter(Boolean);
+function suggestCheck() {
+  const key = repoKey($('repo').value);
+  if (!order.ownCheck) $('check').value = (key && S.jobs.find((j) => j.verifyCommand && repoKey(j.repoPath) === key)?.verifyCommand) || '';
+  describeCheck();
+}
+function describeCheck() {
+  const cmd = $('check').value.trim(), n = scopeList().length;
+  $('check-note').textContent = `${cmd ? `Check: ${cmd}` : 'No check, result stays unverified'}${n ? `, ${plural(n, 'path')} allowed` : ''}`;
+}
+$('repo').addEventListener('input', () => { order.ownCheck = false; suggestCheck(); });
+$('check').addEventListener('input', () => { order.ownCheck = true; describeCheck(); });
+$('scope').addEventListener('input', describeCheck);
 $('order').addEventListener('submit', async (e) => {
   e.preventDefault();
   const note = $('order-note'), btn = $('deploy'), [kind, id] = [$('target').value.slice(0, 1), $('target').value.slice(2)];
+  const repoPath = $('repo').value.trim(), verifyCommand = $('check').value.trim(), allowedFiles = scopeList();
   btn.disabled = true; note.hidden = false; note.className = 'note'; note.textContent = 'Sending…';
   try {
-    const made = await api('/api/jobs', { prompt: $('prompt').value.trim(), repoPath: $('repo').value.trim(), isolation: $('isolation').value, ...(kind === 'm' ? { memberId: id, allowFallback: false } : { role: id, allowFallback: true }) });
-    $('prompt').value = ''; note.textContent = `${made.memberId} is on it.`;
+    const made = await api('/api/jobs', { prompt: $('prompt').value.trim(), repoPath, isolation: $('isolation').value, ...(verifyCommand ? { verifyCommand } : {}), ...(allowedFiles.length ? { allowedFiles } : {}), ...(kind === 'm' ? { memberId: id, allowFallback: false } : { role: id, allowFallback: true }) });
+    $('prompt').value = ''; $('scope').value = ''; describeCheck(); store.set('zcrew-next-repo', repoPath); note.textContent = `${made.memberId} is on it.`;
     await load();
   } catch (err) { note.className = 'note bad'; note.textContent = err.message; }
   btn.disabled = false;
@@ -669,7 +753,11 @@ async function load() {
     [S.roster, S.jobs] = await Promise.all([api('/api/roster'), api('/api/jobs'), loadQueue(false), loadInbox(false), S.drivers.length ? null : api('/api/drivers').then((d) => { S.drivers = d; }, () => {})]);
     noteLevels(true);
     await Promise.all(S.jobs.filter((j) => isActive(j) && !S.said.has(j.id)).map(async (j) => (await api(`/api/jobs/${encodeURIComponent(j.id)}?tail=60`)).events.forEach(hear)));
-    fillOrder(); draw(); probeSafety();
+    fillOrder();
+    // Wait briefly on the first load so stale branches are not announced as ready and then withdrawn.
+    const probe = probeSafety(false);
+    if (!S.scene) await Promise.race([probe, new Promise((ok) => { setTimeout(ok, 1500); })]);
+    draw(); probe.then(draw);
   } catch (e) {
     $('panel').setAttribute('aria-busy', 'false');
     $('panel').replaceChildren(el('h1', { class: 'small' }, 'Could not reach the crew'), el('p', { class: 'lede' }, e.message), el('div', { class: 'acts' }, el('button', { type: 'button', class: 'go', onclick: load }, 'Try again')));
@@ -937,7 +1025,7 @@ es.addEventListener('job_updated', (e) => {
   } else if (j.status === 'failed' && old?.status !== 'failed') notify('failed', j);
   if (was && (j.status === 'merged' || j.status === 'discarded')) {
     S.fx.push({ kind: j.status === 'merged' ? 'merge' : 'shred', from, color: colorOf(j.driver), safety: safetyOf(old) });
-    if (j.status === 'merged') { notify('merged', j); S.safety.clear(); }
+    if (j.status === 'merged') { notify('merged', j); for (const s of S.safety.values()) s.at = null; }
   }
   draw();
   if (j.status === 'completed' || j.status === 'merged') probeSafety();
@@ -952,5 +1040,5 @@ es.addEventListener('job_event', (e) => {
   if (bubble && stateOf(memberOf(j.memberId) || {}).job?.id === j.id) bubble.textContent = tail(S.said.get(j.id).text, 80);
 });
 setInterval(() => { if (S.roster.length) tickTags(); }, 1000);
-setInterval(() => { if (S.theme === 'auto') applyTheme(); if (S.roster.length) drawRoom(); }, 20000);
+setInterval(() => { if (S.theme === 'auto') applyTheme(); if (S.roster.length) { drawRoom(); probeSafety(); } }, 20000);
 load();

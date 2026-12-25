@@ -35,7 +35,8 @@ Coordinate heterogeneous CLI coding agents as a dynamic, resilient crew with zer
 5. **Iterate, decide, or finalize**:
    - `zcrew_team_decide`: Resolve a collaborative team mission paused in `awaiting_decision` (`approve_spec`, `override_challenge`, `pick_option`, `request_fix`, or `cancel`).
    - `zcrew_resume_job`: Send concise review feedback to continue the existing worker session/worktree.
-   - `zcrew_finalize_job`: Finalize with `action: "merge"` (`strategy: "merge" | "squash" | "keep_branch"`; never silently switches the main repo branch) or `action: "discard"`.
+   - `zcrew_finalize_job`: Finalize with `action: "merge"` (`strategy: "merge" | "squash" | "keep_branch"`; never silently switches the main repo branch), `action: "discard"`, or `action: "mark_merged"`.
+     - When the branch, its base, or the worktree link was removed outside Z-Crew, `zcrew_get_diff` returns `branchIssue`. `state: "landed"`: the work is in history (matched by job id or identical patches); close the job with `mark_merged`, which changes no git state. `state: "lost"`: no evidence was found; `folder` may hold the only copy, so recover it or ask the user before `discard`.
    - `zcrew_merge_queue`: Manage the Refinery serial merge queue (`action: "enqueue" | "list" | "cancel" | "retry" | "wait"`). Serializes merges per repo, auto-rebases when the target branch advances, re-runs `verifyCommand` on the rebased tree, aborts conflicts cleanly without blocking subsequent items, and recovers interrupted passes on startup.
    - `zcrew_cancel_job`: Kill an active worker process tree or cancel a queued job cleanly.
    - `zcrew_wave_note`: Share compact handoff notes across jobs in the same `waveId`.

@@ -19,6 +19,7 @@ import {
   discardWorktree,
   getWorktreeDiff,
   hydrateWorktree,
+  inspectBranchIssue,
   isGitRepo,
   mergeWorktree,
   snapshotWorktree,
@@ -36,8 +37,22 @@ const MEMBER_ID_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
 const VALID_PERMISSIONS = new Set(['read_only', 'auto_edit', 'full']);
 const VALID_ON_COMPLETE = new Set(['notify', 'enqueue_merge']);
 const VALID_AUTO_MERGE_STRATEGIES = new Set(['merge', 'squash']);
+const VALID_FINALIZE_ACTIONS = new Set(['merge', 'discard', 'mark_merged']);
 const VALID_EARLY_EXIT_EVENTS = new Set(['awaiting_decision', 'failed']);
 const MAX_FALLBACK_HOPS = 3;
+
+function describeBranchIssue(job, issue) {
+  if (issue.state === 'landed') {
+    return `Cannot merge job ${job.id}: its branch is no longer available, but the work is already in ${issue.landedIn} (${issue.commit.slice(0, 8)}). Finalize with action 'mark_merged' to close it.`;
+  }
+  const cause = !issue.branchExists
+    ? `branch ${job.branchName} is gone`
+    : !issue.baseExists
+      ? `base branch ${job.baseBranch} is gone`
+      : 'its worktree is no longer linked to git';
+  const folder = issue.folder ? ` Uncommitted changes may exist only in ${issue.folder}; recover them before discarding.` : '';
+  return `Cannot merge job ${job.id}: ${cause}.${folder}`;
+}
 
 function normalizeOnComplete(value) {
   if (value === undefined || value === null || value === '') return 'notify';
@@ -2172,6 +2187,13 @@ export class CrewEngine extends EventEmitter {
   async getDiff(jobId, maxChars = 40_000) {
     const job = this.db.getJob(jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
+    const diff = await this.readDiff(job, maxChars);
+    const settled = job.status === 'completed' || job.status === 'failed';
+    const branchIssue = settled && job.isolation === 'worktree' && job.worktreePath && job.branchName ? await inspectBranchIssue(job) : null;
+    return branchIssue ? { ...diff, branchIssue } : diff;
+  }
+
+  async readDiff(job, maxChars) {
     if (!fs.existsSync(job.workingDir)) {
       return {
         changedFiles: [],
@@ -2210,6 +2232,9 @@ export class CrewEngine extends EventEmitter {
   }
 
   async finalize(jobId, input) {
+    if (!VALID_FINALIZE_ACTIONS.has(input.action)) {
+      throw new Error(`Invalid finalize action '${input.action}'. Expected 'merge', 'discard', or 'mark_merged'.`);
+    }
     const initial = this.db.getJob(jobId);
     if (!initial) throw new Error(`Job not found: ${jobId}`);
     if (initial.isolation !== 'worktree' || !initial.worktreePath || !initial.branchName) {
@@ -2241,6 +2266,21 @@ export class CrewEngine extends EventEmitter {
         this.ackInbox({ jobId });
         return this.updateAndEmitJob(jobId, {
           status: 'discarded',
+          finishedAt: job.finishedAt ?? new Date().toISOString(),
+        });
+      }
+
+      if (input.action === 'mark_merged') {
+        // Bookkeeping only: records work that reached the base branch outside Z-Crew. No git state changes.
+        const issue = await inspectBranchIssue(job);
+        if (issue?.state !== 'landed') {
+          throw new Error(`Job ${jobId} cannot be marked as merged: its work was not found in the repository history.`);
+        }
+        this.emitAndStoreEvent(jobId, 'status', `Marked as merged: already in ${issue.landedIn} (${issue.commit.slice(0, 8)})`);
+        this.ackInbox({ jobId });
+        return this.updateAndEmitJob(jobId, {
+          status: 'merged',
+          mergedCommit: issue.commit,
           finishedAt: job.finishedAt ?? new Date().toISOString(),
         });
       }
@@ -2277,6 +2317,8 @@ export class CrewEngine extends EventEmitter {
         );
       } catch (error) {
         if (merging) this.updateAndEmitJob(jobId, { team: job.team }, merging);
+        const issue = await inspectBranchIssue(job);
+        if (issue) throw new Error(describeBranchIssue(job, issue), { cause: error });
         throw error;
       }
 

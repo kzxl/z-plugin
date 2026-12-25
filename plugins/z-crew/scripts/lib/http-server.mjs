@@ -372,8 +372,8 @@ export async function startHttpServer(engine, options = {}) {
         }
         if (method === 'POST' && sub === 'finalize') {
           const body = await readJsonBody(req);
-          if (body.action !== 'merge' && body.action !== 'discard') {
-            return sendJson(res, 400, { error: "action must be 'merge' or 'discard'." });
+          if (body.action !== 'merge' && body.action !== 'discard' && body.action !== 'mark_merged') {
+            return sendJson(res, 400, { error: "action must be 'merge', 'discard', or 'mark_merged'." });
           }
           if (body.strategy !== undefined && !VALID_FINALIZE_STRATEGIES.has(body.strategy)) {
             return sendJson(res, 400, { error: "strategy must be 'merge', 'squash', or 'keep_branch'." });

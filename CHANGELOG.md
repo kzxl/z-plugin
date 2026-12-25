@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **z-crew closes work merged outside Z-Crew**: when a finished job's branch, base branch, or worktree link is gone, `zcrew_get_diff` and `/api/jobs/:id/diff` report `branchIssue` (`landed` or `lost`). `zcrew_finalize_job` accepts `action: "mark_merged"` for landed work: it updates the job only and is refused without evidence in history. A failed `merge` on such a job now explains the cause instead of returning a raw git error. The office lists these jobs under "Branch no longer available".
 - **z-crew refuses requests from web pages**: the daemon now rejects any request whose `Host` is not loopback or whose `Origin` is not its own page (`403`), and any body not sent as `application/json` (`415`). Previously a page open in the browser could dispatch jobs, add members, or trust repo commands. CLI and MCP clients are unaffected.
 - **Test verdicts on Claude Code**: hooks read `tool_response`; a red run hidden by a pipe (`npm test | tail`) is no longer recorded as passed. Without an exit code or a runner summary the result is inconclusive. `harvest-advisor` shares the same verdict.
 - **z-brain observer scope and retention**: the home directory and folders above it are no longer watched. Retention now runs even when the hook spool is empty, in bounded passes, and drops events of non-project folders before the oldest project events (cap: 100,000 rows).

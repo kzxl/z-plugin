@@ -108,6 +108,58 @@ export async function checkMergeability(repoRoot, targetRef, candidateTreeOrComm
   }
 }
 
+async function tryGit(args, cwd) {
+  try {
+    return (await runGit(args, cwd)).stdout.trim();
+  } catch {
+    return null;
+  }
+}
+
+async function findLandedCommit(repoRoot, ref, jobId, branchHead) {
+  const tagged = await tryGit(['log', ref, '-n', '1', '--fixed-strings', `--grep=${jobId}`, '--format=%H%x00%s'], repoRoot);
+  if (tagged) {
+    const [commit, subject] = tagged.split('\0');
+    // The newest mention decides, so work that landed and was reverted afterwards does not count.
+    return /^revert\b/i.test(subject) ? null : commit;
+  }
+  if (!branchHead) return null;
+  // `git cherry` lists one line per branch commit: '-' when ref already holds the same patch.
+  const cherry = await tryGit(['cherry', ref, branchHead], repoRoot);
+  if (!cherry || cherry.split('\n').some((line) => !line.startsWith('- '))) return null;
+  return tryGit(['rev-parse', '--verify', `${ref}^{commit}`], repoRoot);
+}
+
+/**
+ * Explains why a finished worktree job can no longer be merged, or returns null when it still can.
+ * 'landed' requires evidence in history (job id or identical patches); anything else is 'lost', because
+ * the leftover folder may then be the only copy of the work.
+ */
+export async function inspectBranchIssue(job) {
+  const root = job.repoPath;
+  const resolve = (ref) => tryGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root);
+  const linked = fs.existsSync(path.join(job.worktreePath, '.git')) && (await isGitRepo(job.worktreePath));
+  const branchHead = await resolve(`refs/heads/${job.branchName}`);
+  const baseExists = !job.baseBranch || Boolean(await resolve(job.baseBranch));
+  if (linked && branchHead && baseExists) return null;
+
+  const issue = {
+    state: 'lost',
+    branchExists: Boolean(branchHead),
+    baseExists,
+    folder: fs.existsSync(job.worktreePath) ? job.worktreePath : null,
+    commit: null,
+    landedIn: null,
+  };
+  const current = await tryGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], root);
+  for (const ref of new Set([job.baseBranch, current, 'main', 'master'].filter(Boolean))) {
+    if (!(await resolve(ref))) continue;
+    const commit = await findLandedCommit(root, ref, job.id, branchHead);
+    if (commit) return { ...issue, state: 'landed', commit, landedIn: ref };
+  }
+  return issue;
+}
+
 export async function getWorktreeDiff(workDir, maxChars = 40_000, options = {}) {
   const { stdout: statusRaw } = await runGit(['status', '--porcelain', '-uall'], workDir);
   const statusText = statusRaw.trimEnd();

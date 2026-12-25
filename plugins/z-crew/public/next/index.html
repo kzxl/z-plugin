@@ -60,6 +60,14 @@
           <span id="grip" class="grip" draggable="true" title="Drag onto a robot to give it this mission" aria-hidden="true"></span>
           <button type="submit" id="deploy" class="go">Deploy</button>
         </div>
+        <details class="order-more">
+          <summary><span id="check-note">No check, result stays unverified</span></summary>
+          <label for="check">Check command</label>
+          <input id="check" placeholder="For example: npm test" autocomplete="off" spellcheck="false">
+          <label for="scope">Only change these paths</label>
+          <textarea id="scope" rows="2" placeholder="src/api/, README.md" spellcheck="false"></textarea>
+          <p class="note">Separate paths with commas. End a folder with a slash. Leave empty to allow every file.</p>
+        </details>
         <p id="order-note" class="note" role="status" hidden></p>
       </form>
     </aside>
