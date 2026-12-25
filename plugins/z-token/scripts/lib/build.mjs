@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { isLinkedWorktree } from "./linked-worktree.mjs";
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".vs", "bin", "obj", "packages", "TestResults"]);
 
@@ -24,7 +25,7 @@ const MSBUILD_CANDIDATES = [
   "C:/Program Files/Microsoft Visual Studio/18/Insiders/MSBuild/Current/Bin/MSBuild.exe",
 ];
 
-function findProject(start) {
+export function findProject(start) {
   const root = path.resolve(start || ".");
   if (/\.(sln|csproj|fsproj|vbproj)$/i.test(root) && fs.existsSync(root)) return root;
 
@@ -38,6 +39,7 @@ function findProject(start) {
     } catch {
       return;
     }
+    if (depth > 0 && isLinkedWorktree(dir, entries)) return;
     for (const e of entries) {
       if (e.isDirectory()) {
         if (SKIP_DIRS.has(e.name)) continue;
@@ -73,6 +75,7 @@ export function detectStyle(project) {
       } catch {
         return;
       }
+      if (depth > 0 && isLinkedWorktree(dir, entries)) return;
       for (const e of entries) {
         if (e.isDirectory()) {
           if (SKIP_DIRS.has(e.name)) continue;

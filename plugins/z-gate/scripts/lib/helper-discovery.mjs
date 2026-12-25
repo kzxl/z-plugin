@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { isLinkedWorktree } from './linked-worktree.mjs';
 
 const HELPER_DIR_NAMES = new Set([
   'helpers', 'helper',
@@ -40,7 +41,7 @@ function saveHelperCache(cwd, cache) {
 }
 
 /**
- * Scan directory recursively for helper files
+ * Scan directory recursively for helper files, skipping nested linked git worktrees
  */
 function findHelperFiles(dir, maxDepth = 4, currentDepth = 0) {
   if (currentDepth > maxDepth || !fs.existsSync(dir)) return [];
@@ -48,6 +49,7 @@ function findHelperFiles(dir, maxDepth = 4, currentDepth = 0) {
   const helperFiles = [];
   try {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
+    if (currentDepth > 0 && isLinkedWorktree(dir, entries)) return [];
     for (const ent of entries) {
       if (ent.isDirectory()) {
         const lower = ent.name.toLowerCase();
@@ -77,6 +79,7 @@ function findHelperFiles(dir, maxDepth = 4, currentDepth = 0) {
 function collectFiles(dir, list) {
   try {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
+    if (isLinkedWorktree(dir, entries)) return;
     for (const ent of entries) {
       const full = path.join(dir, ent.name);
       if (ent.isDirectory() && !IGNORED_DIRS.has(ent.name.toLowerCase())) {

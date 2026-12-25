@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { isLinkedWorktree } from './linked-worktree.mjs';
 
 export const SUPPORTED_FRAMEWORKS = Object.freeze([
   'xunit',
@@ -58,7 +59,7 @@ const MANIFEST_BASENAME_RE = /^(package\.json|Directory\.Packages\.props|pytest\
 const PROJECT_EXT_RE = /\.(csproj|fsproj)$/i;
 
 /**
- * Recursively walks directory skipping IGNORE_DIRS, supporting optional predicate filter and maxDepth.
+ * Recursively walks directory skipping IGNORE_DIRS and nested linked git worktrees, supporting optional predicate filter and maxDepth.
  * @param {string} dir
  * @param {number} maxFiles
  * @param {string[]} out
@@ -75,6 +76,7 @@ export function walkFiles(dir, maxFiles = 2000, out = [], options = {}) {
   } catch {
     return out;
   }
+  if (depth > 0 && isLinkedWorktree(dir, entries)) return out;
   for (const ent of entries) {
     if (out.length >= maxFiles) break;
     if (ent.isDirectory()) {

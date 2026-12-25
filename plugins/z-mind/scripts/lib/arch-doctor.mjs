@@ -5,6 +5,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { isLinkedWorktree } from './linked-worktree.mjs';
 
 export function auditArchitecture(rootDir = process.cwd()) {
   const violations = [];
@@ -18,6 +19,7 @@ export function auditArchitecture(rootDir = process.cwd()) {
     } catch {
       return;
     }
+    if (depth > 0 && isLinkedWorktree(dir, entries)) return;
 
     for (const e of entries) {
       if (['node_modules', '.git', 'bin', 'obj', 'dist', '.vs'].includes(e.name)) continue;
