@@ -1,6 +1,6 @@
 # z-plugin Roadmap
 
-Current release: **v1.22.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
+Current release: **v1.23.0**. Every milestone below is grounded in measured repository benchmarks and test gates.
 
 ---
 
@@ -24,6 +24,12 @@ Current release: **v1.22.0**. Every milestone below is grounded in measured repo
 - **Visual regression CSSOM-lite**: density / focal / overflow + bounded `<style>` computed-style hints (no headless browser required).
 - **Ledger calibrate apply**: dashboard hints + `--apply` write path; deterministic fixture coverage.
 - **Vector readiness gate**: `npm run measure:vector` records corpus size / paraphrase signal into `bench/VECTOR-INDEX.md` before any ONNX work.
+
+---
+
+## Shipped in v1.23.0
+
+- **Z-Crew account-bound members and daemon takeover (#20, #21)**: `aip-cli` driver runs a member on one [aip](https://github.com/kzxl/ai-profiles) profile (dispatch by `memberId` only, never fails over, `full` refused); attached MCP servers take over the daemon when the owning IDE closes and report daemon version or dataDir mismatches in tool results.
 
 ---
 
