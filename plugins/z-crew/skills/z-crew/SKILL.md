@@ -16,7 +16,7 @@ Coordinate heterogeneous CLI coding agents as a dynamic, resilient crew with zer
 
 1. **Inspect roster & health**: Call `zcrew_roster_list` (or `zcrew_roster_health` to probe binary availability and versions).
 2. **Manage crew dynamically**:
-   - `zcrew_roster_add`: Register a new profile backed by a protocol driver (`claude-cli`, `codex-cli`, `grok-cli`, `gemini-cli`, `opencode-cli`, `generic-cli`, `mock`).
+   - `zcrew_roster_add`: Register a new profile backed by a protocol driver (`claude-cli`, `codex-cli`, `grok-cli`, `gemini-cli`, `opencode-cli`, `aip-cli`, `generic-cli`, `mock`). `aip-cli` members are bound to one account; see "Account-bound members (aip)".
    - `zcrew_roster_update`: Tune `roles`, `model`, `priority`, `maxConcurrency`, `fallbackTo`, `enabled`, or `clearCooldown: true`.
    - `zcrew_roster_remove`: Remove an idle member and clear dangling `fallbackTo` references.
 3. **Dispatch in parallel with isolation**:
