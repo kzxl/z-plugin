@@ -144,6 +144,26 @@ const SEMANTIC_QUERIES = [
   { q: "lãnh đạo bị mất khi tiến trình chết", project: "global", expect: ["brain-lease"] },
 ];
 
+// Weak-paraphrase slice (Proposal B1): rephrased or bilingual queries with low lexical overlap
+// with the target atom, where FTS5 alone returns noisy single-term distractors from the corpus
+// ("lock", "order", "batch", "token", "database", "observer", "tool"...). Measures the value of
+// fusing the semantic list with BM25 via Reciprocal Rank Fusion. Reported, not gated.
+const WEAK_PARAPHRASE_QUERIES = [
+  { q: "two writers collide and one gets database is locked", project: "erp", expect: ["erp-sqlite-busy", "erp-sqlite-wal"] },
+  { q: "amount shows extra digits because of binary floating point", project: "erp", expect: ["erp-money-float"] },
+  { q: "login token dies in the middle of printing a big batch", project: "erp", expect: ["erp-jwt-expiry"] },
+  { q: "another server removes my lock key", project: "erp", expect: ["erp-redis-lock"] },
+  { q: "company isolation bypassed by handwritten queries", project: "erp", expect: ["erp-multitenant"] },
+  { q: "giao diện đứng hình khi bảng lớn", project: "erp", expect: ["erp-wpf-freeze"] },
+  { q: "permissions still old after changing a user's role", project: "erp", expect: ["erp-permission-cache"] },
+  { q: "lock both tables in the same order to stop the circular wait", project: "erp", expect: ["erp-deadlock-orderid"] },
+  { q: "VAT khác nhau giữa hoá đơn và sổ cái", project: "erp", expect: ["erp-vat-rounding"] },
+  { q: "tiến trình chết làm mất thao tác sửa file", project: "global", expect: ["brain-spool"] },
+  { q: "leader flag gone after the observer process died", project: "global", expect: ["brain-lease"] },
+  { q: "tool payload shape differs between IDE hosts", project: "global", expect: ["host-qoder-hook", "host-antigravity-hook"] },
+  { q: "same problem saved twice with different wording creates duplicates", project: "global", expect: ["brain-dedupe"] },
+];
+
 const LIVE_QUERIES = [
   "database deadlock RefId goods receipt",
   "tồn kho âm khi giữ hàng",
@@ -301,6 +321,7 @@ async function runFixture({ writeReport }) {
   for (const item of QUERIES) hybrid(item);
   for (const item of QUERIES) ftsOnly(item);
   for (const item of SEMANTIC_QUERIES) hybrid(item);
+  for (const item of WEAK_PARAPHRASE_QUERIES) hybrid(item);
 
   const results = [
     evaluate("hybrid (production)", hybrid, QUERIES, idByKey),
@@ -311,6 +332,12 @@ async function runFixture({ writeReport }) {
     evaluate("hybrid (production)", hybrid, SEMANTIC_QUERIES, idByKey),
     evaluate("raw FTS5", ftsOnly, SEMANTIC_QUERIES, idByKey),
   ];
+  const weakParaphrase = [
+    evaluate("hybrid (production)", hybrid, WEAK_PARAPHRASE_QUERIES, idByKey),
+    evaluate("raw FTS5", ftsOnly, WEAK_PARAPHRASE_QUERIES, idByKey),
+  ];
+  const weakMrrLift = weakParaphrase[0].mrr - weakParaphrase[1].mrr;
+  const weakHit3Lift = (weakParaphrase[0].hitAt3 - weakParaphrase[1].hitAt3) * 100;
 
   const nameOf = (id) => idByAtomId.get(id) || `#${id}`;
   const failures = [];
@@ -353,6 +380,17 @@ async function runFixture({ writeReport }) {
   }
   for (const miss of semantic[0].misses) {
     console.log(`      - miss "${miss.query}" expected [${miss.expect.join(", ")}]`);
+  }
+
+  console.log(`  weakParaphrase slice (${WEAK_PARAPHRASE_QUERIES.length} queries, low lexical overlap + noisy FTS5 distractors, informational):`);
+  for (const r of weakParaphrase) {
+    console.log(
+      `    ${r.system.padEnd(22)} hit@1 ${pct(r.hitAt1)}  hit@3 ${pct(r.hitAt3)}  recall@5 ${pct(r.recallAt5)}  MRR ${r.mrr.toFixed(3)}  miss ${pct(r.emptyRate)}`
+    );
+  }
+  console.log(`    RRF fusion lift over raw FTS5: hit@3 ${weakHit3Lift.toFixed(1)}pp, MRR ${weakMrrLift >= 0 ? "+" : ""}${weakMrrLift.toFixed(3)}`);
+  for (const miss of weakParaphrase[0].misses) {
+    console.log(`      - miss "${miss.query}" expected [${miss.expect.join(", ")}] got [${miss.got.map(nameOf).join(", ") || "(none)"}]`);
   }
 
   const latencies = [];
@@ -398,11 +436,27 @@ async function runFixture({ writeReport }) {
     lines.push("");
     lines.push(...reportTable(semantic));
     lines.push("");
-    lines.push("These queries express the same problem without reusing the atom's words. Raw FTS5 struggles on them; the bilingual concept + character-trigram TF-IDF fallback closes the recall gap without external embeddings.");
+    lines.push("These queries express the same problem without reusing the atom's words. Raw FTS5 struggles on them; the bilingual concept + character-trigram TF-IDF semantic list closes the recall gap without external embeddings.");
+    lines.push("");
+    lines.push(`## weakParaphrase slice (${WEAK_PARAPHRASE_QUERIES.length} queries, informational)`);
+    lines.push("");
+    lines.push(...reportTable(weakParaphrase));
+    lines.push("");
+    lines.push(`RRF fusion lift over raw FTS5: hit@3 ${weakHit3Lift.toFixed(1)}pp, MRR ${weakMrrLift >= 0 ? "+" : ""}${weakMrrLift.toFixed(3)}.`);
+    lines.push("");
+    lines.push("Rephrased or bilingual queries with low lexical overlap where FTS5 alone surfaces noisy single-term distractors (lock, order, batch, token, database, observer, tool). Measures the value of always fusing the semantic list with BM25.");
+    if (weakParaphrase[0].misses.length > 0) {
+      lines.push("");
+      lines.push("### weakParaphrase misses (not in top 5)");
+      lines.push("");
+      for (const miss of weakParaphrase[0].misses) {
+        lines.push(`- "${miss.query}" expected [${miss.expect.join(", ")}] got [${miss.got.map(nameOf).join(", ") || "(none)"}]`);
+      }
+    }
     lines.push("");
     lines.push("## Notes");
     lines.push("");
-    lines.push("- `hybrid (production)` = `searchKnowledge()`: FTS5 BM25 with field weights (question 6x), LIKE fallback, and a zero-dependency bilingual EN<->VI concept + character-trigram TF-IDF cosine semantic fallback when FTS5 returns fewer than `limit` strong matches.");
+    lines.push("- `hybrid (production)` = `searchKnowledge()`: two bounded candidate lists fused with Reciprocal Rank Fusion (`sum 1/(60+rank)`): a lexical list (FTS5 BM25 with field weights, question 6x, top `limit*3`, plus LIKE fallback) and a semantic list (zero-dependency bilingual EN<->VI concept postings + character-trigram TF-IDF cosine, top `limit*3`). The RRF vote feeds a unified re-ranker that keeps trust, project scope, tag, exact-prefix, and single-term collision tie-breakers.");
     lines.push("- `raw FTS5` = same sanitized query, BM25 order only. The gap is the value of the re-rank layer; on unambiguous lexical queries both saturate, so the layer is a policy (scope/trust) rather than an accuracy gain.");
     lines.push("- Corpus holds near-duplicate distractors (deadlock on RefId vs OrderId, WAL vs SQLITE_BUSY) so ranking, not just matching, is measured.");
     lines.push("- Multi-relevance queries (e.g. stock drift + warehouse transfer) make recall@5 meaningful.");
@@ -423,6 +477,12 @@ async function runFixture({ writeReport }) {
           rankingErrors: prod.rankErrors,
           paraphrase: semantic.map(({ misses, rankErrors, ...rest }) => rest),
           paraphraseMisses: semantic[0].misses,
+          weakParaphrase: {
+            queries: WEAK_PARAPHRASE_QUERIES.length,
+            results: weakParaphrase.map(({ misses, rankErrors, ...rest }) => rest),
+            liftOverRawFts: { hitAt3Pp: Number(weakHit3Lift.toFixed(1)), mrr: Number(weakMrrLift.toFixed(3)) },
+            misses: weakParaphrase[0].misses,
+          },
         },
         null,
         2
