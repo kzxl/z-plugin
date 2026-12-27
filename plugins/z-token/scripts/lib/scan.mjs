@@ -624,6 +624,8 @@ export function search(opts) {
   if (error) return { text: error, stats: { matches: 0 } };
 
   const out = [];
+  const enrichedMatches = [];
+  const symbolByFile = new Map();
   let matches = 0;
   let totalMatches = 0;
   const hitFiles = new Set();
@@ -641,7 +643,26 @@ export function search(opts) {
     const from = Math.max(0, hit.lineIdx - ctxLines);
     const to = Math.min(hit.rows.length - 1, hit.lineIdx + ctxLines);
     for (let j = from; j <= to; j++) {
-      const prefix = j === hit.lineIdx ? `${hit.rel}:${j + 1}: ` : `  ${j + 1}| `;
+      let suffix = "";
+      if (j === hit.lineIdx && (opts.enrichSymbols === true || opts.groupBySymbol === true)) {
+        const abs = path.resolve(process.cwd(), hit.rel);
+        const code = /\.(cs|ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|swift|c|cc|cpp|h|hpp)$/i.test(hit.rel);
+        let sym = null;
+        if (code) {
+          if (!symbolByFile.has(abs)) {
+            let syms = [];
+            try { syms = extractFileSymbols(fs.readFileSync(abs, "utf8")); } catch {}
+            symbolByFile.set(abs, syms);
+          }
+          const containing = symbolByFile.get(abs).filter(s => Number(s.line) <= j + 1 && Number(s.endLine || s.line) >= j + 1).sort((a,b) => (a.endLine-a.line)-(b.endLine-b.line));
+          sym = containing[0]?.name || null;
+        }
+        const file = path.relative(path.resolve(opts.workspaceRoot || process.cwd()), abs).split(path.sep).join("/");
+        const address = `${file}:${j + 1}${sym ? `::${sym}` : ""}`;
+        enrichedMatches.push({ file, line: j + 1, text: hit.rows[j], symbol: sym, address });
+        if (opts.enrichSymbols === true && sym) suffix = `::${sym}`;
+      }
+      const prefix = j === hit.lineIdx ? `${hit.rel}:${j + 1}${suffix}: ` : `  ${j + 1}| `;
       const line = prefix + hit.rows[j].slice(0, 240);
       bytes += line.length + 1;
       out.push(line);
@@ -719,8 +740,14 @@ export function search(opts) {
     : `Found ${totalMatches} match(es) in ${hitFiles.size} file(s)` +
       (totalMatches > matches ? `, showing ${matches} (capped; narrow the pattern or set maxMatches)` : "");
   if (out.length === 0) return { text: `${header}\nNo matching lines.`, stats: { matches: 0, totalMatches: 0, contextLines: resolvedContext ?? 0 } };
-  return {
-    text: `${header}\n\n${out.join("\n").trimEnd()}`,
-    stats: { matches, totalMatches, contextLines: resolvedContext ?? 0 },
-  };
+  let text = `${header}\n\n${out.join("\n").trimEnd()}`;
+  const result = { text, stats: { matches, totalMatches, contextLines: resolvedContext ?? 0 } };
+  if (opts.enrichSymbols === true || opts.groupBySymbol === true) result.matches = enrichedMatches;
+  if (opts.groupBySymbol === true) {
+    const tree = {};
+    for (const m of enrichedMatches) { const bucket = m.symbol || (m.file ? "(top-level)" : "(unresolved)"); tree[m.file] ||= {}; tree[m.file][bucket] ||= { references: 0, matches: [] }; tree[m.file][bucket].references++; tree[m.file][bucket].matches.push({ line: m.line, text: m.text }); }
+    result.text += `\n\n## References\n${JSON.stringify(tree, null, 2)}`;
+    result.references = tree;
+  }
+  return result;
 }

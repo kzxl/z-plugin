@@ -4,6 +4,49 @@
 import fs from "node:fs";
 import path from "node:path";
 import cp from "node:child_process";
+import { extractFileSymbols } from "./symbol-cache.mjs";
+
+export function parseSourceLocations(output, { workspaceRoot = process.cwd() } = {}) {
+  const clean = String(output || "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+  const found = new Map();
+  const add = (raw, line, column, framework, role) => {
+    let file = raw.replace(/^file:\/\//, "");
+    try { file = decodeURIComponent(file); } catch {}
+    if (!path.isAbsolute(file)) file = path.resolve(workspaceRoot, file);
+    const abs = path.resolve(file), root = path.resolve(workspaceRoot);
+    const rel = path.relative(root, abs);
+    if (rel.startsWith("..") || path.isAbsolute(rel) || /(^|[\\/])node_modules([\\/]|$)/i.test(rel) || !Number(line)) return;
+    const item = { file: rel.split(path.sep).join("/"), line: Number(line), framework, role };
+    if (column) item.column = Number(column);
+    found.set(`${item.file}:${item.line}:${item.column || ""}`, item);
+  };
+  for (const l of clean.split(/\r?\n/)) {
+    let m;
+    if ((m = l.match(/(?:in\s+)?([\w./\\-]+\.(?:cs|vb|fs))\((\d+),(\d+)\)/i))) add(m[1],m[2],m[3],"dotnet","error");
+    if ((m = l.match(/in\s+([\w./\\-]+\.(?:cs|vb|fs)):line\s+(\d+)/i))) add(m[1],m[2],null,"dotnet","frame");
+    if ((m = l.match(/File\s+["']([^"']+)["'],\s*line\s+(\d+)/i))) add(m[1],m[2],null,"pytest","frame");
+    if ((m = l.match(/(?:at\s+.*?\()?((?:file:\/\/)?[\w./\\:-]+\.(?:m?js|cjs|tsx?|jsx?)):(\d+)(?::(\d+))?\)?/i))) add(m[1],m[2],m[3],"node","frame");
+    if ((m = l.match(/(?:-->|panic:.*?\()\s*([\w./\\-]+\.rs):(\d+):(\d+)/i))) add(m[1],m[2],m[3],"rust","error");
+    if ((m = l.match(/([\w./\\-]+\.go):(\d+):(\d+)/i))) add(m[1],m[2],m[3],"go","frame");
+    if ((m = l.match(/(?:^|\s)([\w./\\-]+\.(?:py|tsx?|jsx?|cs|go|rs)):(\d+)(?::(\d+))?/i))) add(m[1],m[2],m[3],/\.py$/i.test(m[1])?"pytest":"test","frame");
+  }
+  return [...found.values()];
+}
+
+export function enrichFailureContext(output, opts = {}) {
+  const root = path.resolve(opts.workspaceRoot || process.cwd());
+  const locs = parseSourceLocations(output, { workspaceRoot: root }).slice(0, Math.max(0, opts.maxSnippets ?? 3));
+  let budget = Math.max(0, opts.maxTotalBytes ?? 4096);
+  const matches = locs.map(loc => {
+    let symbol = null, snippet;
+    const abs = path.join(root, loc.file);
+    try { const st = fs.statSync(abs); if (st.size <= 2_000_000) { const src = fs.readFileSync(abs, "utf8"); if (!src.includes("\0")) { const syms=extractFileSymbols(src); symbol=syms.filter(s=>s.line<=loc.line&&(s.endLine||s.line)>=loc.line).sort((a,b)=>(a.endLine-a.line)-(b.endLine-b.line))[0]?.name||null; if(opts.includeSnippets===true) snippet=src.split(/\r?\n/).slice(Math.max(0,loc.line-1),Math.max(0,loc.line-1)+(opts.maxLinesPerSnippet||12)).join("\n"); } } } catch {}
+    const address = `${loc.file}:${loc.line}${symbol?`::${symbol}`:""}`;
+    if (snippet) { const size=Buffer.byteLength(snippet); if(size<=budget) budget-=size; else snippet=undefined; }
+    return { ...loc, symbol, address, ...(snippet?{snippet}:{}) };
+  });
+  return { matches, text: matches.map(m=>`${m.address}${m.snippet?`\n${m.snippet}`:""}`).join("\n") };
+}
 
 export function compactTestLog(rawOutput, opts = {}) {
   const cleanOutput = String(rawOutput || "").replace(/\x1b\[[0-9;]*m/g, "");

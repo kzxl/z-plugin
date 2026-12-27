@@ -64,7 +64,11 @@ export const DEFAULT_CONFIG = {
     contextSparse: 1,
     sparseThreshold: 10,
     legacyEncodings: ["windows-1258"],
+    enrichSymbols: false,
+    groupBySymbol: false,
   },
+  failureContext: { enabled: false, includeSnippets: false, maxSnippets: 3, maxLinesPerSnippet: 12, maxTotalBytes: 4096 },
+  hooks: { postToolSymbolContext: false, maxLocations: 8, maxContextBytes: 2048, maxLatencyMs: 10 },
   run: {
     timeoutMs: 600000,
   },

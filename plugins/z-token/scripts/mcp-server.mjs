@@ -333,6 +333,8 @@ const TOOLS = [
         path: { type: "string", description: "File or directory, default cwd" },
         maxMatches: { type: "number", description: "Default 30, max 200" },
         context: { type: "number", description: "Context lines each side, default 2" },
+        enrichSymbols: { type: "boolean" },
+        groupBySymbol: { type: "boolean" },
       },
       required: ["pattern"],
     },
@@ -482,7 +484,7 @@ async function callTool(name, args) {
       return { text, data: res };
     }
     case "search":
-      return search({ ...a, ...searchOpts });
+      return search({ ...a, ...searchOpts, enrichSymbols: a.enrichSymbols ?? config?.search?.enrichSymbols, groupBySymbol: a.groupBySymbol ?? config?.search?.groupBySymbol });
     case "build":
       return runBuild(a, config);
     case "run":
