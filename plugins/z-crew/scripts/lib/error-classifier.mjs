@@ -1,5 +1,5 @@
-const QUOTA_RE =
-  /\b(402|429|payment required|balance exhausted|rate[_ -]?limit|usage[_ -]?limit|quota|too many requests|credit balance|5-hour|limit reached|overloaded|capacity|insufficient_quota)\b/i;
+const BILLING_RE = /\b(402|payment required|balance exhausted|credit balance|insufficient_quota|pricingUrl)\b/i;
+const QUOTA_RE = /\b(429|rate[_ -]?limit|too many requests|overloaded|capacity|5-hour|usage[_ -]?limit|limit reached|quota)\b/i;
 
 const AUTH_RE =
   /\b(401|403|unauthorized|not logged in|not signed in|sign in required|login required|invalid api key|authentication failed|please run .*login|grok login|claude login|expired token|credentials)\b/i;
@@ -62,11 +62,15 @@ export function classifyFailure({
 
   const haystack = `${errorMessage}\n${stderrTail}\n${stdoutTail}`;
 
+  if (BILLING_RE.test(haystack)) {
+    return { kind: 'billing_exhausted', retryable: true, cooldownSec: 21600, reason: 'Billing balance or credits exhausted.' };
+  }
+
   if (QUOTA_RE.test(haystack)) {
     return {
       kind: 'rate_limit',
       retryable: true,
-      cooldownSec: 300,
+      cooldownSec: 120,
       reason: 'Quota or rate limit detected.',
     };
   }
@@ -75,7 +79,7 @@ export function classifyFailure({
     return {
       kind: 'auth_error',
       retryable: true,
-      cooldownSec: 600,
+      cooldownSec: 3600,
       reason: 'Authentication or login required.',
     };
   }

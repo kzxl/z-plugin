@@ -591,6 +591,25 @@ export class CrewDb {
     return stats;
   }
 
+  getMemberDimensionStats() {
+    const jobs = this.db.prepare("SELECT member_id, requested_role, allowed_files_json, status, verify_exit_code, started_at, finished_at FROM jobs WHERE status IN ('completed','merged','kept','failed')").all();
+    const groups = new Map();
+    for (const job of jobs) {
+      let files = safeParseJson(job.allowed_files_json, []);
+      const primaryExt = Array.isArray(files) ? (path.extname(String(files.find((f) => typeof f === 'string' && !String(f).endsWith('/')) || '')).toLowerCase() || 'any') : 'any';
+      const role = String(job.requested_role || 'any').toLowerCase();
+      const key = `${job.member_id}\0${role}\0${primaryExt}`;
+      const group = groups.get(key) ?? { memberId: String(job.member_id), role, ext: primaryExt, totalJobs: 0, wins: 0, fails: 0, verifyPass: 0, verifyTotal: 0, seconds: [] };
+      group.totalJobs++;
+      if (['completed','merged','kept'].includes(job.status)) group.wins++;
+      if (job.status === 'failed') group.fails++;
+      if (job.verify_exit_code !== null) { group.verifyTotal++; if (Number(job.verify_exit_code) === 0) group.verifyPass++; }
+      if (job.started_at && job.finished_at) { const sec = (Date.parse(job.finished_at) - Date.parse(job.started_at)) / 1000; if (Number.isFinite(sec)) group.seconds.push(sec); }
+      groups.set(key, group);
+    }
+    return [...groups.values()].map(({ seconds, ...g }) => ({ ...g, verifyRate: g.verifyTotal ? Math.round(g.verifyPass / g.verifyTotal * 100) : null, avgSec: seconds.length ? Math.max(0, Math.round(seconds.reduce((a,b)=>a+b,0)/seconds.length)) : null }));
+  }
+
   nextQueueSeq() {
     const row = this.db.prepare('SELECT COALESCE(MAX(queue_seq), 0) + 1 AS seq FROM jobs').get();
     return Number(row?.seq ?? 1);

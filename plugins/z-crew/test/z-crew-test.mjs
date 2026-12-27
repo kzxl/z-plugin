@@ -114,11 +114,20 @@ try {
     const rl = classifyFailure({ exitCode: 1, stderrTail: 'HTTP 429 rate limit reached' });
     check(rl.kind === 'rate_limit' && rl.retryable && rl.cooldownSec > 0, 'rate_limit classified with cooldown');
     const bal = classifyFailure({ exitCode: 1, stderrTail: 'API error (status 402 Payment Required): Grok Build usage balance exhausted' });
-    check(bal.kind === 'rate_limit' && bal.retryable && bal.cooldownSec > 0, '402 balance exhausted classified as rate_limit with cooldown');
+    check(bal.kind === 'billing_exhausted' && bal.retryable && bal.cooldownSec === 21600, '402 balance exhausted classified with six-hour cooldown');
+    const balText = classifyFailure({ stderrTail: 'balance exhausted' });
+    check(balText.kind === 'billing_exhausted' && balText.cooldownSec === 21600, 'balance exhaustion gets six-hour cooldown');
+    check(rl.cooldownSec === 120, '429 gets two-minute cooldown');
+    const forbidden = classifyFailure({ stderrTail: 'HTTP 403 Forbidden' });
+    const pricing = classifyFailure({ stderrTail: 'pricingUrl' });
+    check(forbidden.kind === 'auth_error' && forbidden.cooldownSec >= 3600, '403 gets long auth cooldown');
+    check(pricing.kind === 'billing_exhausted' && pricing.cooldownSec === 21600, 'pricingUrl classifies billing exhaustion');
     const auth = classifyFailure({ exitCode: 1, stderrTail: 'Error: Not signed in. run grok login' });
     check(auth.kind === 'auth_error' && auth.retryable && auth.cooldownSec > 0, 'auth_error classified with cooldown');
     const sb = classifyFailure({ exitCode: 1, stderrTail: 'helper_unknown_error: setup refresh had errors' });
     check(sb.kind === 'sandbox_error' && sb.retryable, 'sandbox_error classified');
+    const bin = classifyFailure({ stderrTail: 'command not found' });
+    check(bin.kind === 'binary_missing' && bin.cooldownSec === 600, 'binary_missing cooldown remains compatible');
     const vf = classifyFailure({ verificationFailed: true, errorMessage: 'exit 1' });
     check(vf.kind === 'verification_failed' && !vf.retryable, 'verification_failed is non-retryable');
   }

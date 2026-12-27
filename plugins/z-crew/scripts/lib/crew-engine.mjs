@@ -335,6 +335,7 @@ export class CrewEngine extends EventEmitter {
     const members = this.db.listMembers();
     const dbCounts = this.db.getActiveJobCounts();
     const memberStats = this.db.getMemberStats();
+    const dimensionStats = this.db.getMemberDimensionStats();
     const freshWinPath = process.platform === 'win32' ? await getFreshWindowsPath() : undefined;
     const nowMs = Date.now();
     const defaultStats = {
@@ -365,6 +366,7 @@ export class CrewEngine extends EventEmitter {
           cooldownActive: isCooldownActive(member.cooldownUntil, nowMs),
           capabilities: driver.capabilities,
           stats: memberStats[member.id] ?? { ...defaultStats },
+          dimensionStats: dimensionStats.filter((s) => s.memberId === member.id),
         };
       }),
     );
@@ -535,7 +537,7 @@ export class CrewEngine extends EventEmitter {
     );
   }
 
-  async selectCandidate({ memberId, role, allowFallback = true, excludeIds = new Set() }) {
+  async selectCandidate({ memberId, role, allowFallback = true, excludeIds = new Set(), allowedFiles = [] }) {
     const roster = await this.listRoster(false);
     const byId = new Map(roster.map((m) => [m.id, m]));
 
@@ -604,7 +606,9 @@ export class CrewEngine extends EventEmitter {
       }
 
       if (eligible.length > 0) {
-        eligible.sort((a, b) => a.priority - b.priority || a.activeJobs - b.activeJobs || a.id.localeCompare(b.id));
+        const ext = path.extname(String(allowedFiles.find((f) => typeof f === 'string' && !f.endsWith('/')) || '')).toLowerCase() || 'any';
+        const score = (m) => { const d = m.dimensionStats?.find((s) => s.role === targetRole && s.ext === ext && s.totalJobs >= 3); return d ? (d.verifyRate ?? d.wins / d.totalJobs * 100) : null; };
+        eligible.sort((a, b) => a.priority - b.priority || ((score(b) ?? -1) - (score(a) ?? -1)) || a.activeJobs - b.activeJobs || a.id.localeCompare(b.id));
         return { member: eligible[0], reroutedFrom: null, rerouteReason: null };
       }
 
@@ -1047,7 +1051,11 @@ export class CrewEngine extends EventEmitter {
       // Account-bound members run only when dispatched by memberId.
       const matching = roster
         .filter((m) => !isExplicitAccount(m) && Array.isArray(m.roles) && m.roles.some((r) => String(r).toLowerCase() === targetRole))
-        .sort((a, b) => a.priority - b.priority || a.activeJobs - b.activeJobs || a.id.localeCompare(b.id));
+        .sort((a, b) => {
+          const ext = path.extname(String((job.allowedFiles ?? []).find((f) => typeof f === 'string' && !f.endsWith('/')) || '')).toLowerCase() || 'any';
+          const score = (m) => { const d = m.dimensionStats?.find((s) => s.role === targetRole && s.ext === ext && s.totalJobs >= 3); return d ? (d.verifyRate ?? d.wins / d.totalJobs * 100) : null; };
+          return a.priority - b.priority || ((score(b) ?? -1) - (score(a) ?? -1)) || a.activeJobs - b.activeJobs || a.id.localeCompare(b.id);
+        });
       if (matching.length === 0) {
         return {
           permanent: true,
