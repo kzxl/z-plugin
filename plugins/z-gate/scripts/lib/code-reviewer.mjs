@@ -244,6 +244,254 @@ async function analyzeBlastRadius(files, addedLines, cwd) {
   return blastFindings;
 }
 
+// -------------------------------------------------------------
+// New-Symbol Churn Guard (MSR '26, arXiv:2601.17627): duplicate helpers & orphan new symbols
+// -------------------------------------------------------------
+const CHURN_ENTRYPOINT_PATH_RE = /(?:^|\/)bin\/|(?:^|\/)cli\.(?:mjs|cjs|js|ts)$/i;
+const CHURN_EXCLUDED_NAMES = new Set([
+  'main', 'constructor', 'render', 'setup', 'data', 'computed', 'watch', 'dispose', 'configure', 'configureservices',
+  'componentdidmount', 'componentdidupdate', 'componentwillunmount', 'shouldcomponentupdate', 'componentdidcatch',
+  'getderivedstatefromprops', 'getsnapshotbeforeupdate', 'beforecreate', 'created', 'beforemount', 'mounted',
+  'beforeupdate', 'updated', 'beforeunmount', 'unmounted', 'beforedestroy', 'destroyed', 'activated', 'deactivated',
+  'onmounted', 'onunmounted', 'onbeforemount', 'onupdated', 'ngoninit', 'ngondestroy', 'ngonchanges', 'ngafterviewinit',
+  'oninitialized', 'oninitializedasync', 'onparametersset', 'onparameterssetasync', 'onafterrender', 'onafterrenderasync'
+]);
+const CHURN_EVENT_HANDLER_RE = /_(?:Click|Load|Loaded|Changed|Checked|Closing|Closed|Shown|KeyDown|KeyUp|Validating|Validated)$/;
+const HELPER_NAME_SUFFIX_RE = /(?:helpers?|utils?|utilities|extensions?|common)$/i;
+const HELPER_PATH_RE = /(?:^|\/)(?:helpers?|utils?|utilities|extensions?|common|shared)\//i;
+const CS_LIKE_FILE_RE = /\.(?:cs|java|kt)$/i;
+const CS_MODIFIERS = '(?:public|private|protected|internal|static|async|virtual|override|sealed|abstract|partial|extern|new|unsafe)';
+const CS_METHOD_RE = new RegExp(`^\\s*((?:${CS_MODIFIERS}\\s+)+)(?:[\\w<>\\[\\],.?]+\\s+)+([A-Za-z_][\\w]*)\\s*\\(`);
+const TS_MEMBER_RE = /^\s*(public|private|protected)\s+(?:static\s+)?(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(/;
+const JS_FUNCTION_RE = /^\s*(export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/;
+const JS_ARROW_RE = /^\s*(export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/;
+const CLASS_RE = /^\s*((?:export\s+(?:default\s+)?)?(?:(?:public|private|protected|internal|static|sealed|abstract|partial)\s+)*)class\s+([A-Za-z_$][\w$]*)/;
+const PY_DEF_RE = /^\s*(?:async\s+)?def\s+([A-Za-z_][\w]*)\s*\(/;
+const HIDDEN_DIR_RE = /(?:^|\/)\.(?!\.?\/)[^/]+\//;
+const SOURCE_FILE_RE = /\.(?:cs|vb|fs|ts|tsx|js|jsx|mjs|cjs|vue|svelte|py|go|rs|java|kt|razor|cshtml|xaml|html)$/i;
+const DUPLICATE_SIMILARITY_THRESHOLD = 0.72;
+const MAX_ORPHAN_LOOKUPS = 12;
+
+/**
+ * Extract a declared function/method/class from one source line.
+ * Returns { name, kind: 'function'|'class', exported, isOverride } or null.
+ */
+function extractDeclaredSymbol(code, file) {
+  const f = normRelPath(file);
+  let m = code.match(CLASS_RE);
+  if (m) {
+    const mods = m[1] || '';
+    const exported = /\bexport\b|\bpublic\b|\bprotected\b/.test(mods) || (CS_LIKE_FILE_RE.test(f) && !/\b(?:private|internal)\b/.test(mods));
+    return { name: m[2], kind: 'class', exported, isOverride: false };
+  }
+  m = code.match(JS_FUNCTION_RE);
+  if (m) return { name: m[2], kind: 'function', exported: Boolean(m[1]), isOverride: false };
+  m = code.match(JS_ARROW_RE);
+  if (m) return { name: m[2], kind: 'function', exported: Boolean(m[1]), isOverride: false };
+  m = code.match(PY_DEF_RE);
+  if (m) return { name: m[1], kind: 'function', exported: !m[1].startsWith('_'), isOverride: false };
+  m = code.match(TS_MEMBER_RE);
+  if (m) {
+    // In C#/Java/Kotlin "<access> Name(" without a return type is a constructor -> ignored.
+    if (CS_LIKE_FILE_RE.test(f)) return null;
+    return { name: m[2], kind: 'function', exported: m[1] === 'public', isOverride: false };
+  }
+  m = code.match(CS_METHOD_RE);
+  if (m) {
+    const mods = m[1];
+    if (/^(?:return|await|throw|new|else)$/.test(m[2])) return null;
+    return {
+      name: m[2],
+      kind: 'function',
+      exported: /\b(?:public|protected)\b/.test(mods),
+      isOverride: /\b(?:override|abstract|extern|partial)\b/.test(mods)
+    };
+  }
+  return null;
+}
+
+function isChurnExcludedFile(file) {
+  const f = normRelPath(file);
+  if (!f || isNonProdBlastPath(f)) return true;
+  if (CHURN_ENTRYPOINT_PATH_RE.test(f)) return true;
+  return COMPOSITION_ROOT_RE.test(path.basename(f)) || COMPOSITION_DIR_RE.test(f);
+}
+
+function isChurnExcludedName(name) {
+  if (!name || name.length < 4) return true;
+  return CHURN_EXCLUDED_NAMES.has(name.toLowerCase()) || CHURN_EVENT_HANDLER_RE.test(name);
+}
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeSymbolStem(name) {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/async$/, '')
+    .replace(HELPER_NAME_SUFFIX_RE, '');
+}
+
+function charTrigrams(s) {
+  const padded = `  ${s} `;
+  const grams = new Set();
+  for (let i = 0; i + 3 <= padded.length; i++) grams.add(padded.slice(i, i + 3));
+  return grams;
+}
+
+/** Char-trigram Dice coefficient on normalized stems (0..1). */
+export function symbolSimilarity(a, b) {
+  const sa = normalizeSymbolStem(a);
+  const sb = normalizeSymbolStem(b);
+  if (!sa || !sb) return 0;
+  if (sa === sb) return 1;
+  const ga = charTrigrams(sa);
+  const gb = charTrigrams(sb);
+  let shared = 0;
+  for (const g of ga) if (gb.has(g)) shared++;
+  return (2 * shared) / (ga.size + gb.size);
+}
+
+/**
+ * Detect symbol churn risk on newly introduced production symbols:
+ *  - Check A: DUPLICATE_HELPER_SYMBOL — new helper closely duplicates an existing project helper (R_REUSE).
+ *  - Check B: ORPHAN_NEW_SYMBOL — new private/internal helper with no callers in the diff or repo (R_NEV).
+ * Degrades silently when helper discovery or z-token is unavailable.
+ */
+export async function analyzeNewSymbolChurn(files, addedLines, removedLines, cwd) {
+  const churnFindings = [];
+  try {
+    const removedText = (removedLines || []).map((l) => l.code || '').join('\n');
+    const newSymbols = [];
+    const seen = new Set();
+    let runningIndex = 0;
+
+    for (const l of addedLines || []) {
+      runningIndex++;
+      if (isChurnExcludedFile(l.file)) continue;
+      const sym = extractDeclaredSymbol(l.code || '', l.file);
+      if (!sym || isChurnExcludedName(sym.name)) continue;
+      if (new RegExp(`\\b${escapeRegExp(sym.name)}\\b`).test(removedText)) continue;
+      const key = `${normRelPath(l.file).toLowerCase()}::${sym.name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      newSymbols.push({ ...sym, file: normRelPath(l.file), line: runningIndex, rawIndex: runningIndex - 1 });
+    }
+    if (newSymbols.length === 0) return churnFindings;
+
+    // ---- Check A: Duplicate Helper Risk (R_REUSE)
+    let helpers = [];
+    try {
+      helpers = typeof findHelpers === 'function' ? (findHelpers({ query: '', cwd, maxMatches: 5000 }) || []) : [];
+    } catch {
+      helpers = [];
+    }
+    helpers = helpers.filter((h) => h && h.methodName && !isNonProdBlastPath(h.file));
+
+    const duplicated = new Set();
+    if (helpers.length > 0) {
+      for (const sym of newSymbols) {
+        const isClass = sym.kind === 'class';
+        if (isClass && !HELPER_NAME_SUFFIX_RE.test(sym.name) && !HELPER_PATH_RE.test(sym.file)) continue;
+        if (normalizeSymbolStem(sym.name).length < 4) continue;
+
+        let best = null;
+        for (const h of helpers) {
+          const helperFile = normRelPath(h.file);
+          if (matchesModifiedFile(helperFile, [sym.file])) continue;
+          const candidateName = isClass ? path.basename(helperFile, path.extname(helperFile)) : h.methodName;
+          if (normalizeSymbolStem(candidateName).length < 4) continue;
+          const score = symbolSimilarity(sym.name, candidateName);
+          if (score >= DUPLICATE_SIMILARITY_THRESHOLD && (!best || score > best.score)) {
+            best = { score, file: helperFile, name: candidateName, line: h.line };
+          }
+        }
+        if (best) {
+          duplicated.add(sym);
+          churnFindings.push({
+            severity: 'P2',
+            category: 'DUPLICATE_HELPER_SYMBOL',
+            file: sym.file,
+            line: sym.line,
+            rule: 'Duplicate Helper Risk (R_REUSE, MSR \'26 churn guard)',
+            message: `New ${sym.kind} '${sym.name}' closely duplicates existing helper '${best.name}' in ${best.file}:${best.line} (similarity ${best.score.toFixed(2)}).`,
+            suggestion: `Reuse '${best.name}' from ${best.file} (R_REUSE) instead of introducing a parallel helper; AI-authored duplicates churn out fastest.`
+          });
+        }
+      }
+    }
+
+    // ---- Check B: Orphan New Non-Exported Symbol (R_NEV)
+    const privateCandidates = newSymbols.filter((s) => s.kind === 'function' && !s.exported && !s.isOverride && !duplicated.has(s));
+    if (privateCandidates.length === 0) return churnFindings;
+
+    let getBlastRadiusFn = null;
+    let searchFn = null;
+    try {
+      const tokenMod = await loadCapability('capability:code-outline', { from: import.meta.url });
+      getBlastRadiusFn = typeof tokenMod?.getBlastRadius === 'function' ? tokenMod.getBlastRadius : null;
+    } catch {}
+    try {
+      const scanMod = await loadCapability('capability:code-outline', { from: import.meta.url, module: 'scripts/lib/scan.mjs' });
+      searchFn = typeof scanMod?.search === 'function' ? scanMod.search : null;
+    } catch {}
+    // Without z-token we cannot prove "0 callers in repo" -> skip to preserve 0% false positives.
+    if (!getBlastRadiusFn && !searchFn) return churnFindings;
+
+    for (const sym of privateCandidates.slice(0, MAX_ORPHAN_LOOKUPS)) {
+      const wordRe = new RegExp(`\\b${escapeRegExp(sym.name)}\\b`);
+
+      // 1. Referenced elsewhere in the diff (any added line other than its own declaration)?
+      const referencedInDiff = (addedLines || []).some((l, idx) => idx !== sym.rawIndex && wordRe.test(l.code || ''));
+      if (referencedInDiff) continue;
+
+      // 2. Callers in the z-token call graph?
+      let graphCallers = 0;
+      if (getBlastRadiusFn) {
+        try {
+          const res = getBlastRadiusFn(cwd, sym.name);
+          graphCallers = res && !res.error ? (res.inDegree || 0) : 0;
+        } catch {}
+      }
+      if (graphCallers > 0) continue;
+
+      // 3. Textual references in the repository (excluding declaration lines)?
+      let repoRefs = 0;
+      if (searchFn) {
+        try {
+          const res = searchFn({ pattern: `/\\b${escapeRegExp(sym.name)}\\b/`, path: cwd, contextLines: 0, maxMatches: 50 });
+          for (const row of String(res?.text || '').split(/\r?\n/)) {
+            const hit = row.match(/^(.*?):(\d+): (.*)$/);
+            if (!hit) continue;
+            const hitPath = normRelPath(path.relative(cwd, path.resolve(hit[1])));
+            if (HIDDEN_DIR_RE.test(hitPath) || !SOURCE_FILE_RE.test(hitPath)) continue;
+            const declared = extractDeclaredSymbol(hit[3], hit[1]);
+            if (declared && declared.name === sym.name) continue;
+            repoRefs++;
+            break;
+          }
+        } catch {
+          repoRefs = 1; // unknown -> be conservative
+        }
+      }
+      if (repoRefs > 0) continue;
+
+      churnFindings.push({
+        severity: 'P2',
+        category: 'ORPHAN_NEW_SYMBOL',
+        file: sym.file,
+        line: sym.line,
+        rule: 'Orphan New Symbol (R_NEV, MSR \'26 churn guard)',
+        message: `New non-exported helper '${sym.name}' has 0 callers in the diff and 0 callers in the repository (z-token graph/search).`,
+        suggestion: `Wire '${sym.name}' into its intended call site or delete it; unused AI-added boilerplate is the most frequently churned code (R_NEV).`
+      });
+    }
+  } catch {}
+  return churnFindings;
+}
+
 const UI_LINT_FILE_RE = /\.(tsx|jsx|html|vue|svelte|xaml|css|scss|cs)$/i;
 const WEB_UI_FILE_RE = /\.(tsx|jsx|html|vue|svelte|xaml|css|scss)$/i;
 const CANONICAL_UI_ERROR_RE = /^(?:AS-0[1-9](?:[a-z])?|AS-I1|AS-D[13]|AS-C[23])$/;
@@ -589,6 +837,16 @@ export async function reviewCode({
     const blastFindings = await analyzeBlastRadius(parsed.files, parsed.addedLines, cwd);
     for (const b of blastFindings) {
       findings.push(b);
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 5b. New-Symbol Churn Guard: duplicate helpers & orphan new symbols (MSR '26)
+  // -------------------------------------------------------------
+  if (focus === 'all' || focus === 'architecture' || focus === 'reuse') {
+    const churnFindings = await analyzeNewSymbolChurn(parsed.files, parsed.addedLines, parsed.deletedLines, cwd);
+    for (const c of churnFindings) {
+      findings.push(c);
     }
   }
 
