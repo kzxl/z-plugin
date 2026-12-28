@@ -2,7 +2,7 @@
   "$schema": "../../schemas/manifest-v2.schema.json",
   "id": "z-skill",
   "name": "Z-Skill Unified Library & Selector Engine",
-  "version": "1.24.0",
+  "version": "1.25.0",
   "description": "Curated multi-domain engineering skill catalog (L0/L1/L2 progressive disclosure) with deterministic <2ms skill routing, conflict resolution, and token-capped brief injection for z-crew and z-runtime.",
   "author": "kzxl",
   "license": "MIT",
