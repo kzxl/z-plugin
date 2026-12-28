@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **z-crew job timeout**: a job dispatched or resumed without `timeoutSec` may now run for 900 s instead of 600 s. The dispatch tools state this default, so that callers stop passing shorter limits that end workers mid-task. The idle watchdog (180 s without output) is unchanged.
+- **z-vision reports lost virtual clicks** (#25): virtual clicks return `delivery` (`posted`, `bm_click`, or `unverified` with a `warning`) instead of plain success when another window covers the target. Covered WinForms buttons are clicked through `BM_CLICK`. Nothing is sent to a window that a modal dialog disables (`target_blocked`), and `mode: "auto"` does not repeat such a click with real input. C# host only; the Rust host reports `unverified`.
+
 ## 1.24.0 (2026-12-28)
 
 - **Portable `z-skill` plugin & orthogonal multi-skill selector** (#27, #28):
