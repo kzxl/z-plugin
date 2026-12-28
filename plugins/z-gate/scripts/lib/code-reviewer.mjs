@@ -312,9 +312,116 @@ function extractDeclaredSymbol(code, file) {
 
 function isChurnExcludedFile(file) {
   const f = normRelPath(file);
-  if (!f || isNonProdBlastPath(f)) return true;
+  if (!f || !SOURCE_FILE_RE.test(f) || isNonProdBlastPath(f)) return true;
   if (CHURN_ENTRYPOINT_PATH_RE.test(f)) return true;
   return COMPOSITION_ROOT_RE.test(path.basename(f)) || COMPOSITION_DIR_RE.test(f);
+}
+
+const OPPOSITE_TOKEN_PAIRS = [
+  ['from', 'to'], ['encode', 'decode'], ['encrypt', 'decrypt'], ['escape', 'unescape'],
+  ['serialize', 'deserialize'], ['parse', 'format'], ['parse', 'stringify'], ['read', 'write'],
+  ['load', 'save'], ['get', 'set'], ['add', 'remove'], ['push', 'pop'], ['open', 'close'],
+  ['show', 'hide'], ['enable', 'disable'], ['start', 'stop'], ['lock', 'unlock'],
+  ['import', 'export'], ['pack', 'unpack'], ['wrap', 'unwrap'], ['compress', 'decompress'],
+  ['min', 'max'], ['asc', 'desc'], ['in', 'out'], ['before', 'after'], ['left', 'right'],
+  ['prev', 'next'], ['first', 'last'], ['create', 'delete'], ['insert', 'delete'],
+];
+const OPPOSITE_TOKEN_MAP = new Map();
+for (const [a, b] of OPPOSITE_TOKEN_PAIRS) {
+  if (!OPPOSITE_TOKEN_MAP.has(a)) OPPOSITE_TOKEN_MAP.set(a, new Set());
+  if (!OPPOSITE_TOKEN_MAP.has(b)) OPPOSITE_TOKEN_MAP.set(b, new Set());
+  OPPOSITE_TOKEN_MAP.get(a).add(b);
+  OPPOSITE_TOKEN_MAP.get(b).add(a);
+}
+
+function splitIdentifierTokens(name) {
+  return String(name || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[^A-Za-z0-9]+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function isSingularPluralPair(a, b) {
+  if (!a || !b || a === b) return false;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (long === `${short}s` || long === `${short}es`) return true;
+  if (short.length >= 2 && short.endsWith('y') && long === `${short.slice(0, -1)}ies`) return true;
+  return false;
+}
+
+function isOppositePrefixedStem(a, b) {
+  if (!a || !b || a === b) return false;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short.length >= 3 && (long === `un${short}` || long === `de${short}` || long === `dis${short}` || long === `non${short}` || long === `not${short}`)) {
+    return true;
+  }
+  const hasEnA = a.startsWith('en') && a.length >= 5;
+  const hasEnB = b.startsWith('en') && b.length >= 5;
+  if (hasEnA && (b === `de${a.slice(2)}` || b === `dis${a.slice(2)}`)) return true;
+  if (hasEnB && (a === `de${b.slice(2)}` || a === `dis${b.slice(2)}`)) return true;
+  return false;
+}
+
+function areDistinctSemanticNames(nameA, nameB) {
+  const stemA = normalizeSymbolStem(nameA);
+  const stemB = normalizeSymbolStem(nameB);
+  if (!stemA || !stemB || stemA === stemB) return false;
+  if (isOppositePrefixedStem(stemA, stemB) || isSingularPluralPair(stemA, stemB)) return true;
+
+  const toksA = splitIdentifierTokens(nameA);
+  const toksB = splitIdentifierTokens(nameB);
+  if (toksA.length === toksB.length && toksA.length > 0) {
+    const diffs = [];
+    for (let i = 0; i < toksA.length; i++) {
+      if (toksA[i] !== toksB[i]) diffs.push(i);
+    }
+    if (diffs.length === 1) {
+      const idx = diffs[0];
+      const ta = toksA[idx];
+      const tb = toksB[idx];
+      if (isSingularPluralPair(ta, tb) || isOppositePrefixedStem(ta, tb)) return true;
+      if (OPPOSITE_TOKEN_MAP.get(ta)?.has(tb)) return true;
+    }
+  }
+  return false;
+}
+
+const ATTR_LINE_RE = /^\[[A-Za-z_][\w.]*(?:\s*\([^)]*\))?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s*\([^)]*\))?)*\]$/;
+const DECORATOR_LINE_RE = /^@[A-Za-z_][\w.]*/;
+
+function hasPrecedingAttributeOrDecorator(addedLines, idx, file, symbolName, cwd) {
+  const normFile = normRelPath(file);
+  for (let k = idx - 1; k >= 0; k--) {
+    if (normRelPath(addedLines[k]?.file) !== normFile) break;
+    const t = String(addedLines[k]?.code || '').trim();
+    if (!t || t.startsWith('//') || t.startsWith('#')) continue;
+    if (ATTR_LINE_RE.test(t) || DECORATOR_LINE_RE.test(t)) return true;
+    break;
+  }
+  if (CS_LIKE_FILE_RE.test(normFile) && cwd && symbolName) {
+    try {
+      const abs = path.resolve(cwd, normFile);
+      if (fs.existsSync(abs)) {
+        const lines = fs.readFileSync(abs, 'utf8').split(/\r?\n/);
+        const declRe = new RegExp(`\\b${escapeRegExp(symbolName)}\\s*\\(`);
+        for (let i = 0; i < lines.length; i++) {
+          if (!declRe.test(lines[i])) continue;
+          if (!extractDeclaredSymbol(lines[i], normFile)) continue;
+          for (let k = i - 1; k >= 0 && k >= i - 8; k--) {
+            const t = lines[k].trim();
+            if (!t || t.startsWith('//')) continue;
+            if (ATTR_LINE_RE.test(t)) return true;
+            break;
+          }
+        }
+      }
+    } catch {}
+  }
+  return false;
 }
 
 function isChurnExcludedName(name) {
@@ -377,14 +484,20 @@ export async function analyzeNewSymbolChurn(files, addedLines, removedLines, cwd
       const key = `${normRelPath(l.file).toLowerCase()}::${sym.name}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      newSymbols.push({ ...sym, file: normRelPath(l.file), line: runningIndex, rawIndex: runningIndex - 1 });
+      newSymbols.push({
+        ...sym,
+        file: normRelPath(l.file),
+        line: runningIndex,
+        rawIndex: runningIndex - 1,
+        hasAttribute: hasPrecedingAttributeOrDecorator(addedLines, runningIndex - 1, l.file, sym.name, cwd),
+      });
     }
     if (newSymbols.length === 0) return churnFindings;
 
     // ---- Check A: Duplicate Helper Risk (R_REUSE)
     let helpers = [];
     try {
-      helpers = typeof findHelpers === 'function' ? (findHelpers({ query: '', cwd, maxMatches: 5000 }) || []) : [];
+      helpers = typeof findHelpers === 'function' ? (findHelpers({ query: '', cwd, maxMatches: 5000, writeCache: false }) || []) : [];
     } catch {
       helpers = [];
     }
@@ -403,6 +516,7 @@ export async function analyzeNewSymbolChurn(files, addedLines, removedLines, cwd
           if (matchesModifiedFile(helperFile, [sym.file])) continue;
           const candidateName = isClass ? path.basename(helperFile, path.extname(helperFile)) : h.methodName;
           if (normalizeSymbolStem(candidateName).length < 4) continue;
+          if (areDistinctSemanticNames(sym.name, candidateName)) continue;
           const score = symbolSimilarity(sym.name, candidateName);
           if (score >= DUPLICATE_SIMILARITY_THRESHOLD && (!best || score > best.score)) {
             best = { score, file: helperFile, name: candidateName, line: h.line };
@@ -424,7 +538,7 @@ export async function analyzeNewSymbolChurn(files, addedLines, removedLines, cwd
     }
 
     // ---- Check B: Orphan New Non-Exported Symbol (R_NEV)
-    const privateCandidates = newSymbols.filter((s) => s.kind === 'function' && !s.exported && !s.isOverride && !duplicated.has(s));
+    const privateCandidates = newSymbols.filter((s) => s.kind === 'function' && !s.exported && !s.isOverride && !s.hasAttribute && !duplicated.has(s));
     if (privateCandidates.length === 0) return churnFindings;
 
     let getBlastRadiusFn = null;
@@ -442,9 +556,14 @@ export async function analyzeNewSymbolChurn(files, addedLines, removedLines, cwd
 
     for (const sym of privateCandidates.slice(0, MAX_ORPHAN_LOOKUPS)) {
       const wordRe = new RegExp(`\\b${escapeRegExp(sym.name)}\\b`);
+      const commandRe = CS_LIKE_FILE_RE.test(sym.file)
+        ? new RegExp(`\\b${escapeRegExp(sym.name.replace(/Async$/, ''))}Command\\b`)
+        : null;
 
       // 1. Referenced elsewhere in the diff (any added line other than its own declaration)?
-      const referencedInDiff = (addedLines || []).some((l, idx) => idx !== sym.rawIndex && wordRe.test(l.code || ''));
+      const referencedInDiff = (addedLines || []).some(
+        (l, idx) => idx !== sym.rawIndex && (wordRe.test(l.code || '') || (commandRe ? commandRe.test(l.code || '') : false))
+      );
       if (referencedInDiff) continue;
 
       // 2. Callers in the z-token call graph?
@@ -460,20 +579,24 @@ export async function analyzeNewSymbolChurn(files, addedLines, removedLines, cwd
       // 3. Textual references in the repository (excluding declaration lines)?
       let repoRefs = 0;
       if (searchFn) {
-        try {
-          const res = searchFn({ pattern: `/\\b${escapeRegExp(sym.name)}\\b/`, path: cwd, contextLines: 0, maxMatches: 50 });
-          for (const row of String(res?.text || '').split(/\r?\n/)) {
-            const hit = row.match(/^(.*?):(\d+): (.*)$/);
-            if (!hit) continue;
-            const hitPath = normRelPath(path.relative(cwd, path.resolve(hit[1])));
-            if (HIDDEN_DIR_RE.test(hitPath) || !SOURCE_FILE_RE.test(hitPath)) continue;
-            const declared = extractDeclaredSymbol(hit[3], hit[1]);
-            if (declared && declared.name === sym.name) continue;
-            repoRefs++;
-            break;
+        const searchNames = commandRe ? [sym.name, `${sym.name.replace(/Async$/, '')}Command`] : [sym.name];
+        for (const qName of searchNames) {
+          if (repoRefs > 0) break;
+          try {
+            const res = searchFn({ pattern: `/\\b${escapeRegExp(qName)}\\b/`, path: cwd, contextLines: 0, maxMatches: 50 });
+            for (const row of String(res?.text || '').split(/\r?\n/)) {
+              const hit = row.match(/^(.*?):(\d+): (.*)$/);
+              if (!hit) continue;
+              const hitPath = normRelPath(path.relative(cwd, path.resolve(hit[1])));
+              if (HIDDEN_DIR_RE.test(hitPath) || !SOURCE_FILE_RE.test(hitPath)) continue;
+              const declared = extractDeclaredSymbol(hit[3], hit[1]);
+              if (declared && declared.name === qName) continue;
+              repoRefs++;
+              break;
+            }
+          } catch {
+            repoRefs = 1; // unknown -> be conservative
           }
-        } catch {
-          repoRefs = 1; // unknown -> be conservative
         }
       }
       if (repoRefs > 0) continue;

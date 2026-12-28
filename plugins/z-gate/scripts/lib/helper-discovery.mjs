@@ -152,7 +152,7 @@ function extractMethods(filePath) {
 /**
  * Search helpers in repository matching query with cache
  */
-export function findHelpers({ query = '', cwd = process.cwd(), language = null, maxMatches = 15 }) {
+export function findHelpers({ query = '', cwd = process.cwd(), language = null, maxMatches = 15, writeCache = true }) {
   const helperFiles = findHelperFiles(cwd);
   if (helperFiles.length === 0) return [];
 
@@ -204,7 +204,7 @@ export function findHelpers({ query = '', cwd = process.cwd(), language = null, 
     }
   }
 
-  if (cacheModified) {
+  if (cacheModified && writeCache) {
     saveHelperCache(cwd, cache);
   }
 

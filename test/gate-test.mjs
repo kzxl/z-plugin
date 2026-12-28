@@ -608,7 +608,7 @@ diff --git a/src/posts.js b/src/posts.js
 --- a/src/posts.js
 +++ b/src/posts.js
 @@ -1,2 +1,4 @@
-+export function slugifyTitles(text) { return String(text).toLowerCase(); }
++export function slugifyTitleText(text) { return String(text).toLowerCase(); }
 `);
 const dupFindings = dupReview.findings.filter(f => f.category === "DUPLICATE_HELPER_SYMBOL");
 ok(dupFindings.some(f => f.severity === "P2" && f.file === "Services/InvoiceService.cs" && f.message.includes("FormatVnDate") && f.message.includes("Helpers/DateTimeHelper.cs")),
@@ -685,6 +685,53 @@ diff --git a/test/helpers.mjs b/test/helpers.mjs
 +export function FormatVnDate(d) { return String(d); }
 `);
 ok(churnKinds(testHelperReview).length === 0, "test/ helpers ignored by churn guard (0 false positives)");
+
+// Negative 4: opposite prefixes, singular/plural pairs, [RelayCommand], markdown snippets, and no .zero-gate cache side effect
+fs.writeFileSync(
+  path.join(churnRepo, "Utils", "htmlUtils.js"),
+  "export function escapeHtml(s) { return s; }\nexport function getUserById(id) { return id; }\n"
+);
+const semanticPairReview = await runChurnReview(`
+diff --git a/src/render.js b/src/render.js
+--- a/src/render.js
++++ b/src/render.js
+@@ -1,2 +1,4 @@
++export function unescapeHtml(s) { return s; }
++export function getUserByIds(ids) { return ids; }
+`);
+ok(semanticPairReview.findings.filter(f => f.category === "DUPLICATE_HELPER_SYMBOL").length === 0,
+  `opposite prefix / plural pairs are not flagged as duplicate helpers (got: ${semanticPairReview.findings.filter(f => f.category === "DUPLICATE_HELPER_SYMBOL").map(f => f.message).join(" | ")})`);
+
+const relayCmdReview = await runChurnReview(`
+diff --git a/ViewModels/OrderViewModel.cs b/ViewModels/OrderViewModel.cs
+--- a/ViewModels/OrderViewModel.cs
++++ b/ViewModels/OrderViewModel.cs
+@@ -1,2 +1,5 @@
++    [RelayCommand]
++    private async Task SaveOrder() { await Task.CompletedTask; }
+diff --git a/Views/OrderView.xaml b/Views/OrderView.xaml
+--- a/Views/OrderView.xaml
++++ b/Views/OrderView.xaml
+@@ -1,2 +1,3 @@
++    <Button Command="{Binding SaveOrderCommand}" />
+`);
+ok(relayCmdReview.findings.filter(f => f.category === "ORPHAN_NEW_SYMBOL").length === 0,
+  `[RelayCommand] method is not flagged as orphan (got: ${relayCmdReview.findings.filter(f => f.category === "ORPHAN_NEW_SYMBOL").map(f => f.message).join(" | ")})`);
+
+const mdExampleReview = await runChurnReview(`
+diff --git a/docs/guide.md b/docs/guide.md
+--- a/docs/guide.md
++++ b/docs/guide.md
+@@ -1,2 +1,5 @@
++\`\`\`js
++function computeInvoiceExample(items) {
++  return items.length;
++}
++\`\`\`
+`);
+ok(mdExampleReview.findings.filter(f => f.category === "ORPHAN_NEW_SYMBOL").length === 0,
+  `markdown sample code is not flagged as orphan (got: ${mdExampleReview.findings.filter(f => f.category === "ORPHAN_NEW_SYMBOL").map(f => f.message).join(" | ")})`);
+ok(!fs.existsSync(path.join(churnRepo, ".zero-gate")), "reviewCode churn guard does not write .zero-gate cache directory");
 
 fs.rmSync(churnRepo, { recursive: true, force: true });
 
