@@ -1,8 +1,30 @@
-const BILLING_RE = /\b(402|payment required|balance exhausted|credit balance|insufficient_quota|pricingUrl)\b/i;
-const QUOTA_RE = /\b(429|rate[_ -]?limit|too many requests|overloaded|capacity|5-hour|usage[_ -]?limit|limit reached|quota)\b/i;
+const BILLING_RE =
+  /(?:\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[_ ]?code)?|error(?:[_ ]?code)?|code|response)\s*[:=(]?\s*402\b|\b402\s+payment\s+required\b|\b(?:payment required|balance exhausted|credit balance|insufficient_quota|pricingUrl)\b)/i;
+
+const USAGE_LIMIT_RE =
+  /\b(5[- ]?hour(?:\s+(?:usage|rate|quota))?\s*(?:limit|quota|cap)?|usage[_ -]?limit(?:\s+reached)?|daily[_ -]?limit|weekly[_ -]?limit|quota\s+exceeded|(?<!rate\s)limit\s+reached)\b/i;
+
+const QUOTA_RE =
+  /(?:\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[_ ]?code)?|error(?:[_ ]?code)?|code|response)\s*[:=(]?\s*429\b|\b429\s+too\s+many\s+requests\b|\b(?:rate[_ -]?limit|too many requests|overloaded|capacity\s+(?:exceeded|limit|reached)|at\s+capacity)\b)/i;
 
 const AUTH_RE =
-  /\b(401|403|unauthorized|not logged in|not signed in|sign in required|login required|invalid api key|authentication failed|please run .*login|grok login|claude login|expired token|credentials)\b/i;
+  /(?:\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[_ ]?code)?|error(?:[_ ]?code)?|code|response)\s*[:=(]?\s*(?:401|403)\b|\b(?:401\s+unauthorized|403\s+forbidden)\b|\b(?:unauthorized|not logged in|not signed in|sign in required|login required|invalid api key|authentication failed|please run .*login|grok login|claude login|expired token|(?:invalid|missing|expired|bad)\s+credentials|credentials\s+(?:expired|invalid|missing|required|not found))\b)/i;
+
+function parseResetDelaySec(text) {
+  const retryAfter = String(text || '').match(/\bretry[- ]?after\s*[:=\s]\s*(\d+)\b/i);
+  if (retryAfter) {
+    const sec = Number(retryAfter[1]);
+    if (Number.isFinite(sec) && sec > 0) return Math.max(300, Math.min(18000, Math.round(sec)));
+  }
+  const resetsIn = String(text || '').match(/\bresets?\s+in\s+(\d+)\s*h(?:ours?)?(?:\s*(\d+)\s*m(?:in(?:utes?)?)?)?\b/i);
+  if (resetsIn) {
+    const hours = Number(resetsIn[1]) || 0;
+    const mins = Number(resetsIn[2]) || 0;
+    const sec = hours * 3600 + mins * 60;
+    if (sec > 0) return Math.max(300, Math.min(18000, sec));
+  }
+  return null;
+}
 
 const BINARY_MISSING_RE =
   /\b(ENOENT|not available on PATH|not recognized as an internal or external command|command not found)\b/i;
@@ -64,6 +86,15 @@ export function classifyFailure({
 
   if (BILLING_RE.test(haystack)) {
     return { kind: 'billing_exhausted', retryable: true, cooldownSec: 21600, reason: 'Billing balance or credits exhausted.' };
+  }
+
+  if (USAGE_LIMIT_RE.test(haystack)) {
+    return {
+      kind: 'rate_limit',
+      retryable: true,
+      cooldownSec: parseResetDelaySec(haystack) ?? 1800,
+      reason: 'Usage window limit reached.',
+    };
   }
 
   if (QUOTA_RE.test(haystack)) {

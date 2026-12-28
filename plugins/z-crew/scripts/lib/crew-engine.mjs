@@ -40,8 +40,33 @@ const VALID_AUTO_MERGE_STRATEGIES = new Set(['merge', 'squash']);
 const VALID_FINALIZE_ACTIONS = new Set(['merge', 'discard', 'mark_merged']);
 const VALID_EARLY_EXIT_EVENTS = new Set(['awaiting_decision', 'failed']);
 const MAX_FALLBACK_HOPS = 3;
+const NEUTRAL_ROUTING_SCORE = 50;
+const MIN_ROUTING_SAMPLES = 3;
 /** Run time allowed for one worker attempt when the caller sets no timeoutSec. Hung workers are stopped earlier by idleTimeoutSec. */
 export const DEFAULT_JOB_TIMEOUT_SEC = 900;
+
+function primaryAllowedExt(allowedFiles) {
+  if (!Array.isArray(allowedFiles)) return 'any';
+  const first = allowedFiles.find((f) => typeof f === 'string' && !f.endsWith('/'));
+  return path.extname(String(first || '')).toLowerCase() || 'any';
+}
+
+function memberRoutingScore(member, targetRole, ext) {
+  const d = member.dimensionStats?.find(
+    (s) => s.role === targetRole && s.ext === ext && s.totalJobs >= MIN_ROUTING_SAMPLES,
+  );
+  if (!d) return NEUTRAL_ROUTING_SCORE;
+  return (d.wins / d.totalJobs) * 100;
+}
+
+function compareRoleCandidates(a, b, targetRole, ext) {
+  return (
+    a.priority - b.priority ||
+    memberRoutingScore(b, targetRole, ext) - memberRoutingScore(a, targetRole, ext) ||
+    a.activeJobs - b.activeJobs ||
+    a.id.localeCompare(b.id)
+  );
+}
 
 function describeBranchIssue(job, issue) {
   if (issue.state === 'landed') {
@@ -616,9 +641,8 @@ export class CrewEngine extends EventEmitter {
       }
 
       if (eligible.length > 0) {
-        const ext = path.extname(String(allowedFiles.find((f) => typeof f === 'string' && !f.endsWith('/')) || '')).toLowerCase() || 'any';
-        const score = (m) => { const d = m.dimensionStats?.find((s) => s.role === targetRole && s.ext === ext && s.totalJobs >= 3); return d ? (d.verifyRate ?? d.wins / d.totalJobs * 100) : null; };
-        eligible.sort((a, b) => a.priority - b.priority || ((score(b) ?? -1) - (score(a) ?? -1)) || a.activeJobs - b.activeJobs || a.id.localeCompare(b.id));
+        const ext = primaryAllowedExt(allowedFiles);
+        eligible.sort((a, b) => compareRoleCandidates(a, b, targetRole, ext));
         return { member: eligible[0], reroutedFrom: null, rerouteReason: null };
       }
 
@@ -628,7 +652,7 @@ export class CrewEngine extends EventEmitter {
     throw new Error('Either memberId or role is required to dispatch a job.');
   }
 
-  async findNextFallbackMember(currentMember, requestedRole, excludeIds) {
+  async findNextFallbackMember(currentMember, requestedRole, excludeIds, allowedFiles = []) {
     const roster = await this.listRoster(false);
     const byId = new Map(roster.map((m) => [m.id, m]));
 
@@ -655,6 +679,7 @@ export class CrewEngine extends EventEmitter {
     // 2. Otherwise pick next healthy sibling sharing requestedRole
     if (requestedRole) {
       const targetRole = requestedRole.toLowerCase();
+      const ext = primaryAllowedExt(allowedFiles);
       const siblings = roster
         .filter(
           (m) =>
@@ -662,7 +687,7 @@ export class CrewEngine extends EventEmitter {
             Array.isArray(m.roles) &&
             m.roles.some((r) => String(r).toLowerCase() === targetRole),
         )
-        .sort((a, b) => a.priority - b.priority || a.activeJobs - b.activeJobs || a.id.localeCompare(b.id));
+        .sort((a, b) => compareRoleCandidates(a, b, targetRole, ext));
       if (siblings.length > 0) return siblings[0];
     }
 
@@ -1079,14 +1104,11 @@ export class CrewEngine extends EventEmitter {
 
     if (role) {
       const targetRole = String(role).trim().toLowerCase();
+      const ext = primaryAllowedExt(job.allowedFiles);
       // Account-bound members run only when dispatched by memberId.
       const matching = roster
         .filter((m) => !isExplicitAccount(m) && Array.isArray(m.roles) && m.roles.some((r) => String(r).toLowerCase() === targetRole))
-        .sort((a, b) => {
-          const ext = path.extname(String((job.allowedFiles ?? []).find((f) => typeof f === 'string' && !f.endsWith('/')) || '')).toLowerCase() || 'any';
-          const score = (m) => { const d = m.dimensionStats?.find((s) => s.role === targetRole && s.ext === ext && s.totalJobs >= 3); return d ? (d.verifyRate ?? d.wins / d.totalJobs * 100) : null; };
-          return a.priority - b.priority || ((score(b) ?? -1) - (score(a) ?? -1)) || a.activeJobs - b.activeJobs || a.id.localeCompare(b.id);
-        });
+        .sort((a, b) => compareRoleCandidates(a, b, targetRole, ext));
       if (matching.length === 0) {
         return {
           permanent: true,
@@ -2177,6 +2199,7 @@ export class CrewEngine extends EventEmitter {
           currentMember,
           freshJob?.requestedRole,
           visited,
+          freshJob?.allowedFiles,
         );
         if (nextMember) {
           this.emitAndStoreEvent(
