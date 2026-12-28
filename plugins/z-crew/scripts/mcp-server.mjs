@@ -10,7 +10,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CrewDb, resolveDefaultDataDir } from './lib/db.mjs';
-import { CrewEngine } from './lib/crew-engine.mjs';
+import { CrewEngine, DEFAULT_JOB_TIMEOUT_SEC } from './lib/crew-engine.mjs';
 import { VALID_DRIVER_IDS } from './lib/drivers.mjs';
 import { startHttpServer } from './lib/http-server.mjs';
 import { formatInboxBanner, readInboxHintFile } from './lib/inbox.mjs';
@@ -262,7 +262,7 @@ const TOOLS = [
         onComplete: { type: 'string', enum: ['notify', 'enqueue_merge'], description: 'Post-completion policy: notify (default) or automatically enqueue verified worktree jobs into Refinery.' },
         mergeStrategy: { type: 'string', enum: ['merge', 'squash'], description: 'Merge strategy used when onComplete is enqueue_merge (default: merge).' },
         sessionKey: { type: 'string', description: 'Optional caller session key used to scope proactive inbox/channel notifications.' },
-        timeoutSec: { type: 'integer', minimum: 10, maximum: 3600 },
+        timeoutSec: { type: 'integer', minimum: 10, maximum: 3600, description: `Job run time limit in seconds (default: ${DEFAULT_JOB_TIMEOUT_SEC}). Omit it, or raise it for large tasks; a lower value kills workers mid-task.` },
       },
     },
   },
@@ -289,7 +289,7 @@ const TOOLS = [
         onComplete: { type: 'string', enum: ['notify', 'enqueue_merge'], description: 'Default post-completion policy for slices in this wave.' },
         mergeStrategy: { type: 'string', enum: ['merge', 'squash'], description: 'Default merge strategy when onComplete is enqueue_merge.' },
         sessionKey: { type: 'string', description: 'Optional caller session key used to scope proactive inbox/channel notifications.' },
-        timeoutSec: { type: 'integer', minimum: 10, maximum: 3600 },
+        timeoutSec: { type: 'integer', minimum: 10, maximum: 3600, description: `Job run time limit in seconds (default: ${DEFAULT_JOB_TIMEOUT_SEC}). Omit it, or raise it for large tasks; a lower value kills workers mid-task.` },
         idleTimeoutSec: { type: 'integer', minimum: 0, maximum: 3600 },
         failoverOnIdle: { type: 'boolean' },
         slices: {

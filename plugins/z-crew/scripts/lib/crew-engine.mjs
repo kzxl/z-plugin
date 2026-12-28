@@ -40,6 +40,8 @@ const VALID_AUTO_MERGE_STRATEGIES = new Set(['merge', 'squash']);
 const VALID_FINALIZE_ACTIONS = new Set(['merge', 'discard', 'mark_merged']);
 const VALID_EARLY_EXIT_EVENTS = new Set(['awaiting_decision', 'failed']);
 const MAX_FALLBACK_HOPS = 3;
+/** Run time allowed for one worker attempt when the caller sets no timeoutSec. Hung workers are stopped earlier by idleTimeoutSec. */
+export const DEFAULT_JOB_TIMEOUT_SEC = 900;
 
 function describeBranchIssue(job, issue) {
   if (issue.state === 'landed') {
@@ -1138,7 +1140,7 @@ export class CrewEngine extends EventEmitter {
         : team?.kind === 'review'
           ? 10
           : 50;
-    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
+    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || DEFAULT_JOB_TIMEOUT_SEC, 10), 3600);
     const idleTimeoutSec =
       input.idleTimeoutSec === undefined || input.idleTimeoutSec === null
         ? 180
@@ -1567,7 +1569,7 @@ export class CrewEngine extends EventEmitter {
 
       const isResume = Boolean(opts.isResume);
       const rawPrompt = isResume ? String(opts.feedback ?? '') : claimedJob.prompt;
-      const timeoutSec = Math.min(Math.max(Number(opts.timeoutSec) || 600, 10), 3600);
+      const timeoutSec = Math.min(Math.max(Number(opts.timeoutSec) || DEFAULT_JOB_TIMEOUT_SEC, 10), 3600);
       const modelOverride = isResume ? null : opts.modelOverride ?? null;
       await this.launchTurn(jobId, rawPrompt, isResume, timeoutSec, modelOverride, {
         idleTimeoutSec: opts.idleTimeoutSec ?? 180,
@@ -1612,7 +1614,7 @@ export class CrewEngine extends EventEmitter {
       throw new Error(`Working directory no longer exists: ${job.workingDir}`);
     }
 
-    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
+    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || DEFAULT_JOB_TIMEOUT_SEC, 10), 3600);
     const prevOpts = job.dispatchOpts ?? {};
     const patch = {
       ...(handoffOpts.extraPatch ?? {}),
