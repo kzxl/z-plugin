@@ -3,6 +3,10 @@ id: dotnet-async-concurrency
 name: .NET Async & Concurrency Safety
 description: Safe async/await, CancellationToken propagation, ConfigureAwait, and deadlock prevention in C#/.NET libraries and UI apps.
 domain: dotnet
+facet: concern
+scope: universal
+composes_with: [dotnet-efcore-query-hygiene, dotnet-networking-resilience, winforms-devexpress-craft, root-cause-4phase-diagnosis]
+overlaps_with: []
 roles: [backend, bugfix, refactor, review]
 extensions: [.cs]
 keywords: [async, await, task, deadlock, cancellationtoken, configureawait, semaphore, lock, thread, race, bất đồng bộ, đứng máy]

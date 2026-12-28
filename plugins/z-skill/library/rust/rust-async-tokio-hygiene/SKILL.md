@@ -3,6 +3,10 @@ id: rust-async-tokio-hygiene
 name: Rust Async & Tokio Cancellation Hygiene
 description: Safe Tokio async tasks, bounded channels, blocking offload, and lock-across-await prevention in Rust services.
 domain: rust
+facet: concern
+scope: universal
+composes_with: [rust-zero-panic-clippy, rust-gui-immediate-retained-perf]
+overlaps_with: []
 roles: [backend, bugfix, architecture]
 extensions: [.rs]
 keywords: [tokio, async, await, mutex, rwlock, mpsc, spawn_blocking, select, cancellation, deadlock]

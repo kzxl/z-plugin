@@ -3,6 +3,10 @@ id: ts-strict-type-safety
 name: TypeScript Strict Type Safety
 description: Keep strict TypeScript codebases free of any-leaks, unchecked casts, unused locals, and React/DOM typing mismatches.
 domain: web
+facet: concern
+scope: universal
+composes_with: [react-4state-anti-slop, web-api-contract-validation]
+overlaps_with: []
 roles: [frontend, backend, refactor, review]
 extensions: [.ts, .tsx]
 keywords: [typescript, strict, type, interface, generic, any, unknown, isolatedmodules, tsc, tsconfig]

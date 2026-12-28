@@ -3,6 +3,10 @@ id: git-worktree-safe-merge
 name: Git Worktree Isolation & Safe Targeted Staging
 description: Work cleanly in parallel git worktrees with disjoint allowedFiles, targeted staging, and conflict-safe merges.
 domain: devops
+facet: workflow
+scope: universal
+composes_with: [ci-build-release-hygiene, adversarial-diff-review]
+overlaps_with: []
 roles: [backend, frontend, devops, refactor]
 extensions: [.yml, .yaml, .ps1, .sh]
 keywords: [git, worktree, branch, merge, rebase, conflict, stage, commit, dirty tree, refinery]

@@ -3,9 +3,13 @@ id: llm-agent-tool-loop-safety
 name: LLM Agent & ReAct Tool-Loop Safety
 description: Design bounded ReAct loops with circuit breakers, per-execution state isolation, strict JSON parsing, and timeout caps.
 domain: ai
+facet: stack
+scope: universal
 roles: [backend, architecture, review]
 extensions: [.cs, .mjs, .ts, .py]
-keywords: [agent, react, tool calling, loop, circuit breaker, parser, llm, zeroagent, orchestration, timeout, fallback]
+keywords: [agent, react, tool calling, loop, circuit breaker, parser, llm, orchestration, timeout, fallback]
+composes_with: [mcp-server-protocol-craft, prompt-cache-context-diet, observability-structured-logging]
+overlaps_with: []
 conflicts_with: []
 priority: 80
 card: |
@@ -18,6 +22,9 @@ card: |
 # LLM Agent & ReAct Tool-Loop Safety
 
 ## Tactics
-- Track consecutive error digests + tree hashes to stop no-op repair loops early.
+- Track consecutive error digests + state hashes to stop no-op repair loops early.
 - Separate permanent failures (`402` billing / `403` auth) from transient `429` rate limits when assigning cooldown tiers.
 - Cap tool output returned to the LLM to preserve context budget.
+
+## When NOT to Use
+- Deterministic pipelines without model-driven tool selection.

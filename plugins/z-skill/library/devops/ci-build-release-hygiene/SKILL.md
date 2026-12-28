@@ -3,6 +3,10 @@ id: ci-build-release-hygiene
 name: CI, Build, Versioning & Release Hygiene
 description: Keep monorepo solutions, NuGet/Cargo/npm versions, lockfiles, and publish workflows deterministic and green.
 domain: devops
+facet: workflow
+scope: universal
+composes_with: [docker-multistage-minimal-image, git-worktree-safe-merge, powershell-windows-automation-safe]
+overlaps_with: []
 roles: [devops, architecture, review]
 extensions: [.yml, .yaml, .props, .csproj, .toml, .json]
 keywords: [ci, cd, build, release, version, nuget, workflow, github actions, lockfile, publish, docker]

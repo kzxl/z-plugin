@@ -3,6 +3,10 @@ id: tdd-repro-first
 name: TDD Failing-Repro-First Workflow
 description: Write a deterministic failing reproduction test before fixing any bug, then apply the minimal fix and verify green.
 domain: testing
+facet: workflow
+scope: universal
+composes_with: [root-cause-4phase-diagnosis, adversarial-edge-fuzzing]
+overlaps_with: []
 roles: [bugfix, test, backend, frontend]
 extensions: [.mjs, .js, .ts, .tsx, .cs, .rs, .py]
 keywords: [tdd, test, repro, reproduction, regression, failing test, assert, unit test, sửa lỗi, kiểm thử]

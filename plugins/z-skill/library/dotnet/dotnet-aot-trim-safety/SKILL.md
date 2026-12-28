@@ -3,6 +3,10 @@ id: dotnet-aot-trim-safety
 name: .NET NativeAOT & Trim Safety
 description: Keep .NET libraries and CLI apps compatible with PublishAot and trimming without runtime reflection failures.
 domain: dotnet
+facet: concern
+scope: universal
+composes_with: [dotnet-perf-zero-alloc, ci-build-release-hygiene]
+overlaps_with: []
 roles: [backend, refactor, review]
 extensions: [.cs, .csproj]
 keywords: [aot, nativeaot, trim, trimming, istrimable, source generator, jsonserializercontext, reflection, il2026, il3050]

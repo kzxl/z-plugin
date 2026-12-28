@@ -3,7 +3,7 @@
     "z-skill": {
       "command": "node",
       "args": [
-        "${PLUGIN_ROOT}/scripts/mcp-server.mjs"
+        "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-server.mjs"
       ]
     }
   }

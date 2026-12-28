@@ -17,14 +17,14 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 export const SUPPORTED_AGENTS = ['cursor', 'claude', 'windsurf', 'cline', 'copilot', 'codex', 'qoder', 'antigravity'];
 
-export const ALL_PLUGINS = ['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-craft', 'z-vision', 'z-probe', 'z-crew'];
+export const ALL_PLUGINS = ['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-craft', 'z-vision', 'z-probe', 'z-crew', 'z-skill'];
 
 export const PLUGIN_PRESETS = Object.freeze({
   core: ['z-token', 'z-brain'],
-  quality: ['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-probe'],
+  quality: ['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-probe', 'z-skill'],
   ui: ['z-token', 'z-brain', 'z-craft'],
   desktop: ['z-vision'],
-  crew: ['z-token', 'z-brain', 'z-crew'],
+  crew: ['z-token', 'z-brain', 'z-crew', 'z-skill'],
   full: [...ALL_PLUGINS]
 });
 
@@ -36,7 +36,8 @@ const PLUGIN_COMPACT_RULES = Object.freeze({
   'z-craft': '**UI Craftsmanship (`z-craft`):** Enforce design tokens, 4-state UX matrix, and verify UI diffs via `zcraft_lint_ui`.',
   'z-vision': '**Desktop Vision (`z-vision`):** Use `zvision_windows`, `zvision_observe`, and `zvision_act` (`mode: "auto"`) with `confirm_sensitive` safety guards.',
   'z-probe': '**Risk & Test Matrix (`z-probe`):** Surface structural risks via `zprobe_surface` and compile falsification-first specs via `zprobe_testplan`.',
-  'z-crew': '**Crew (`z-crew`):** Default Boss mode — auto-delegate `>=2`-file coding/review slices via `zcrew_dispatch` with worktrees.'
+  'z-crew': '**Crew (`z-crew`):** Default Boss mode — auto-delegate `>=2`-file coding/review slices via `zcrew_dispatch` with worktrees.',
+  'z-skill': '**Skill Router (`z-skill`):** Auto-select 1–3 complementary portable skills via `zskill_select` (L1 cards) before coding/reviewing; read L2 only on demand.'
 });
 
 function normalizePluginName(raw) {

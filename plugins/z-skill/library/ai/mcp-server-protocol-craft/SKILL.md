@@ -3,6 +3,10 @@ id: mcp-server-protocol-craft
 name: MCP Stdio Server Protocol Craft
 description: Build clean zero-pollution JSON-RPC 2.0 MCP servers with compact schemas, safe errors, and manifest capability declarations.
 domain: ai
+facet: stack
+scope: universal
+composes_with: [llm-agent-tool-loop-safety, web-api-contract-validation]
+overlaps_with: []
 roles: [backend, architecture, bugfix]
 extensions: [.mjs, .js, .ts, .py]
 keywords: [mcp, stdio, jsonrpc, tool, schema, manifest, capability, plugin, server]

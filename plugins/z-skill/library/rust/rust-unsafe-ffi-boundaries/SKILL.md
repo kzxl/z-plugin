@@ -3,6 +3,10 @@ id: rust-unsafe-ffi-boundaries
 name: Rust Unsafe & FFI Boundary Safety
 description: Minimize and encapsulate unsafe Rust blocks, validate raw pointers across C/C#/native FFI boundaries, and document invariants.
 domain: rust
+facet: concern
+scope: universal
+composes_with: [rust-zero-panic-clippy, adversarial-edge-fuzzing]
+overlaps_with: []
 roles: [backend, review, architecture]
 extensions: [.rs, .h, .c]
 keywords: [unsafe, ffi, extern, pointer, cstr, safety, abi, bindgen, memory, ub]

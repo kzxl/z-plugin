@@ -3,6 +3,10 @@ id: prompt-cache-context-diet
 name: Prompt Cache & Context-Diet Engineering
 description: Keep static prompt heads byte-identical for KV cache hits and apply L0/L1/L2 progressive disclosure to cut token spend.
 domain: ai
+facet: concern
+scope: universal
+composes_with: [llm-agent-tool-loop-safety, mcp-server-protocol-craft]
+overlaps_with: []
 roles: [architecture, backend, refactor]
 extensions: [.mjs, .ts, .md, .cs]
 keywords: [token, prompt, cache, context diet, progressive disclosure, l0, l1, l2, budget, compact, truncate]

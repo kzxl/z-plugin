@@ -3,6 +3,10 @@ id: sql-migration-zero-downtime
 name: Zero-Downtime SQL Schema Migrations
 description: Safe expand-contract database migrations preserving backward compatibility, rollback paths, and existing data.
 domain: database
+facet: workflow
+scope: universal
+composes_with: [postgres-mvcc-indexing-locks, mssql-locking-transactions]
+overlaps_with: []
 roles: [backend, architecture, review]
 extensions: [.sql, .cs, .rs]
 keywords: [migration, schema, alter table, drop column, index, backfill, rollback, expand, contract, database]

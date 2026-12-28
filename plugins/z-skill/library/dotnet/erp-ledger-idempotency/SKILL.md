@@ -3,6 +3,10 @@ id: erp-ledger-idempotency
 name: ERP Ledger, Inventory & Idempotency
 description: Enforce immutable stock/accounting ledgers, atomic transactions, idempotency keys, and permission guards in ERP modules.
 domain: dotnet
+facet: concern
+scope: universal
+composes_with: [mssql-locking-transactions, dotnet-efcore-query-hygiene, adversarial-edge-fuzzing]
+overlaps_with: []
 roles: [backend, architecture, review, bugfix]
 extensions: [.cs, .sql]
 keywords: [erp, wms, mes, crm, qc, inventory, stock, ledger, invoice, voucher, idempotency, permission, tồn kho, kế toán, phiếu]

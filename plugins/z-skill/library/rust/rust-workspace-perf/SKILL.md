@@ -3,6 +3,10 @@ id: rust-workspace-perf
 name: Rust Workspace Performance & Compile Hygiene
 description: Reduce cloning, allocations, and incremental build times across multi-crate Rust workspaces.
 domain: rust
+facet: workflow
+scope: universal
+composes_with: [rust-zero-panic-clippy, ci-build-release-hygiene]
+overlaps_with: []
 roles: [refactor, backend, architecture]
 extensions: [.rs, .toml]
 keywords: [rust, clone, allocation, bufwriter, zerocopy, cargo, workspace, benchmark, columnar, zstd]

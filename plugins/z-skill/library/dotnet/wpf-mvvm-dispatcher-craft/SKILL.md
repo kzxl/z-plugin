@@ -3,6 +3,10 @@ id: wpf-mvvm-dispatcher-craft
 name: WPF MVVM & Dispatcher Threading Craft
 description: Thread-safe WPF updates, ResourceDictionary sealing, STA test hygiene, and clean MVVM separation.
 domain: dotnet
+facet: stack
+scope: universal
+composes_with: [dotnet-async-concurrency, desktop-uia-visual-regression]
+overlaps_with: []
 roles: [frontend, bugfix, refactor]
 extensions: [.cs, .xaml]
 keywords: [wpf, xaml, mvvm, dispatcher, invokeasync, resourcedictionary, seal, sta, binding, direct3d, drawingcontext]

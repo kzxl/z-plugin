@@ -3,6 +3,10 @@ id: node-esm-zero-dep-server
 name: Node ESM Zero-Dependency HTTP/SSE Server
 description: Build secure, testable Node 22+ ESM HTTP/SSE servers with zero npm dependencies, path traversal guards, and clean shutdown.
 domain: web
+facet: stack
+scope: universal
+composes_with: [security-owasp-injection-guard, web-api-contract-validation, realtime-sse-signalr-resilience]
+overlaps_with: []
 roles: [backend, bugfix, refactor]
 extensions: [.mjs, .js]
 keywords: [node, esm, http, server, sse, api, proxy, static, traversal, timeout, zero-dep, test]

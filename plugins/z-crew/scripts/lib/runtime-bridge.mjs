@@ -288,8 +288,8 @@ export async function selectSkillsForTask({
   role = '',
   allowedFiles = [],
   skills = 'auto',
-  maxSkills = 2,
-  maxTokens = 450,
+  maxSkills = 3,
+  maxTokens = 550,
 } = {}) {
   if (skills === false || skills === 'off') return null;
   if (!prompt || typeof prompt !== 'string') return null;
@@ -312,10 +312,49 @@ export async function selectSkillsForTask({
     }
     return {
       selected: res.selected,
+      compositionSummary: res.compositionSummary || null,
+      skippedOverlaps: res.skippedOverlaps || [],
       totalTokens: res.totalTokens,
       briefMarkdown: res.briefMarkdown,
       latencyMs: res.latencyMs,
     };
+  } catch {
+    return null;
+  }
+}
+
+export async function recordSkillsOutcome({
+  skillIds = [],
+  skillVersions = null,
+  jobId = null,
+  repoPath = '',
+  role = '',
+  allowedFiles = [],
+  passed = false,
+  verifyExitCode = null,
+  tokensUsed = null,
+  selectionMode = 'auto',
+  errorKind = null,
+  dbPath = null,
+} = {}) {
+  if (!Array.isArray(skillIds) || skillIds.length === 0) return null;
+  try {
+    const skillMod = await loadCapability('capability:skill-router', { from: import.meta.url });
+    if (!skillMod || typeof skillMod.recordSkillOutcome !== 'function') return null;
+    return skillMod.recordSkillOutcome({
+      skillIds,
+      skillVersions,
+      jobId,
+      repoPath,
+      role,
+      allowedFiles,
+      passed,
+      verifyExitCode,
+      tokensUsed,
+      selectionMode,
+      errorKind,
+      dbPath,
+    });
   } catch {
     return null;
   }

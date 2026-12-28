@@ -3,6 +3,10 @@ id: nev-zero-regression-refactor
 name: Net-Engineering-Value Zero-Regression Refactor
 description: Split oversized files and clean tech debt with zero contract breaks, <=30% LOC bloat, and preserved tests.
 domain: architecture
+facet: concern
+scope: universal
+composes_with: [deep-module-seam-design, tdd-repro-first, adversarial-diff-review]
+overlaps_with: []
 roles: [refactor, architecture]
 extensions: [.cs, .ts, .tsx, .mjs, .rs]
 keywords: [refactor, split, extract, modularize, cleanup, tech debt, partial class, nev, tái cấu trúc, tách hàm, dọn dẹp]

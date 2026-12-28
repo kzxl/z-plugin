@@ -3,6 +3,10 @@ id: secret-hygiene-credentials
 name: Secret Hygiene & Safe Credentials
 description: Prevent committing, logging, or leaking API keys, tokens, passwords, connection strings, or .env files.
 domain: security
+facet: concern
+scope: universal
+composes_with: [docker-multistage-minimal-image, observability-structured-logging, security-owasp-injection-guard]
+overlaps_with: []
 roles: [security, review, devops, backend]
 extensions: [.env, .json, .toml, .yml, .yaml, .cs, .mjs, .rs]
 keywords: [secret, token, password, api key, credential, env, vault, redact, leak, mật khẩu, khóa]

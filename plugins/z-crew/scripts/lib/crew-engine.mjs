@@ -9,7 +9,7 @@ import { runArtifactGc } from './gc.mjs';
 import { syncInboxHintFile } from './inbox.mjs';
 import { isCommandTrusted, loadRepoConfig, loadTrustStore, revokeRepoTrust, trustRepoCommands } from './repo-config.mjs';
 import { RefineryQueue } from './refinery.mjs';
-import { buildEnrichedContext, selectSkillsForTask } from './runtime-bridge.mjs';
+import { buildEnrichedContext, recordSkillsOutcome, selectSkillsForTask } from './runtime-bridge.mjs';
 import { CrewScheduler, findPathLeaseConflict, pathsOverlap } from './scheduler.mjs';
 import { advanceTeam, decideTeam, isTeamActive, planTeam, startPreflight } from './team-workflow.mjs';
 import { appendRawLog, writePromptFile } from './db.mjs';
@@ -282,6 +282,7 @@ export class CrewEngine extends EventEmitter {
     this.turnCounters = new Map();
     this.resolvedPathCache = new Map();
     this.teamTests = new Map();
+    this.equippedSkillsByJob = new Map();
     this.scheduler = new CrewScheduler(this);
     this.refinery = new RefineryQueue(this);
     this.emittedMergeTerminal = new Set();
@@ -837,6 +838,27 @@ export class CrewEngine extends EventEmitter {
         }
       });
       return;
+    }
+
+    if (updated.status === 'completed' || updated.status === 'failed') {
+      const equipped = this.equippedSkillsByJob.get(updated.id);
+      if (equipped?.skillIds?.length) {
+        this.equippedSkillsByJob.delete(updated.id);
+        const passed = updated.status === 'completed' && (!updated.verifyCommand || updated.verifyExitCode === 0);
+        void recordSkillsOutcome({
+          skillIds: equipped.skillIds,
+          skillVersions: equipped.skillVersions || null,
+          jobId: updated.id,
+          repoPath: updated.repoPath || '',
+          role: updated.requestedRole || '',
+          allowedFiles: updated.allowedFiles || [],
+          passed,
+          verifyExitCode: updated.verifyExitCode ?? null,
+          tokensUsed: equipped.totalTokens ?? null,
+          selectionMode: equipped.selectionMode || 'auto',
+          errorKind: updated.errorKind || null,
+        });
+      }
     }
 
     // 3. Emit durable completion / failure inbox entry
@@ -1719,11 +1741,20 @@ export class CrewEngine extends EventEmitter {
           })
         : null;
     if (skillResult?.selected?.length) {
+      const skillIds = skillResult.selected.map((s) => s.id);
+      const skillVersions = Object.fromEntries(skillResult.selected.map((s) => [s.id, s.version || null]));
+      const selectionMode = Array.isArray(skillOpt) ? 'explicit' : 'auto';
+      this.equippedSkillsByJob.set(jobId, {
+        skillIds,
+        skillVersions,
+        selectionMode,
+        totalTokens: skillResult.totalTokens,
+      });
       this.emitAndStoreEvent(
         jobId,
         'status',
-        `Skills equipped: ${skillResult.selected.map((s) => s.id).join(', ')} (~${skillResult.totalTokens} tok, ${skillResult.latencyMs}ms)`,
-        { skills: skillResult.selected.map((s) => s.id), totalTokens: skillResult.totalTokens },
+        `Skills equipped: ${skillIds.join(', ')} (~${skillResult.totalTokens} tok, ${skillResult.latencyMs}ms)`,
+        { skills: skillIds, totalTokens: skillResult.totalTokens, composition: skillResult.compositionSummary },
       );
     }
     const useNativeResume = Boolean(isResume && driver.capabilities.resume && job.sessionId && !failoverNote);

@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { buildTaskBrief } from '../scripts/lib/crew-engine.mjs';
-import { selectSkillsForTask } from '../scripts/lib/runtime-bridge.mjs';
+import { recordSkillsOutcome, selectSkillsForTask } from '../scripts/lib/runtime-bridge.mjs';
 
-test('selectSkillsForTask routes skills automatically, honors opt-out, and supports explicit IDs', async () => {
+test('selectSkillsForTask routes complementary skills automatically, honors opt-out, and supports explicit IDs', async () => {
   const autoRes = await selectSkillsForTask({
     repoPath: process.cwd(),
     prompt: 'Fix unwrap panic and satisfy strict clippy checks',
@@ -13,7 +16,8 @@ test('selectSkillsForTask routes skills automatically, honors opt-out, and suppo
   });
   assert.ok(autoRes, 'Expected auto skill selection to return a result');
   assert.ok(autoRes.selected.some((s) => s.id === 'rust-zero-panic-clippy'));
-  assert.ok(autoRes.totalTokens <= 450);
+  assert.ok(autoRes.totalTokens <= 550);
+  assert.ok(autoRes.compositionSummary);
 
   const offRes = await selectSkillsForTask({
     repoPath: process.cwd(),
@@ -30,6 +34,31 @@ test('selectSkillsForTask routes skills automatically, honors opt-out, and suppo
   });
   assert.ok(explicitRes);
   assert.deepEqual(explicitRes.selected.map((s) => s.id), ['security-owasp-injection-guard']);
+});
+
+test('recordSkillsOutcome writes weighted outcomes to isolated yield DB', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'z-crew-yield-'));
+  const dbPath = path.join(tmpDir, 'yield.sqlite');
+  try {
+    const res = await recordSkillsOutcome({
+      skillIds: ['rust-zero-panic-clippy', 'tdd-repro-first'],
+      jobId: 'job-test-1',
+      repoPath: process.cwd(),
+      role: 'bugfix',
+      allowedFiles: ['src/guard.rs'],
+      passed: true,
+      verifyExitCode: 0,
+      tokensUsed: 320,
+      dbPath,
+    });
+    assert.ok(res);
+    assert.equal(res.recorded, 2);
+    assert.equal(res.coEquippedCount, 2);
+    assert.equal(res.weight, 0.7071);
+    assert.ok(fs.existsSync(dbPath));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('buildTaskBrief injects skill brief on initial turn and omits it on resume', () => {

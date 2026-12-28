@@ -3,6 +3,10 @@ id: react-4state-anti-slop
 name: React 4-State & Anti-Slop UI Craft
 description: Build flat, dense, WCAG AA React components with semantic CSS tokens, zero hardcoded hexes, and all 4 UX states.
 domain: web
+facet: stack
+scope: universal
+composes_with: [ts-strict-type-safety, web-css-design-tokens-wcag]
+overlaps_with: []
 roles: [frontend, bugfix, refactor]
 extensions: [.tsx, .jsx, .css]
 keywords: [react, ui, ux, css, component, modal, table, form, accessibility, wcag, anti-slop, token, giao diện, nút, bảng]

@@ -3,6 +3,10 @@ id: adversarial-diff-review
 name: Adversarial Diff & Regression Review
 description: Strict read-only code review hunting real bugs, scope creep, wrapper bloat, silent fallbacks, and broken invariants.
 domain: security
+facet: workflow
+scope: universal
+composes_with: [security-owasp-injection-guard, adversarial-edge-fuzzing]
+overlaps_with: []
 roles: [review, audit]
 extensions: [.cs, .ts, .tsx, .mjs, .rs, .py]
 keywords: [review, audit, diff, pr, bug hunt, regression, god node, soát code, kiểm tra diff]

@@ -3,6 +3,10 @@ id: dotnet-perf-zero-alloc
 name: .NET Hot-Path Zero-Allocation Performance
 description: Eliminate hot-path GC pressure using Span<T>, ReadOnlySpan<T>, ArrayPool<T>, ValueTask, and pre-sized collections in C#/.NET.
 domain: dotnet
+facet: concern
+scope: universal
+composes_with: [dotnet-async-concurrency, dotnet-aot-trim-safety]
+overlaps_with: []
 roles: [backend, refactor, architecture]
 extensions: [.cs]
 keywords: [perf, performance, allocation, gc, span, memory, arraypool, valuetask, stringbuilder, benchmark, tối ưu, chậm]

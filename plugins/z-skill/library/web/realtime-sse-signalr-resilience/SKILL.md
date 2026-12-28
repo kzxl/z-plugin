@@ -3,6 +3,10 @@ id: realtime-sse-signalr-resilience
 name: Realtime SSE & SignalR Resilience
 description: Reliable reconnect, heartbeats, backpressure channels, and cleanup for SSE streams and ASP.NET Core SignalR hubs.
 domain: web
+facet: concern
+scope: universal
+composes_with: [node-esm-zero-dep-server, react-4state-anti-slop]
+overlaps_with: []
 roles: [backend, frontend, bugfix]
 extensions: [.ts, .tsx, .mjs, .cs]
 keywords: [sse, eventsource, signalr, websocket, realtime, heartbeat, reconnect, channel, backpressure, hub]

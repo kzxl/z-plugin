@@ -38,7 +38,10 @@
         "zskill_select",
         "zskill_list",
         "zskill_view",
-        "zskill_validate"
+        "zskill_validate",
+        "zskill_record_outcome",
+        "zskill_stats",
+        "zskill_distill"
       ]
     }
   }

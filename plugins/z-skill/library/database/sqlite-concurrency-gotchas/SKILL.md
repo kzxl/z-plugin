@@ -3,10 +3,14 @@ id: sqlite-concurrency-gotchas
 name: SQLite WAL, Locking & EF Core Gotchas
 description: Handle SQLite busy_timeout, readOnly sidecars, WAL checkpoints, and DateTimeOffset sorting quirks cleanly.
 domain: database
+facet: stack
+scope: universal
+composes_with: [sql-query-plan-indexing, mobile-offline-sync-storage]
+overlaps_with: []
 roles: [backend, bugfix, review]
 extensions: [.sql, .cs, .mjs, .rs]
 keywords: [sqlite, wal, busy, locked, readonly, datetimeoffset, ef core, pragma, node:sqlite, fts5]
-conflicts_with: [mssql-locking-transactions]
+conflicts_with: [mssql-locking-transactions, postgres-mvcc-indexing-locks]
 priority: 83
 card: |
   - MUST: Open sidecar readers with `{ readOnly: true }`, set `PRAGMA busy_timeout = 5000;` on writers, and serialize multi-statement writes inside one transaction.

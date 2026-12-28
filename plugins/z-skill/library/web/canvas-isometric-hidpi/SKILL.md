@@ -3,6 +3,10 @@ id: canvas-isometric-hidpi
 name: HTML5 2.5D Isometric Canvas & HiDPI Rendering
 description: Crisp DPR-scaled HTML5 Canvas 2D isometric projection, depth sorting, polygon hit-testing, and camera damping.
 domain: web
+facet: stack
+scope: universal
+composes_with: [react-4state-anti-slop, web-css-design-tokens-wcag]
+overlaps_with: []
 roles: [frontend, refactor]
 extensions: [.ts, .tsx]
 keywords: [canvas, isometric, hidpi, dpr, resizeobserver, requestanimationframe, renderer, camera, zoom, pan, minimap, rpg, sprite]

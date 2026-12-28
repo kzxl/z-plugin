@@ -3,6 +3,10 @@ id: deep-module-seam-design
 name: Deep Module & Seam Architecture Design
 description: Design small, clean interfaces hiding deep cohesive logic, avoiding shallow pass-through wrappers and tight coupling.
 domain: architecture
+facet: concern
+scope: universal
+composes_with: [nev-zero-regression-refactor, tdd-repro-first]
+overlaps_with: []
 roles: [architecture, refactor, review]
 extensions: [.cs, .ts, .mjs, .rs, .go]
 keywords: [architecture, module, interface, seam, contract, god class, coupling, plugin, boundary, kiến trúc, thiết kế]

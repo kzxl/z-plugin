@@ -336,8 +336,8 @@ export async function orchestrateTask(prompt, options = {}) {
         role: intent.category,
         allowedFiles: targetFile ? [targetFile] : [],
         repoPath: cwd,
-        maxSkills: 2,
-        maxTokens: Math.min(400, Math.max(180, Math.floor(budgets.rules * 0.6))),
+        maxSkills: 3,
+        maxTokens: Math.min(550, Math.max(220, Math.floor(budgets.rules * 0.75))),
       });
       if (sel?.selected?.length > 0 && sel.briefMarkdown) {
         execution.skills = sel;

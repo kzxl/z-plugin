@@ -3,6 +3,10 @@ id: security-owasp-injection-guard
 name: OWASP Injection, Traversal & Auth Guard
 description: Prevent SQLi, command injection, path traversal, XSS, and missing authorization across API, CLI, and database boundaries.
 domain: security
+facet: concern
+scope: universal
+composes_with: [web-api-contract-validation, node-esm-zero-dep-server, adversarial-edge-fuzzing]
+overlaps_with: []
 roles: [security, review, backend]
 extensions: [.cs, .ts, .tsx, .mjs, .js, .rs, .py, .sql]
 keywords: [security, owasp, sqli, injection, xss, path traversal, auth, permission, csrf, bảo mật, lỗ hổng, thủng]
