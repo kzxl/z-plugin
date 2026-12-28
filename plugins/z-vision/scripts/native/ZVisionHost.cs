@@ -886,6 +886,14 @@ namespace ZVision.Native
             return ExecuteActInternal(p, arrowId, true);
         }
 
+        private static bool IsPhysicalRetryForbidden(Dictionary<string, object> p)
+        {
+            object value;
+            if (!p.TryGetValue(ClickDeliveryKey, out value)) return false;
+            VirtualPointer.ClickDelivery delivery = value as VirtualPointer.ClickDelivery;
+            return delivery != null && delivery.NoPhysicalRetry;
+        }
+
         private static bool IsProbeableAutoAction(string action)
         {
             return action == "click" || action == "double_click" || action == "right_click" ||
@@ -1395,6 +1403,11 @@ namespace ZVision.Native
                                 {
                                     resolvedMode = semanticUsed ? "uia" : candidate;
                                     SetCachedCapability(hwnd.ToInt64(), resolvedMode == "uia" ? "virtual" : resolvedMode);
+                                }
+                                else if (IsPhysicalRetryForbidden(p))
+                                {
+                                    // Not cached: without a visible change, this click proves nothing about the window.
+                                    resolvedMode = candidate;
                                 }
                                 else
                                 {

@@ -796,8 +796,24 @@ if (process.platform === 'win32') {
       '$cover = New-Object System.Windows.Forms.Form',
       "$cover.Text = 'ZVisionCoverWindow'; $cover.TopMost = $true; $cover.ShowInTaskbar = $false",
       "$cover.StartPosition = 'Manual'; $cover.SetBounds(700, 40, 560, 400)",
+      // Reports its click counts in the title, so a test can read them without UIA
+      '$guard = New-Object System.Windows.Forms.Form',
+      "$guard.StartPosition = 'Manual'; $guard.SetBounds(40, 420, 360, 220); $guard.ShowInTaskbar = $false",
+      '$script:slow = 0; $script:danger = 0',
+      "$showCounts = { $guard.Text = 'ZVisionGuardWindow slow=' + $script:slow + ' danger=' + $script:danger }",
+      '& $showCounts',
+      '$btnSlow = New-Object System.Windows.Forms.Button',
+      "$btnSlow.Text = 'Slow'; $btnSlow.SetBounds(10, 10, 120, 36)",
+      '$btnSlow.Add_Click({ [System.Threading.Thread]::Sleep(400); $script:slow++; & $showCounts })',
+      '$btnModal = New-Object System.Windows.Forms.Button',
+      "$btnModal.Text = 'OpenModal'; $btnModal.SetBounds(150, 10, 120, 36)",
+      "$btnModal.Add_Click({ $m = New-Object System.Windows.Forms.Form; $m.Text = 'ZVisionModalWindow'; $m.StartPosition = 'Manual'; $m.SetBounds(30, 500, 180, 130); $ok = New-Object System.Windows.Forms.Button; $ok.SetBounds(10, 10, 100, 36); $ok.DialogResult = 'OK'; $m.Controls.Add($ok); [void]$m.ShowDialog($guard) })",
+      '$btnDanger = New-Object System.Windows.Forms.Button',
+      "$btnDanger.Text = 'Danger'; $btnDanger.SetBounds(10, 100, 320, 40)",
+      '$btnDanger.Add_Click({ $script:danger++; & $showCounts })',
+      '$guard.Controls.AddRange(@($btnSlow, $btnModal, $btnDanger))',
       '$f.Controls.AddRange(@($lbl, $btn, $cmb, $btnDlg, $lv, $pic))',
-      "$f.Add_Shown({ $cover.Show(); $f.Activate(); [Console]::Out.WriteLine('READY:' + $f.Handle.ToInt64()); [Console]::Out.Flush() })",
+      "$f.Add_Shown({ $cover.Show(); $guard.Show(); $f.Activate(); [Console]::Out.WriteLine('READY:' + $f.Handle.ToInt64()); [Console]::Out.Flush() })",
       '[System.Windows.Forms.Application]::Run($f)'
     ].join('\n');
     const encodedPs = Buffer.from(psScript, 'utf16le').toString('base64');
@@ -934,6 +950,46 @@ if (process.platform === 'win32') {
       await moveCover(700, 40);
       const openPic = await engine.act({ hwnd: candidate.hwnd, observation_id: await freshObs(), ...picClick });
       ok(openPic.delivery === 'posted' && (await waitForLabel('CLICKED_PICTURE')).found, 'The same PictureBox click lands once it is uncovered');
+
+      const findWindow = async (title, present = true) => {
+        const deadline = Date.now() + 5000;
+        for (;;) {
+          const win = (await engine.windows({ filter: title })).windows[0];
+          if (Boolean(win) === present || Date.now() >= deadline) return win;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      };
+      const guardHwnd = (await findWindow('ZVisionGuardWindow')).hwnd;
+      const clickAt = async (hwnd, x, y, mode) => {
+        const o = await engine.observe({ hwnd, with_image: false, with_uia: 'off' });
+        return engine.act({ hwnd, observation_id: o.observation_id, action: 'click', mode, x, y, coord_space: 'client', show_arrows: false, reason: 'Click guard window' });
+      };
+      const pointerInputs = async () => (await engine.status()).pointer_inputs_sent;
+
+      // mode=auto must not repeat a BM_CLICK whose handler has not repainted the window yet
+      await moveCover(30, 400);
+      const inputsBeforeSlow = await pointerInputs();
+      const slowAuto = await clickAt(guardHwnd, 70, 28, 'auto');
+      ok(slowAuto.delivery === 'bm_click' && slowAuto.resolved_mode === 'virtual', `Auto click keeps a BM_CLICK with a slow handler (${slowAuto.delivery}, ${slowAuto.resolved_mode})`);
+      ok(await pointerInputs() === inputsBeforeSlow, 'Auto click sends no physical click after BM_CLICK');
+      ok(Boolean(await findWindow('slow=1 danger=0')), 'Slow handler ran exactly once');
+      await moveCover(700, 40);
+
+      // A modal dialog disables its owner: nothing behind it may be pressed, covered (x=70) or visible (x=300)
+      await clickAt(guardHwnd, 210, 28, 'virtual');
+      const modal = await findWindow('ZVisionModalWindow');
+      ok(Boolean(modal), 'Guard window opened its modal dialog');
+      const inputsBeforeModal = await pointerInputs();
+      for (const [x, mode] of [[70, 'virtual'], [300, 'virtual'], [70, 'auto']]) {
+        const blocked = await clickAt(guardHwnd, x, 120, mode);
+        ok(blocked.delivery === 'unverified' && blocked.resolved_mode === 'virtual' && /^target_blocked: /.test(blocked.warning || ''), `Click behind a modal dialog is reported as blocked (x=${x}, mode=${mode}, ${blocked.delivery}, ${blocked.resolved_mode})`);
+      }
+      ok(await pointerInputs() === inputsBeforeModal, 'Auto click behind a modal dialog does not fall back to a physical click on the dialog');
+      await clickAt(modal.hwnd, 60, 28, 'virtual');
+      ok(!(await findWindow('ZVisionModalWindow', false)), 'Modal dialog closed');
+      ok(Boolean(await findWindow('slow=1 danger=0')), 'No button behind the modal dialog was pressed');
+      await clickAt(guardHwnd, 300, 120, 'virtual');
+      ok(Boolean(await findWindow('danger=1')), 'The same button works once the modal dialog is closed');
       latestObs = await engine.observe({ hwnd: candidate.hwnd, with_image: false });
     }
 

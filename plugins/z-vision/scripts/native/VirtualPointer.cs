@@ -106,6 +106,8 @@ namespace ZVision.Native
         {
             public string Status;
             public string Warning;
+            /// <summary>True when mode=auto must not repeat this click with real input, even if nothing changed on screen yet.</summary>
+            public bool NoPhysicalRetry;
         }
 
         private static string GetClassNameOf(IntPtr hwnd)
@@ -154,6 +156,16 @@ namespace ZVision.Native
 
             IntPtr hit;
             bool reachable = IsHitTarget(target, winForms, sx, sy, out hit);
+            if (!IsWindowEnabled(GetAncestor(target, GA_ROOT)))
+            {
+                // A modal dialog disables its owner so that nobody can use it. Posted messages would bypass that.
+                delivery.Status = "unverified";
+                delivery.Warning = string.Format(
+                    "target_blocked: the window of hwnd={0} is disabled, usually by an open modal dialog; no click was sent. Handle the dialog first.",
+                    target.ToInt64());
+                delivery.NoPhysicalRetry = true;
+                return delivery;
+            }
             if (!reachable && btn == "left" && cls.StartsWith("WindowsForms10.BUTTON.", StringComparison.OrdinalIgnoreCase))
             {
                 // WinForms maps BM_CLICK to OnClick without a hit test, so a covered button still receives it.
@@ -163,6 +175,8 @@ namespace ZVision.Native
                     PostClickMessage(target, BM_CLICK, IntPtr.Zero, IntPtr.Zero, c == 0);
                 }
                 delivery.Status = "bm_click";
+                // The handler runs even when it repaints late; a second click would activate the button twice.
+                delivery.NoPhysicalRetry = true;
                 return delivery;
             }
 
@@ -603,6 +617,7 @@ namespace ZVision.Native
 
         [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
         [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT pt);
+        [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
         [DllImport("user32.dll")] private static extern IntPtr ChildWindowFromPointEx(IntPtr hwndParent, POINT pt, uint flags);
