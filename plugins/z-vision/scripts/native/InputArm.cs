@@ -45,6 +45,7 @@ namespace ZVision.Native
         private static HookProc _mouseHookDelegate;
         private static volatile LockRegionState _lockState;
         private static long _blockedEventCount = 0;
+        private static long _pointerInputsSent = 0;
 
         private static readonly object MetricsLock = new object();
         private static int _vx = 0;
@@ -160,6 +161,12 @@ namespace ZVision.Native
         public static long GetBlockedEventCount()
         {
             return Interlocked.Read(ref _blockedEventCount);
+        }
+
+        /// <summary>Mouse inputs this host sent to the real cursor; stays constant while only virtual input is used.</summary>
+        public static long GetPointerInputsSent()
+        {
+            return Interlocked.Read(ref _pointerInputsSent);
         }
 
         public static void SetEmergencyStopped(bool value)
@@ -765,6 +772,7 @@ namespace ZVision.Native
                 POINT check;
                 if (GetCursorPos(out check) && (Math.Abs(check.X - x) > 1 || Math.Abs(check.Y - y) > 1))
                 {
+                    Interlocked.Increment(ref _pointerInputsSent);
                     SetCursorPos(x, y);
                 }
             }
@@ -851,6 +859,10 @@ namespace ZVision.Native
         private static void SendInputs(INPUT[] inputs)
         {
             if (inputs == null || inputs.Length == 0) return;
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                if (inputs[i].type == INPUT_MOUSE) Interlocked.Increment(ref _pointerInputsSent);
+            }
             SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
 
