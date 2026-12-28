@@ -1,6 +1,6 @@
 # 🔌 z-plugin — Bộ công cụ Tối ưu Ngữ cảnh & Kiểm soát Chất lượng cho AI Coding Agent
 
-[![Phiên bản](https://img.shields.io/badge/version-1.23.0-blue.svg)](package.json)
+[![Phiên bản](https://img.shields.io/badge/version-1.24.0-blue.svg)](package.json)
 [![Môi trường](https://img.shields.io/badge/Runtime-Node.js%2022+-339933?logo=node.js)](https://nodejs.org)
 [![Nền tảng](https://img.shields.io/badge/N%E1%BB%81n%20t%E1%BA%A3ng-Cursor%20%7C%20Claude%20Code%20%7C%20Antigravity%20%7C%20ZCode%20%7C%20Qoder%20%7C%20Windsurf-FF6F00)](https://github.com/kzxl/z-plugin)
 [![Giao thức](https://img.shields.io/badge/Giao%20th%E1%BB%A9c-MCP%20JSON--RPC%202.0-8A2BE2)](https://modelcontextprotocol.io)
@@ -22,6 +22,7 @@
 | **Agent hay quên, lặp lại lỗi cũ qua từng phiên chat** | `z-token` + `z-brain` (`core`) | `npx @kzxl/z-plugin init cursor --preset core` | [z-brain](plugins/z-brain/README.md) |
 | **Agent dừng sớm khi chưa test / sửa lặp lại lỗi cũ** | `core` (`z-token` + `z-runtime`) | `npx @kzxl/z-plugin init claude --preset core` | [z-token](plugins/z-token/README.md) |
 | **Refactor hay làm gãy chỗ khác / sót bug & bảo mật** | Gói `quality` | `npx @kzxl/z-plugin init cursor --preset quality` | [z-gate](plugins/z-gate/README.md) |
+| **Agent thiếu playbook chuẩn cho đúng stack/concern/workflow** | `z-skill` (có sẵn trong `quality`/`crew`) | `npx @kzxl/z-plugin init cursor --only z-skill` | [z-skill](plugins/z-skill/README.md) |
 | **Agent sinh UI rác (gradient tím neon, nút bấm chết)** | Gói `ui` | `npx @kzxl/z-plugin init cursor --preset ui` | [z-craft](plugins/z-craft/README.md) |
 | **Cần AI điều khiển phần mềm Windows (UIA/OCR/chuột)** | Gói `desktop` (`z-vision`) | `npx @kzxl/z-plugin init cursor --preset desktop` | [z-vision](plugins/z-vision/README.md) |
 
@@ -45,7 +46,7 @@ npx @kzxl/z-plugin init cursor --preset desktop
 # Gói kiểm soát chất lượng đầy đủ (token + brain + mind + gate + probe)
 npx @kzxl/z-plugin init all --preset quality
 
-# Hoặc cài toàn bộ 7 plugin (mặc định nếu không truyền --preset / --only)
+# Hoặc cài toàn bộ 9 plugin (mặc định nếu không truyền --preset / --only)
 npx @kzxl/z-plugin init all
 ```
 
@@ -54,10 +55,11 @@ npx @kzxl/z-plugin init all
 | Preset | Các plugin đi kèm | Phù hợp nhất cho |
 | :--- | :--- | :--- |
 | `core` | `z-token`, `z-brain` | **Nên bắt đầu từ đây:** Giảm tới 95% token + nhớ bài học xuyên phiên |
-| `quality` | `z-token`, `z-brain`, `z-mind`, `z-gate`, `z-probe` | Kỷ luật backend/full-stack, review taint bảo mật và test bác bỏ lỗi |
+| `quality` | `z-token`, `z-brain`, `z-mind`, `z-gate`, `z-probe`, `z-skill` | Kỷ luật backend/full-stack, review taint bảo mật, test bác bỏ lỗi và skill portable |
 | `ui` | `z-token`, `z-brain`, `z-craft` | Frontend & Desktop UI (chống AI slop + kiểm tra tương phản WCAG 2.1 AA) |
 | `desktop` | `z-vision` | Tự động hóa GUI Windows độc lập (0 phụ thuộc plugin khác) |
-| `full` | Tất cả 7 plugin | Đầy đủ bộ công cụ (mặc định khi bỏ trống cờ) |
+| `crew` | `z-token`, `z-brain`, `z-crew`, `z-skill` | Điều phối đội multi-agent CLI kèm tự động chọn skill |
+| `full` | Tất cả 9 plugin | Đầy đủ bộ công cụ (mặc định khi bỏ trống cờ) |
 
 Đối với **Google Antigravity 2.0** và **ZCode**, đồng bộ đúng nhóm plugin cần dùng bằng PowerShell:
 ```powershell
@@ -203,18 +205,20 @@ Mỗi plugin đều chạy độc lập qua MCP và tự giảm cấp an toàn k
 
 | Thành phần | Loại | Phiên bản | Trọng tâm & Tính năng chính |
 | :--- | :---: | :---: | :--- |
-| [**`z-runtime`**](packages/z-runtime) | **Kernel** | `1.23.0` | **Vi nhân điều phối & Execution Harness:** Dùng chung MCP stdio/SQLite helper, `capability-loader` theo manifest & `dlc-loader` theo workspace, EventBus, Service Registry, Router <1ms & cổng `Stop` có circuit breaker. |
-| [**`z-token`**](plugins/z-token) | **Plugin** | `1.23.0` | **Tối ưu ngữ cảnh & Call-Graph:** BFS tìm đường gọi hàm <2ms (`trace_path`), Blast radius, AST outline, Capped search, Lọc log build. |
-| [**`z-brain`**](plugins/z-brain) | **Plugin** | `1.23.0` | **Bộ nhớ dài hạn:** SQLite WAL nhúng, Tìm kiếm lai BM25 + Trigram, Đồ thị bài học gotchas, Hàng đợi ghi bất đồng bộ, Lịch sử sửa file và chỉ mục file tự động, Pre-flight Brief giới hạn token, một database dùng chung theo user. |
-| [**`z-mind`**](plugins/z-mind) | **Plugin** | `1.23.0` | **Hệ điều hành nhận thức:** Các nguyên tắc kỹ thuật cốt lõi theo 6 trụ cột, Quy trình sửa lỗi 4 pha, Cổng đánh giá Net Engineering Value. |
-| [**`z-gate`**](plugins/z-gate) | **Plugin** | `1.23.0` | **Cổng an toàn & Review:** Phân tích luồng Taint, Tận dụng helper có sẵn (`R_REUSE`), Audit diff trước khi commit, Git & secret PreToolUse hook. |
-| [**`z-craft`**](plugins/z-craft) | **Plugin** | `1.23.0` | **Tay nghề phần mềm (Craftsmanship):** Linter diệt AI slop, Sinh đặc tả UX 4 trạng thái, Canvas topology đồ thị lực SVG, Snapshot giao diện. |
-| [**`z-vision`**](plugins/z-vision) | **Plugin** | `1.23.0` | **Thị giác Desktop & Cánh tay Tác vụ:** Tự chọn host C#/Rust native, dHash/UIA/WinRT OCR/SoM, điều khiển auto/virtual/pen/physical, HUD khóa vùng nhập, batch 200 bước kèm macro/assertion và audit log đã che bí mật. |
-| [**`z-probe`**](plugins/z-probe) | **Plugin** | `1.23.0` | **Khám phá Rủi ro, Ma trận Test & Cố vấn Thiết kế:** Đồ thị PDAG SQLite cục bộ theo workspace, quét 7 trục + TOCTOU/`finally`, phản biện mù, đặc tả test bác bỏ lỗi, hiệu chuẩn bắt bug và chế độ cố vấn UX/UI & Design DNA liên app (`mode: "advisor"`). |
-| [**`dlc-erp`**](extensions/dlc-erp) | **DLC** | `1.23.0` | **Phần mở rộng ERP:** Kiểm toán số học tài chính (`decimal` vs `double`), Quy trình bàn giao kho WMS 2 bước, Khóa chống xung đột SQL `UPDLOCK`. |
-| [**`dlc-desktop-devexpress`**](extensions/dlc-desktop-devexpress) | **DLC** | `1.23.0` | **Phần mở rộng WinForms / DevExpress:** Bắt lỗi `BindingSource`, `Application.DoEvents` gây reentrancy và cập nhật UI khác thread không marshaling. |
-| [**`dlc-security`**](extensions/dlc-security) | **DLC** | `1.23.0` | **Phần mở rộng Bảo mật:** Chặn deserialization không an toàn (`BinaryFormatter`), bypass chứng chỉ TLS, hàm băm/mã hóa yếu và chèn lệnh SQL/Shell. |
-| [**`dlc-web`**](extensions/dlc-web) | **DLC** | `1.23.0` | **Phần mở rộng Web:** Rule Next.js App Router / Tailwind token / WCAG cùng gate chặn secret client, thiếu alt ảnh, arbitrary Tailwind, và fetch trong page. |
+| [**`z-runtime`**](packages/z-runtime) | **Kernel** | `1.24.0` | **Vi nhân điều phối & Execution Harness:** Dùng chung MCP stdio/SQLite helper, `capability-loader` theo manifest & `dlc-loader` theo workspace, EventBus, Service Registry, Router <1ms & cổng `Stop` có circuit breaker. |
+| [**`z-token`**](plugins/z-token) | **Plugin** | `1.24.0` | **Tối ưu ngữ cảnh & Call-Graph:** BFS tìm đường gọi hàm <2ms (`trace_path`), Blast radius, AST outline, Capped search, Lọc log build. |
+| [**`z-brain`**](plugins/z-brain) | **Plugin** | `1.24.0` | **Bộ nhớ dài hạn:** SQLite WAL nhúng, Tìm kiếm lai BM25 + Trigram, Đồ thị bài học gotchas, Hàng đợi ghi bất đồng bộ, Lịch sử sửa file và chỉ mục file tự động, Pre-flight Brief giới hạn token, một database dùng chung theo user. |
+| [**`z-mind`**](plugins/z-mind) | **Plugin** | `1.24.0` | **Hệ điều hành nhận thức:** Các nguyên tắc kỹ thuật cốt lõi theo 6 trụ cột, Quy trình sửa lỗi 4 pha, Cổng đánh giá Net Engineering Value. |
+| [**`z-gate`**](plugins/z-gate) | **Plugin** | `1.24.0` | **Cổng an toàn & Review:** Phân tích luồng Taint, Tận dụng helper có sẵn (`R_REUSE`), Audit diff trước khi commit, Git & secret PreToolUse hook. |
+| [**`z-craft`**](plugins/z-craft) | **Plugin** | `1.24.0` | **Tay nghề phần mềm (Craftsmanship):** Linter diệt AI slop, Sinh đặc tả UX 4 trạng thái, Canvas topology đồ thị lực SVG, Snapshot giao diện. |
+| [**`z-vision`**](plugins/z-vision) | **Plugin** | `1.24.0` | **Thị giác Desktop & Cánh tay Tác vụ:** Tự chọn host C#/Rust native, dHash/UIA/WinRT OCR/SoM, điều khiển auto/virtual/pen/physical, HUD khóa vùng nhập, batch 200 bước kèm macro/assertion và audit log đã che bí mật. |
+| [**`z-probe`**](plugins/z-probe) | **Plugin** | `1.24.0` | **Khám phá Rủi ro, Ma trận Test & Cố vấn Thiết kế:** Đồ thị PDAG SQLite cục bộ theo workspace, quét 7 trục + TOCTOU/`finally`, phản biện mù, đặc tả test bác bỏ lỗi, hiệu chuẩn bắt bug và chế độ cố vấn UX/UI & Design DNA liên app (`mode: "advisor"`). |
+| [**`z-crew`**](plugins/z-crew) | **Plugin** | `1.24.0` | **Điều phối đội Multi-Agent CLI:** Daemon thuần Node.js, roster động, định tuyến theo role, cô lập worktree, merge queue Refinery, giao diện văn phòng isometric, inbox bền vững và hỗ trợ `aip-cli`. |
+| [**`z-skill`**](plugins/z-skill) | **Plugin** | `1.24.0` | **Kho Skill Portable & Bộ chọn trực giao:** 64 playbook universal + 22 skill plugin (86 tổng), ghép `stack`/`concern`/`workflow` (`<= 550` tok, `<5ms`), Portability Lint, Yield feedback bất đối xứng và Distiller an toàn. |
+| [**`dlc-erp`**](extensions/dlc-erp) | **DLC** | `1.24.0` | **Phần mở rộng ERP:** Kiểm toán số học tài chính (`decimal` vs `double`), Quy trình bàn giao kho WMS 2 bước, Khóa chống xung đột SQL `UPDLOCK`. |
+| [**`dlc-desktop-devexpress`**](extensions/dlc-desktop-devexpress) | **DLC** | `1.24.0` | **Phần mở rộng WinForms / DevExpress:** Bắt lỗi `BindingSource`, `Application.DoEvents` gây reentrancy và cập nhật UI khác thread không marshaling. |
+| [**`dlc-security`**](extensions/dlc-security) | **DLC** | `1.24.0` | **Phần mở rộng Bảo mật:** Chặn deserialization không an toàn (`BinaryFormatter`), bypass chứng chỉ TLS, hàm băm/mã hóa yếu và chèn lệnh SQL/Shell. |
+| [**`dlc-web`**](extensions/dlc-web) | **DLC** | `1.24.0` | **Phần mở rộng Web:** Rule Next.js App Router / Tailwind token / WCAG cùng gate chặn secret client, thiếu alt ảnh, arbitrary Tailwind, và fetch trong page. |
 
 ---
 
@@ -246,7 +250,7 @@ Chạy lệnh `npx @kzxl/z-plugin init cursor`. Lệnh sẽ tự động tạo:
 Cài dạng plugin chuẩn Claude Code (khuyên dùng — gồm MCP servers, skills, commands, agents và hooks):
 ```bash
 claude plugin marketplace add kzxl/z-plugin
-claude plugin install z-token@z-plugin z-brain@z-plugin z-mind@z-plugin z-gate@z-plugin z-craft@z-plugin z-vision@z-plugin z-probe@z-plugin
+claude plugin install z-token@z-plugin z-brain@z-plugin z-mind@z-plugin z-gate@z-plugin z-craft@z-plugin z-vision@z-plugin z-probe@z-plugin z-crew@z-plugin z-skill@z-plugin
 ```
 
 Hoặc scaffold theo từng dự án bằng `npx @kzxl/z-plugin init claude`. Lệnh sẽ tạo:

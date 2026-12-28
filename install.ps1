@@ -108,9 +108,10 @@ $availablePlugins = Get-ChildItem -Path $pluginsDir -Directory | Select-Object -
 
 $presetMap = @{
     core    = @("z-token", "z-brain")
-    quality = @("z-token", "z-brain", "z-mind", "z-gate", "z-probe")
+    quality = @("z-token", "z-brain", "z-mind", "z-gate", "z-probe", "z-skill")
     ui      = @("z-token", "z-brain", "z-craft")
     desktop = @("z-vision")
+    crew    = @("z-token", "z-brain", "z-crew", "z-skill")
     full    = $availablePlugins
     all     = $availablePlugins
 }

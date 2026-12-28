@@ -9,7 +9,7 @@ import { runArtifactGc } from './gc.mjs';
 import { syncInboxHintFile } from './inbox.mjs';
 import { isCommandTrusted, loadRepoConfig, loadTrustStore, revokeRepoTrust, trustRepoCommands } from './repo-config.mjs';
 import { RefineryQueue } from './refinery.mjs';
-import { buildEnrichedContext } from './runtime-bridge.mjs';
+import { buildEnrichedContext, recordSkillsOutcome, selectSkillsForTask } from './runtime-bridge.mjs';
 import { CrewScheduler, findPathLeaseConflict, pathsOverlap } from './scheduler.mjs';
 import { advanceTeam, decideTeam, isTeamActive, planTeam, startPreflight } from './team-workflow.mjs';
 import { appendRawLog, writePromptFile } from './db.mjs';
@@ -40,6 +40,8 @@ const VALID_AUTO_MERGE_STRATEGIES = new Set(['merge', 'squash']);
 const VALID_FINALIZE_ACTIONS = new Set(['merge', 'discard', 'mark_merged']);
 const VALID_EARLY_EXIT_EVENTS = new Set(['awaiting_decision', 'failed']);
 const MAX_FALLBACK_HOPS = 3;
+/** Run time allowed for one worker attempt when the caller sets no timeoutSec. Hung workers are stopped earlier by idleTimeoutSec. */
+export const DEFAULT_JOB_TIMEOUT_SEC = 900;
 
 function describeBranchIssue(job, issue) {
   if (issue.state === 'landed') {
@@ -121,6 +123,7 @@ export function buildTaskBrief({
   teamSuggestions,
   teamDirective,
   enrichedBrief,
+  skillBrief,
 }) {
   const lines = [];
 
@@ -140,6 +143,12 @@ export function buildTaskBrief({
   if (enrichedBrief && !isResume) {
     lines.push('Repository intelligence brief (auto-enriched, capped):');
     lines.push(enrichedBrief.trim());
+    lines.push('');
+  }
+
+  if (skillBrief && !isResume) {
+    lines.push('Selected tactical skills (auto-routed, L1 capped):');
+    lines.push(skillBrief.trim());
     lines.push('');
   }
 
@@ -275,6 +284,7 @@ export class CrewEngine extends EventEmitter {
     this.turnCounters = new Map();
     this.resolvedPathCache = new Map();
     this.teamTests = new Map();
+    this.equippedSkillsByJob = new Map();
     this.scheduler = new CrewScheduler(this);
     this.refinery = new RefineryQueue(this);
     this.emittedMergeTerminal = new Set();
@@ -836,6 +846,27 @@ export class CrewEngine extends EventEmitter {
       return;
     }
 
+    if ((updated.status === 'completed' || updated.status === 'failed') && updated.driver !== 'mock') {
+      const equipped = this.equippedSkillsByJob.get(updated.id);
+      if (equipped?.skillIds?.length) {
+        this.equippedSkillsByJob.delete(updated.id);
+        const passed = updated.status === 'completed' && (!updated.verifyCommand || updated.verifyExitCode === 0);
+        void recordSkillsOutcome({
+          skillIds: equipped.skillIds,
+          skillVersions: equipped.skillVersions || null,
+          jobId: updated.id,
+          repoPath: updated.repoPath || '',
+          role: updated.requestedRole || '',
+          allowedFiles: updated.allowedFiles || [],
+          passed,
+          verifyExitCode: updated.verifyExitCode ?? null,
+          tokensUsed: equipped.totalTokens ?? null,
+          selectionMode: equipped.selectionMode || 'auto',
+          errorKind: updated.errorKind || null,
+        });
+      }
+    }
+
     // 3. Emit durable completion / failure inbox entry
     if (updated.status === 'completed') {
       const verifyTag = updated.verifyCommand
@@ -1117,7 +1148,7 @@ export class CrewEngine extends EventEmitter {
         : team?.kind === 'review'
           ? 10
           : 50;
-    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
+    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || DEFAULT_JOB_TIMEOUT_SEC, 10), 3600);
     const idleTimeoutSec =
       input.idleTimeoutSec === undefined || input.idleTimeoutSec === null
         ? 180
@@ -1129,6 +1160,13 @@ export class CrewEngine extends EventEmitter {
     const failoverOnIdle = Boolean(input.failoverOnIdle);
     const allowOverlap = Boolean(input.allowOverlap);
     const enrichBrief = Boolean(input.enrichBrief ?? repoCfg.config?.enrichBrief ?? false);
+    const rawSkills = input.skills ?? repoCfg.config?.skills ?? 'auto';
+    const skills =
+      rawSkills === false || rawSkills === 'off'
+        ? false
+        : Array.isArray(rawSkills)
+          ? rawSkills.map((s) => String(s || '').trim()).filter(Boolean)
+          : 'auto';
     const onComplete = normalizeOnComplete(input.onComplete);
     const mergeStrategy = normalizeAutoMergeStrategy(input.mergeStrategy);
     const sessionKey =
@@ -1147,6 +1185,7 @@ export class CrewEngine extends EventEmitter {
       failoverOnIdle,
       allowOverlap,
       enrichBrief,
+      skills,
       onComplete,
       mergeStrategy,
       sessionKey,
@@ -1395,6 +1434,7 @@ export class CrewEngine extends EventEmitter {
         queuePriority: slice.queuePriority,
         allowOverlap: input.allowOverlap !== undefined ? Boolean(input.allowOverlap) || item.allowOverlap : item.allowOverlap,
         enrichBrief: slice.enrichBrief !== undefined ? slice.enrichBrief : input.enrichBrief,
+        skills: slice.skills !== undefined ? slice.skills : input.skills,
         onComplete: slice.onComplete !== undefined ? slice.onComplete : input.onComplete,
         mergeStrategy: slice.mergeStrategy !== undefined ? slice.mergeStrategy : input.mergeStrategy,
         sessionKey: slice.sessionKey !== undefined ? slice.sessionKey : input.sessionKey,
@@ -1537,7 +1577,7 @@ export class CrewEngine extends EventEmitter {
 
       const isResume = Boolean(opts.isResume);
       const rawPrompt = isResume ? String(opts.feedback ?? '') : claimedJob.prompt;
-      const timeoutSec = Math.min(Math.max(Number(opts.timeoutSec) || 600, 10), 3600);
+      const timeoutSec = Math.min(Math.max(Number(opts.timeoutSec) || DEFAULT_JOB_TIMEOUT_SEC, 10), 3600);
       const modelOverride = isResume ? null : opts.modelOverride ?? null;
       await this.launchTurn(jobId, rawPrompt, isResume, timeoutSec, modelOverride, {
         idleTimeoutSec: opts.idleTimeoutSec ?? 180,
@@ -1582,7 +1622,7 @@ export class CrewEngine extends EventEmitter {
       throw new Error(`Working directory no longer exists: ${job.workingDir}`);
     }
 
-    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || 600, 10), 3600);
+    const timeoutSec = Math.min(Math.max(Number(input.timeoutSec) || DEFAULT_JOB_TIMEOUT_SEC, 10), 3600);
     const prevOpts = job.dispatchOpts ?? {};
     const patch = {
       ...(handoffOpts.extraPatch ?? {}),
@@ -1698,6 +1738,36 @@ export class CrewEngine extends EventEmitter {
       job.dispatchOpts?.enrichBrief && !isResume
         ? await buildEnrichedContext({ repoPath: job.repoPath, prompt: rawPrompt, allowedFiles })
         : null;
+    const skillOpt = job.dispatchOpts?.skills ?? 'auto';
+    const isMockDriver = member.driver === 'mock' || driver?.id === 'mock';
+    const shouldSelectSkills = skillOpt !== false && !isResume && (!isMockDriver || Array.isArray(skillOpt));
+    const skillResult = shouldSelectSkills
+      ? await selectSkillsForTask({
+          repoPath: job.repoPath,
+          prompt: rawPrompt,
+          title: job.title || '',
+          role: job.requestedRole || member.roles?.[0] || '',
+          allowedFiles,
+          skills: skillOpt,
+        })
+      : null;
+    if (skillResult?.selected?.length) {
+      const skillIds = skillResult.selected.map((s) => s.id);
+      const skillVersions = Object.fromEntries(skillResult.selected.map((s) => [s.id, s.version || null]));
+      const selectionMode = Array.isArray(skillOpt) ? 'explicit' : 'auto';
+      this.equippedSkillsByJob.set(jobId, {
+        skillIds,
+        skillVersions,
+        selectionMode,
+        totalTokens: skillResult.totalTokens,
+      });
+      this.emitAndStoreEvent(
+        jobId,
+        'status',
+        `Skills equipped: ${skillIds.join(', ')} (~${skillResult.totalTokens} tok, ${skillResult.latencyMs}ms)`,
+        { skills: skillIds, totalTokens: skillResult.totalTokens, composition: skillResult.compositionSummary },
+      );
+    }
     const useNativeResume = Boolean(isResume && driver.capabilities.resume && job.sessionId && !failoverNote);
     const team = job.team?.kind === 'root' ? job.team : null;
     const wrappedPrompt = buildTaskBrief({
@@ -1714,6 +1784,7 @@ export class CrewEngine extends EventEmitter {
       teamSuggestions: team?.directive ? team.acceptedSuggestions ?? team.suggestions : team?.suggestions,
       teamDirective: team?.directive,
       enrichedBrief,
+      skillBrief: skillResult?.briefMarkdown || null,
     });
 
     const promptFilePath = writePromptFile(this.db.dataDir, jobId, turn, wrappedPrompt);

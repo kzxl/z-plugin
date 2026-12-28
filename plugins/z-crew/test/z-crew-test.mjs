@@ -267,6 +267,7 @@ try {
     const done = await waitForJobTerminal(engine, job.id);
     check(done.status === 'completed', `mid-run failover succeeded (got ${done.status}: ${done.errorMessage})`);
     check(done.memberId === 'backup-ok', 'final owner is backup-ok');
+    check(done.dispatchOpts.timeoutSec === 900, `a job without timeoutSec may run for 900s (got ${done.dispatchOpts.timeoutSec})`);
     check(done.attempts.length === 2, 'attempts records both primary failure and backup success');
     check(done.attempts[0].errorKind === 'rate_limit', 'attempt 1 classified as rate_limit');
     check(fs.existsSync(path.join(workDir, 'saved.txt')), 'backup wrote saved.txt');
@@ -301,6 +302,7 @@ try {
 
     const j1Resumed = await engine.resume(j1.id, { feedback: 'Also write [MOCK_WRITE:extra.txt=round2]' });
     check(j1Resumed.status === 'queued', 'resume re-queues job');
+    check(j1Resumed.dispatchOpts.timeoutSec === 900, `a resumed job without timeoutSec may run for 900s (got ${j1Resumed.dispatchOpts.timeoutSec})`);
     const j1AfterResume = await waitForJobTerminal(engine, j1.id);
     check(j1AfterResume.status === 'completed' && j1AfterResume.changedFilesCount === 3, 'resumed job wrote extra.txt');
 
@@ -500,6 +502,10 @@ try {
       check(init.result?.serverInfo?.name === 'z-crew', 'MCP initialize returns z-crew');
       const list = await rpc('tools/list', {});
       const toolNames = (list.result?.tools || []).map((t) => t.name);
+      for (const name of ['zcrew_dispatch', 'zcrew_dispatch_wave']) {
+        const timeout = list.result.tools.find((t) => t.name === name)?.inputSchema.properties.timeoutSec;
+        check(/default: 900/.test(timeout?.description ?? ''), `${name} tells the caller the default job timeout`);
+      }
       check(toolNames.length === 19, `MCP exposes 19 tools (got ${toolNames.length})`);
       check(
         toolNames.includes('zcrew_roster_add') &&

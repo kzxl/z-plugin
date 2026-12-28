@@ -11,7 +11,7 @@
 
 import http from 'node:http';
 import { CrewDb, resolveDefaultDataDir } from './lib/db.mjs';
-import { CrewEngine } from './lib/crew-engine.mjs';
+import { CrewEngine, DEFAULT_JOB_TIMEOUT_SEC } from './lib/crew-engine.mjs';
 import { startHttpServer } from './lib/http-server.mjs';
 
 function parseFlags(args) {
@@ -369,7 +369,7 @@ try {
         if (flags.wait || flags.team) {
           const waited = await daemonFetch(baseUrl, '/api/wait', {
             method: 'POST',
-            body: JSON.stringify({ jobIds: [job.id], timeoutSec: payload.timeoutSec ?? 600 }),
+            body: JSON.stringify({ jobIds: [job.id], timeoutSec: payload.timeoutSec ?? DEFAULT_JOB_TIMEOUT_SEC }),
           });
           const current = waited.jobs?.[0] ?? job;
           console.log(JSON.stringify(current, null, 2));
@@ -381,7 +381,7 @@ try {
         localEngine.recoverOrphanedJobs();
         const job = await localEngine.dispatch(payload);
         if (flags.wait || flags.team) {
-          await localEngine.waitForJobs({ jobIds: [job.id], timeoutSec: payload.timeoutSec ?? 600 });
+          await localEngine.waitForJobs({ jobIds: [job.id], timeoutSec: payload.timeoutSec ?? DEFAULT_JOB_TIMEOUT_SEC });
           const current = localEngine.getJob(job.id);
           console.log(JSON.stringify(current, null, 2));
           const exitCode = current?.status === 'completed' ? 0 : 1;
