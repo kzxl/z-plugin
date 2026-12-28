@@ -76,6 +76,15 @@
         "name": "kzxl"
       },
       "source": "./plugins/z-crew"
+    },
+    {
+      "name": "z-skill",
+      "version": "1.23.0",
+      "description": "Portable multi-skill engineering library (64 universal skills + plugin discovery) with orthogonal facet composition, Portability Lint, asymmetric Yield feedback, and sanitized skill distillation.",
+      "author": {
+        "name": "kzxl"
+      },
+      "source": "./plugins/z-skill"
     }
   ]
 }

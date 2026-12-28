@@ -101,7 +101,7 @@ ok(fs.existsSync(schemaPath), "manifest-v2.schema.json exists");
 const schema = JSON.parse(fs.readFileSync(schemaPath, "utf8"));
 ok(schema.title === "ZPluginManifestV2", "schema title matches");
 
-const expectedPlugins = ["z-token", "z-brain", "z-mind", "z-gate", "z-craft", "z-vision", "z-probe"];
+const expectedPlugins = ["z-token", "z-brain", "z-mind", "z-gate", "z-craft", "z-vision", "z-probe", "z-skill"];
 const tmpMcpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zplugin-manifest-mcp-"));
 
 try {

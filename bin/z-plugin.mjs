@@ -92,6 +92,7 @@ Universal Infrastructure for AI Coding Agents (Cursor, Claude Code, Antigravity,
   \x1b[32mtaint <entry>\x1b[0m          Trace untrusted parameter data-flow to sensitive sinks
   \x1b[32mcanvas [output.html]\x1b[0m   Generate interactive SVG topology canvas from real indexed workspace symbols
   \x1b[32mwiki [subcommand]\x1b[0m      Repo Wiki & Architecture Diagram (\x1b[33minit|map|page|search|stale|sync|view\x1b[0m)
+  \x1b[32mskill [subcommand]\x1b[0m     Portable Skill Library & Selector (\x1b[33mselect|list|view|validate|stats|yield|distill-candidates\x1b[0m)
   \x1b[32mharness [subcommand]\x1b[0m   Inspect harness state (\x1b[33mstatus|sessions|handover|reset|accept "<cmd>"\x1b[0m)
   \x1b[32meval [opts]\x1b[0m            Run A/B Evaluation Harness (\x1b[33m--json --write-baseline\x1b[0m)
   \x1b[32mdashboard [out.html]\x1b[0m   Generate visual token telemetry & cost dashboard (\x1b[33m--cli --serve --open\x1b[0m)
@@ -733,6 +734,15 @@ async function runHarness(cliArgs = []) {
   }
 }
 
+async function runSkill(cliArgs = []) {
+  const skillCliPath = path.join(ROOT_DIR, 'plugins', 'z-skill', 'scripts', 'cli.mjs');
+  const res = cp.spawnSync(process.execPath, [skillCliPath, ...cliArgs], {
+    stdio: 'inherit',
+    cwd: process.cwd(),
+  });
+  process.exitCode = res.status ?? 1;
+}
+
 async function runEval(cliArgs = []) {
   // `z-plugin eval advisor` runs the z-probe advisor evaluation; anything else is the harness A/B eval.
   const isAdvisor = cliArgs[0] === 'advisor';
@@ -781,6 +791,9 @@ async function main() {
       break;
     case 'wiki':
       await runWiki(args.slice(1));
+      break;
+    case 'skill':
+      await runSkill(args.slice(1));
       break;
     case 'harness':
       await runHarness(args.slice(1));

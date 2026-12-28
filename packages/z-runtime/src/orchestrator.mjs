@@ -66,6 +66,7 @@ export async function orchestrateTask(prompt, options = {}) {
     blastRadius: null,
     uiSpec: null,
     helpers: [],
+    skills: null,
     probeHints: null,
     acceptance: null,
     advisor: null
@@ -325,6 +326,26 @@ export async function orchestrateTask(prompt, options = {}) {
       briefLines.push(`- \`${h.class}.${h.method}()\` in \`${h.file}\``);
     }
   }
+
+  // Optional z-skill deterministic selection (capped L1 cards)
+  try {
+    const skillMod = await loadViaCapability('capability:skill-router');
+    if (skillMod && typeof skillMod.selectSkills === 'function') {
+      const sel = skillMod.selectSkills({
+        prompt,
+        role: intent.category,
+        allowedFiles: targetFile ? [targetFile] : [],
+        repoPath: cwd,
+        maxSkills: 3,
+        maxTokens: Math.min(550, Math.max(220, Math.floor(budgets.rules * 0.75))),
+      });
+      if (sel?.selected?.length > 0 && sel.briefMarkdown) {
+        execution.skills = sel;
+        briefLines.push('', '## Selected Skills (z-skill)');
+        briefLines.push(sel.briefMarkdown);
+      }
+    }
+  } catch {}
 
   if (
     execution.probeHints &&

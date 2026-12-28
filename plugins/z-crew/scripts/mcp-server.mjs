@@ -258,6 +258,7 @@ const TOOLS = [
         failoverOnIdle: { type: 'boolean', description: 'Fail over to backup operator when a worker stalls past idleTimeoutSec (default: false).' },
         allowOverlap: { type: 'boolean', description: 'Bypass automatic path-lease serialization for this job (default: false).' },
         enrichBrief: { type: 'boolean', description: 'Opt-in: enrich the initial worker brief via z-runtime orchestrateTask() (<=600 tokens, graceful no-op if unavailable).' },
+        skills: { description: "Skill injection mode: 'auto' (default, L1 capped), false to disable, or array of explicit skill IDs from z-skill." },
         onComplete: { type: 'string', enum: ['notify', 'enqueue_merge'], description: 'Post-completion policy: notify (default) or automatically enqueue verified worktree jobs into Refinery.' },
         mergeStrategy: { type: 'string', enum: ['merge', 'squash'], description: 'Merge strategy used when onComplete is enqueue_merge (default: merge).' },
         sessionKey: { type: 'string', description: 'Optional caller session key used to scope proactive inbox/channel notifications.' },

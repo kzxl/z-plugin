@@ -1,0 +1,48 @@
+{
+  "$schema": "../../schemas/manifest-v2.schema.json",
+  "id": "z-skill",
+  "name": "Z-Skill Unified Library & Selector Engine",
+  "version": "1.23.0",
+  "description": "Curated multi-domain engineering skill catalog (L0/L1/L2 progressive disclosure) with deterministic <2ms skill routing, conflict resolution, and token-capped brief injection for z-crew and z-runtime.",
+  "author": "kzxl",
+  "license": "MIT",
+  "kind": "domain-module",
+  "main": "./scripts/mcp-server.mjs",
+  "runtime": {
+    "node": ">=22.0.0",
+    "aeos": "^2.0.0",
+    "os": [
+      "win32",
+      "linux",
+      "darwin"
+    ]
+  },
+  "capabilities": {
+    "provides": [
+      {
+        "id": "capability:skill-router",
+        "version": "1.0.0",
+        "description": "Deterministic multi-signal skill catalog, selector, validator, and token-capped L1 brief generator.",
+        "contract": "scripts/lib/skill-router.mjs"
+      }
+    ],
+    "requires": []
+  },
+  "mcp": {
+    "server": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/mcp-server.mjs"
+      ],
+      "tools": [
+        "zskill_select",
+        "zskill_list",
+        "zskill_view",
+        "zskill_validate",
+        "zskill_record_outcome",
+        "zskill_stats",
+        "zskill_distill"
+      ]
+    }
+  }
+}

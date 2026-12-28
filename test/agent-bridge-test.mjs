@@ -147,8 +147,8 @@ async function runTests() {
     'preset=core resolves to z-token, z-brain'
   );
   testAssert(
-    JSON.stringify(resolvePluginSelection({ preset: 'quality' })) === JSON.stringify(['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-probe']),
-    'preset=quality resolves to 5 engineering plugins'
+    JSON.stringify(resolvePluginSelection({ preset: 'quality' })) === JSON.stringify(['z-token', 'z-brain', 'z-mind', 'z-gate', 'z-probe', 'z-skill']),
+    'preset=quality resolves to 6 engineering plugins'
   );
   testAssert(
     JSON.stringify(resolvePluginSelection({ preset: 'ui' })) === JSON.stringify(['z-token', 'z-brain', 'z-craft']),
@@ -160,7 +160,7 @@ async function runTests() {
   );
   testAssert(
     JSON.stringify(resolvePluginSelection({ preset: 'all' })) === JSON.stringify(ALL_PLUGINS),
-    'preset=all resolves to all 8 plugins'
+    'preset=all resolves to all 9 plugins'
   );
   testAssert(
     JSON.stringify(resolvePluginSelection({ only: 'token,vision' })) === JSON.stringify(['z-token', 'z-vision']),
