@@ -62,4 +62,29 @@ for (let i = 0; i < 1000; i++) appendLedger({ t: "tool", tool: "bench", outChars
 const per = Number(process.hrtime.bigint() - t0) / 1e6 / 1000;
 console.log(`\nledger append             avg ${per.toFixed(3)} ms/call`);
 
+// Incremental SWElsp PostToolUse symbol-context latency (in-process, no spawn).
+const { buildSymbolContextForShell } = await import("../plugins/z-token/scripts/lib/test-runner.mjs");
+const symFile = path.join(tmp, "OrderService.cs");
+fs.writeFileSync(
+  symFile,
+  "namespace Demo {\n  public class OrderService {\n    public int Save(int id) {\n      return id;\n    }\n  }\n}\n",
+  "utf8"
+);
+const cfgOn = { hooks: { postToolSymbolContext: true, maxLocations: 8, maxContextBytes: 2048, maxLatencyMs: 10 } };
+const symSamples = [];
+const symPayload = { command: "rg Save", output: "OrderService.cs:4:      return id;", workspaceRoot: tmp, cfg: cfgOn };
+let lastCtx = null;
+for (let i = 0; i < Math.max(N, 20); i++) {
+  const ts = process.hrtime.bigint();
+  lastCtx = buildSymbolContextForShell(symPayload);
+  symSamples.push(Number(process.hrtime.bigint() - ts) / 1e6);
+}
+const symSorted = [...symSamples].sort((a, b) => a - b);
+const symP95 = symSorted[Math.min(symSorted.length - 1, Math.floor(symSorted.length * 0.95))];
+const symP50 = symSorted[Math.floor(symSorted.length / 2)];
+const symBytes = lastCtx ? Buffer.byteLength(lastCtx, "utf8") : 0;
+console.log(
+  `postToolSymbolContext     p50 ${symP50.toFixed(3)} ms   p95 ${symP95.toFixed(3)} ms   max ${symSorted[symSorted.length - 1].toFixed(3)} ms   (${symBytes} B)`
+);
+
 fs.rmSync(tmp, { recursive: true, force: true });
