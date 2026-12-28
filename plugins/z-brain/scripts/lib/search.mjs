@@ -720,11 +720,16 @@ export function searchKnowledge({
     }
   }
 
-  // Lexical ranked list (1-based): FTS5 BM25 order, then LIKE fallback rows.
+  // Lexical ranked list (1-based): FTS5 BM25 rows only (exclude loose LIKE fallback rows
+  // so accidental single-word %word% matches never receive a rank-1 RRF vote over semantic hits).
   const lexicalRank = new Map();
-  results.forEach((row, i) => {
-    if (!lexicalRank.has(row.id)) lexicalRank.set(row.id, i + 1);
-  });
+  let ftsPos = 0;
+  for (const row of results) {
+    if (typeof row.bm25_rank === 'number' && Number.isFinite(row.bm25_rank) && !lexicalRank.has(row.id)) {
+      ftsPos += 1;
+      lexicalRank.set(row.id, ftsPos);
+    }
+  }
 
   // 3. Semantic ranked list: Bilingual Concept + Character-Trigram TF-IDF cosine similarity.
   // Always computed for a non-empty query so paraphrase matches vote alongside BM25.
