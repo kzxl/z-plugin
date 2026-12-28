@@ -135,10 +135,29 @@ function deduplicateCardBullets(card, seenBullets) {
   return out.join('\n').trim();
 }
 
+// Unambiguous negation cues (avoid folded collisions like 'dung' for 'đứng'/'dùng'/'đừng')
+const NEGATION_CUES = new Set([
+  'not', 'no', 'without', 'avoid', 'never',
+  'khong', 'ko', 'tranh',
+]);
+
 function formatSkillBlock(skill, seenBullets = null) {
   const cardText = seenBullets ? deduplicateCardBullets(skill.card, seenBullets) : skill.card.trim();
   return [
     `### [Skill: ${skill.id}] ${skill.name} (${skill.domain} · ${skill.facet || 'stack'})`,
+    cardText,
+    `Full reference (read on demand): ${skill.path}`,
+  ].join('\n');
+}
+
+function formatSlimSkillBlock(skill, seenBullets = null) {
+  const lines = String(skill.card || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const mustLine = lines.find((l) => /^[-*]\s*MUST:/i.test(l)) || lines[0] || '';
+  const verifyLine = lines.find((l) => /^[-*]\s*VERIFY:/i.test(l) && l !== mustLine) || '';
+  const slimRaw = [mustLine, verifyLine].filter(Boolean).join('\n');
+  const cardText = seenBullets ? deduplicateCardBullets(slimRaw, seenBullets) : slimRaw;
+  return [
+    `### [Skill: ${skill.id}] ${skill.name} (${skill.domain} · ${skill.facet || 'stack'} · slim)`,
     cardText,
     `Full reference (read on demand): ${skill.path}`,
   ].join('\n');
@@ -180,16 +199,33 @@ function isWordCharCode(code) {
   return (code >= 48 && code <= 57) || (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || code === 95;
 }
 
+function isNegatedAt(haystack, matchStart) {
+  if (matchStart <= 0) return false;
+  const prefix = haystack.slice(Math.max(0, matchStart - 40), matchStart).trimEnd();
+  if (!prefix) return false;
+  // Stop scanning across hard sentence/clause separators
+  const lastBreak = Math.max(prefix.lastIndexOf('.'), prefix.lastIndexOf(';'), prefix.lastIndexOf('!'), prefix.lastIndexOf('?'));
+  const clause = lastBreak >= 0 ? prefix.slice(lastBreak + 1).trim() : prefix;
+  if (!clause) return false;
+  const tokens = clause.split(/[^a-z0-9_]+/).filter(Boolean);
+  const window = tokens.slice(-3);
+  return window.some((tok) => NEGATION_CUES.has(tok));
+}
+
 function matchesFoldedKeyword(haystack, needle) {
   let idx = haystack.indexOf(needle);
+  let sawNegated = false;
   while (idx !== -1) {
     const beforeOk = idx === 0 || !isWordCharCode(haystack.charCodeAt(idx - 1));
     const end = idx + needle.length;
     const afterOk = end >= haystack.length || !isWordCharCode(haystack.charCodeAt(end));
-    if (beforeOk && afterOk) return true;
+    if (beforeOk && afterOk) {
+      if (!isNegatedAt(haystack, idx)) return true;
+      sawNegated = true;
+    }
     idx = haystack.indexOf(needle, idx + 1);
   }
-  return false;
+  return sawNegated ? false : false;
 }
 
 export function selectSkills({
@@ -408,6 +444,7 @@ export function selectSkills({
     let bestCandidate = null;
     let bestMarginal = -Infinity;
     let bestReasons = null;
+    let bestSlim = false;
     let sawBudgetSkip = false;
 
     for (const cand of remaining) {
@@ -497,21 +534,28 @@ export function selectSkills({
         continue;
       }
 
-      // Exact upper-bound token budget check (card + header/path wrapper); only deduplicate bullets on borderline fits
+      // Exact upper-bound token budget check (card + header/path wrapper); try slim card fallback before skipping
+      let useSlim = false;
       const wrapperTokens = Math.ceil((cSkill.id.length + cSkill.name.length + cSkill.domain.length + (cSkill.facet || 'stack').length + cSkill.path.length + 64) / 4);
       const estTokens = (cSkill.cardTokens || 0) + wrapperTokens;
       if (totalTokens + estTokens > tokenBudget) {
         const previewBlock = formatSkillBlock(cSkill, [...seenBullets]);
         const blockTokens = estimateTokens(previewBlock);
         if (totalTokens + blockTokens > tokenBudget) {
-          sawBudgetSkip = true;
-          continue;
+          const slimPreview = formatSlimSkillBlock(cSkill, [...seenBullets]);
+          const slimTokens = estimateTokens(slimPreview);
+          if (totalTokens + slimTokens > tokenBudget) {
+            sawBudgetSkip = true;
+            continue;
+          }
+          useSlim = true;
         }
       }
 
       bestMarginal = marginal;
       bestCandidate = cand;
-      bestReasons = extraReasons;
+      bestReasons = useSlim ? [...extraReasons, 'slim-card'] : extraReasons;
+      bestSlim = useSlim;
     }
 
     if (!bestCandidate) {
@@ -520,7 +564,9 @@ export function selectSkills({
     }
 
     remaining.delete(bestCandidate);
-    const block = formatSkillBlock(bestCandidate.skill, seenBullets);
+    const block = bestSlim
+      ? formatSlimSkillBlock(bestCandidate.skill, seenBullets)
+      : formatSkillBlock(bestCandidate.skill, seenBullets);
     totalTokens += estimateTokens(block);
     blocks.push(block);
     selectedEntries.push({

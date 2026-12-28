@@ -51,9 +51,10 @@ if [ -n "$PRESET" ] || [ "$PLUGIN_TARGET" != "all" ]; then
     const available = fs.readdirSync(pluginsDir).filter((d) => fs.statSync(path.join(pluginsDir, d)).isDirectory());
     const presetMap = {
       core: ["z-token", "z-brain"],
-      quality: ["z-token", "z-brain", "z-mind", "z-gate", "z-probe"],
+      quality: ["z-token", "z-brain", "z-mind", "z-gate", "z-probe", "z-skill"],
       ui: ["z-token", "z-brain", "z-craft"],
       desktop: ["z-vision"],
+      crew: ["z-token", "z-brain", "z-crew", "z-skill"],
       full: available,
       all: available,
     };

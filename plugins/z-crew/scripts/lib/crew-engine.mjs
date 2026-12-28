@@ -840,7 +840,7 @@ export class CrewEngine extends EventEmitter {
       return;
     }
 
-    if (updated.status === 'completed' || updated.status === 'failed') {
+    if ((updated.status === 'completed' || updated.status === 'failed') && updated.driver !== 'mock') {
       const equipped = this.equippedSkillsByJob.get(updated.id);
       if (equipped?.skillIds?.length) {
         this.equippedSkillsByJob.delete(updated.id);
@@ -1729,17 +1729,18 @@ export class CrewEngine extends EventEmitter {
         ? await buildEnrichedContext({ repoPath: job.repoPath, prompt: rawPrompt, allowedFiles })
         : null;
     const skillOpt = job.dispatchOpts?.skills ?? 'auto';
-    const skillResult =
-      skillOpt !== false && !isResume
-        ? await selectSkillsForTask({
-            repoPath: job.repoPath,
-            prompt: rawPrompt,
-            title: job.title || '',
-            role: job.requestedRole || member.roles?.[0] || '',
-            allowedFiles,
-            skills: skillOpt,
-          })
-        : null;
+    const isMockDriver = member.driver === 'mock' || driver?.id === 'mock';
+    const shouldSelectSkills = skillOpt !== false && !isResume && (!isMockDriver || Array.isArray(skillOpt));
+    const skillResult = shouldSelectSkills
+      ? await selectSkillsForTask({
+          repoPath: job.repoPath,
+          prompt: rawPrompt,
+          title: job.title || '',
+          role: job.requestedRole || member.roles?.[0] || '',
+          allowedFiles,
+          skills: skillOpt,
+        })
+      : null;
     if (skillResult?.selected?.length) {
       const skillIds = skillResult.selected.map((s) => s.id);
       const skillVersions = Object.fromEntries(skillResult.selected.map((s) => [s.id, s.version || null]));
