@@ -4,6 +4,247 @@
 import fs from "node:fs";
 import path from "node:path";
 import cp from "node:child_process";
+import { performance } from "node:perf_hooks";
+import { pathToFileURL } from "node:url";
+import { extractFileSymbols } from "./symbol-cache.mjs";
+
+const ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+const SEARCH_CMD_RE = /(?:^|[;&|]\s*)(?:grep|egrep|fgrep|rg|ripgrep)\b/i;
+const FAIL_TEST_CMD_RE = /\b(dotnet\s+(?:test|build)|msbuild|pytest|python3?\s+-m\s+pytest|npm\s+(?:test|run\s+(?:test|build))|pnpm\s+(?:test|run\s+test)|yarn\s+test|vitest|jest|node\s+--test|go\s+(?:test|build)|cargo\s+(?:test|build|check)|tsc)\b/i;
+const SOURCE_CODE_EXT_RE = /\.(cs|vb|fs|ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|kts|rb|php|swift|c|cc|cpp|cxx|h|hpp)$/i;
+const ROLE_RANK = { error: 0, test: 1, frame: 2 };
+
+function clampNum(val, fallback, min, max) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function resolveInnermostSymbol(syms, lineNo) {
+  let best = null;
+  let bestSpan = Infinity;
+  for (const s of syms || []) {
+    const start = Number(s.line);
+    const end = Number(s.endLine || s.line);
+    if (start <= lineNo && end >= lineNo) {
+      const span = end - start;
+      if (span < bestSpan) {
+        bestSpan = span;
+        best = s.name || null;
+      }
+    }
+  }
+  return best;
+}
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildWorkspacePrefixes(root) {
+  const slashRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const rawSet = new Set([
+    `${pathToFileURL(root).href.replace(/\/+$/, "")}/`,
+    `file:///${slashRoot.replace(/^\/+/, "")}/`,
+    `${slashRoot}/`,
+  ]);
+  if (root.includes("\\")) {
+    rawSet.add(`${root.replace(/\\+$/, "")}\\`);
+  }
+  const flags = process.platform === "win32" ? "gi" : "g";
+  return [...rawSet]
+    .sort((a, b) => b.length - a.length)
+    .map((p) => new RegExp(`(^|[\\s("',=])${escapeRegExp(p)}`, flags));
+}
+
+export function parseSourceLocations(output, { workspaceRoot = process.cwd(), deadlineMs = null, maxLineLength = 2048 } = {}) {
+  const rawOutput = String(output || "");
+  const root = path.resolve(workspaceRoot);
+  const wsPrefixes = buildWorkspacePrefixes(root);
+  const found = new Map();
+  const add = (raw, line, column, framework, role) => {
+    const ln = Number(line);
+    if (!raw || !Number.isFinite(ln) || ln <= 0) return;
+    let file = String(raw).trim().replace(/^file:\/\//i, "");
+    try { file = decodeURIComponent(file); } catch {}
+    // Strip leading slash before Windows drive letter (file:///C:/...)
+    if (/^\/[A-Za-z]:[\\/]/.test(file)) file = file.slice(1);
+    if (!path.isAbsolute(file)) file = path.resolve(root, file);
+    const abs = path.resolve(file);
+    const rel = path.relative(root, abs);
+    if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || /(^|[\\/])node_modules([\\/]|$)/i.test(rel)) return;
+    const normRel = rel.split(path.sep).join("/");
+    const col = column ? Number(column) : null;
+    const key = `${normRel}:${ln}`;
+    const existing = found.get(key);
+    const nextRole = /\b(?:test|spec)/i.test(normRel) && role === "frame" ? "test" : role;
+    if (!existing || (ROLE_RANK[nextRole] ?? 9) < (ROLE_RANK[existing.role] ?? 9)) {
+      const item = { file: normRel, line: ln, framework, role: nextRole };
+      if (col && Number.isFinite(col)) item.column = col;
+      found.set(key, item);
+    }
+  };
+  let pos = 0;
+  let lineIdx = 0;
+  const totalLen = rawOutput.length;
+  while (pos <= totalLen) {
+    if (deadlineMs !== null && (lineIdx & 7) === 0 && performance.now() > deadlineMs) break;
+    const nl = rawOutput.indexOf("\n", pos);
+    const end = nl === -1 ? totalLen : nl;
+    let l = rawOutput.slice(pos, Math.min(end, pos + maxLineLength));
+    pos = nl === -1 ? totalLen + 1 : nl + 1;
+    lineIdx++;
+    if (!l || l.length < 4) continue;
+    l = l.replace(ANSI_RE, "");
+    if (!/:\d+|\(\d+,\d+\)|\bline\s+\d+/i.test(l)) continue;
+    for (const prefixRe of wsPrefixes) {
+      l = l.replace(prefixRe, "$1./");
+    }
+    let m;
+    if ((m = l.match(/(?<=^|[\s("',=])((?:\.\/|file:\/\/\/?|[A-Za-z]:[\\/])[\w./\\ %+-]+\.(?:cs|vb|fs|tsx?|jsx?|m?js|cjs)|[\w./\\-]+\.(?:cs|vb|fs|tsx?|jsx?|m?js|cjs))\((\d+),(\d+)\)/i))) {
+      const fw = /\.(?:cs|vb|fs)$/i.test(m[1]) ? "dotnet" : "tsc";
+      add(m[1], m[2], m[3], fw, "error");
+    }
+    if ((m = l.match(/\bin\s+((?:\.\/|file:\/\/\/?|[A-Za-z]:[\\/])[\w./\\ %+-]+\.(?:cs|vb|fs)|[\w./\\-]+\.(?:cs|vb|fs)):line\s+(\d+)/i))) {
+      add(m[1], m[2], null, "dotnet", "frame");
+    }
+    if ((m = l.match(/File\s+["']([^"']+)["'],\s*line\s+(\d+)/i))) {
+      add(m[1], m[2], null, "pytest", "frame");
+    }
+    if ((m = l.match(/(?:at\s+[^\n(]{0,120}\(|(?<=^|[\s("',=]))((?:file:\/\/\/?|\.?\/|[A-Za-z]:[\\/])[\w./\\ %+-]+\.(?:m?js|cjs|tsx?|jsx?)|[\w./\\-]+\.(?:m?js|cjs|tsx?|jsx?)):(\d+)(?::(\d+))?\)?/i))) {
+      add(m[1], m[2], m[3], "node", /:\s*error\b|SyntaxError|TypeError|AssertionError/i.test(l) ? "error" : "frame");
+    }
+    if ((m = l.match(/(?:-->|panicked at[^\n,]{0,120},)\s*((?:\.\/|file:\/\/\/?|[A-Za-z]:[\\/])[\w./\\ %+-]+\.rs|[\w./\\-]+\.rs):(\d+):(\d+)/i))) {
+      add(m[1], m[2], m[3], "rust", "error");
+    }
+    if ((m = l.match(/(?<=^|[\s("',=])((?:\.\/|file:\/\/\/?|[A-Za-z]:[\\/])[\w./\\ %+-]+\.go|[\w./\\-]+\.go):(\d+):(\d+)/i))) {
+      add(m[1], m[2], m[3], "go", "error");
+    }
+    if ((m = l.match(/(?:(?<=^|[\s("',=])|FAILED\s+)((?:\.\/|file:\/\/\/?|[A-Za-z]:[\\/])[\w./\\ %+-]+\.(?:py|tsx?|jsx?|m?js|cjs|cs|go|rs)|[\w./\\-]+\.(?:py|tsx?|jsx?|m?js|cjs|cs|go|rs)):(\d+)(?::(\d+))?/i))) {
+      const fw = /\.py$/i.test(m[1]) ? "pytest" : /\.rs$/i.test(m[1]) ? "rust" : /\.go$/i.test(m[1]) ? "go" : /\.cs$/i.test(m[1]) ? "dotnet" : "test";
+      const role = /^(?:FAILED|ERROR)/i.test(l.trim()) || /\b(?:error|assert|fail)\b/i.test(l) ? "error" : "frame";
+      add(m[1], m[2], m[3], fw, role);
+    }
+  }
+  return [...found.values()].sort((a, b) => (ROLE_RANK[a.role] ?? 9) - (ROLE_RANK[b.role] ?? 9));
+}
+
+export function enrichFailureContext(output, opts = {}) {
+  const root = path.resolve(opts.workspaceRoot || process.cwd());
+  const maxSnippets = clampNum(opts.maxSnippets, 3, 0, 20);
+  const maxLinesPerSnippet = clampNum(opts.maxLinesPerSnippet, 12, 1, 80);
+  const maxTotalBytes = clampNum(opts.maxTotalBytes, 4096, 0, 32768);
+  const includeSnippets = opts.includeSnippets === true;
+  const maxLocations = clampNum(opts.maxLocations ?? Math.max(maxSnippets, 8), 8, 1, 32);
+  const locs = parseSourceLocations(output, { workspaceRoot: root }).slice(0, maxLocations);
+  const symsByFile = new Map();
+  const rowsByFile = new Map();
+  let remainingBytes = maxTotalBytes;
+  let snippetCount = 0;
+
+  const matches = locs.map((loc) => {
+    let symbol = null;
+    let snippet;
+    const abs = path.join(root, loc.file);
+    if (SOURCE_CODE_EXT_RE.test(loc.file)) {
+      if (!symsByFile.has(abs)) {
+        let syms = [];
+        let rows = null;
+        try {
+          const st = fs.statSync(abs);
+          if (st.size <= 2_000_000) {
+            const src = fs.readFileSync(abs, "utf8");
+            if (!src.includes("\0")) {
+              syms = extractFileSymbols(src);
+              if (includeSnippets) rows = src.split(/\r?\n/);
+            }
+          }
+        } catch {}
+        symsByFile.set(abs, syms);
+        rowsByFile.set(abs, rows);
+      }
+      symbol = resolveInnermostSymbol(symsByFile.get(abs), loc.line);
+      const rows = rowsByFile.get(abs);
+      if (includeSnippets && rows && snippetCount < maxSnippets && remainingBytes > 0) {
+        const start = Math.max(0, loc.line - 1);
+        const candidate = rows.slice(start, start + maxLinesPerSnippet).join("\n");
+        const size = Buffer.byteLength(candidate, "utf8");
+        if (size > 0 && size <= remainingBytes) {
+          snippet = candidate;
+          remainingBytes -= size;
+          snippetCount++;
+        }
+      }
+    }
+    const address = `${loc.file}:${loc.line}${symbol ? `::${symbol}` : ""}`;
+    return { ...loc, symbol, address, ...(snippet !== undefined ? { snippet } : {}) };
+  });
+
+  const text = matches
+    .map((m) => (m.snippet ? `${m.address}\n${m.snippet}` : m.address))
+    .join("\n");
+  return { matches, text };
+}
+
+/**
+ * Isolated synchronous PostToolUse helper (Pillar 3).
+ * Emits compact `additionalContext` mappings (`path:line -> Symbol`) for grep/rg
+ * or failing test/build outputs without ever rewriting raw stdout/stderr.
+ */
+export function buildSymbolContextForShell({ command = "", output = "", workspaceRoot = process.cwd(), cfg = null, exitCode = null } = {}) {
+  const hookCfg = cfg?.hooks;
+  if (hookCfg?.postToolSymbolContext !== true) return null;
+  const cmd = String(command || "");
+  const out = String(output || "");
+  if (!cmd || !out.trim()) return null;
+
+  const isSearch = SEARCH_CMD_RE.test(cmd);
+  const isTestOrBuild = FAIL_TEST_CMD_RE.test(cmd);
+  if (!isSearch && !isTestOrBuild) return null;
+  if (!isSearch) {
+    const failed =
+      (typeof exitCode === "number" && exitCode !== 0) ||
+      /\b(FAIL(?:ED)?|error\s+[A-Z]+\d+|Traceback \(most recent call last\)|panicked at|AssertionError)\b/i.test(out);
+    if (!failed) return null;
+  }
+
+  const maxLocations = clampNum(hookCfg.maxLocations, 8, 1, 32);
+  const maxContextBytes = clampNum(hookCfg.maxContextBytes, 2048, 64, 8192);
+  const maxLatencyMs = clampNum(hookCfg.maxLatencyMs, 10, 1, 200);
+  const t0 = performance.now();
+
+  const locs = parseSourceLocations(out, { workspaceRoot, deadlineMs: t0 + maxLatencyMs });
+  if (locs.length === 0 || locs.length > maxLocations) return null;
+  if (performance.now() - t0 > maxLatencyMs) return null;
+
+  const root = path.resolve(workspaceRoot);
+  const symsByFile = new Map();
+  const lines = [];
+  for (const loc of locs) {
+    if (performance.now() - t0 > maxLatencyMs) return null;
+    if (!SOURCE_CODE_EXT_RE.test(loc.file)) continue;
+    const abs = path.join(root, loc.file);
+    if (!symsByFile.has(abs)) {
+      let syms = [];
+      try {
+        const st = fs.statSync(abs);
+        if (st.size <= 2_000_000) {
+          const src = fs.readFileSync(abs, "utf8");
+          if (!src.includes("\0")) syms = extractFileSymbols(src);
+        }
+      } catch {}
+      symsByFile.set(abs, syms);
+    }
+    const sym = resolveInnermostSymbol(symsByFile.get(abs), loc.line);
+    if (sym) lines.push(`${loc.file}:${loc.line} -> ${sym}`);
+  }
+
+  if (lines.length === 0) return null;
+  if (performance.now() - t0 > maxLatencyMs) return null;
+  const text = `[z-token symbols]\n${lines.join("\n")}`;
+  if (Buffer.byteLength(text, "utf8") > maxContextBytes) return null;
+  return text;
+}
 
 export function compactTestLog(rawOutput, opts = {}) {
   const cleanOutput = String(rawOutput || "").replace(/\x1b\[[0-9;]*m/g, "");

@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { compactTestLog } from "./test-runner.mjs";
+import { compactTestLog, enrichFailureContext } from "./test-runner.mjs";
 
 function readDir(dir) {
   try {
@@ -260,13 +260,21 @@ export function runAction(opts = {}, cfg = {}) {
     ? compactTestLog(text, { exitCode: res.status }).text
     : compactCommandLog(text, opts);
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
+  const failed = Boolean(res.error) || res.status !== 0;
   const status = res.error ? `FAILED (${res.error.code || res.error.message})` : res.status === 0 ? "ok" : `FAILED (exit ${res.status ?? "?"})`;
   const kb = (Buffer.byteLength(text) / 1024).toFixed(0);
+  const fcCfg = cfg?.failureContext;
+  const failureContext =
+    failed && fcCfg?.enabled === true
+      ? enrichFailureContext(text, { ...fcCfg, workspaceRoot: plan.cwd })
+      : null;
+  const fcSection = failureContext?.text ? `\n\n## Failure Symbol Context\n${failureContext.text}` : "";
   return {
     text:
       `run ${status} in ${seconds}s | ${plan.ecosystem} | ${plan.label}\n` +
-      `full log: ${path.relative(process.cwd(), logFile)} (${kb} KB)\n\n${compact}`,
+      `full log: ${path.relative(process.cwd(), logFile)} (${kb} KB)\n\n${compact}${fcSection}`,
     status: res.status,
     ecosystem: plan.ecosystem,
+    ...(failureContext?.matches?.length ? { failureContext } : {}),
   };
 }

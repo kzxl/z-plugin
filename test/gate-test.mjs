@@ -573,6 +573,168 @@ ok(
   "must NOT report P0 God Node for non-production bench/ file"
 );
 
+// 14. New-Symbol Churn Guard (MSR '26, arXiv:2601.17627): duplicate helpers & orphan new symbols
+console.log("z-gate: new-symbol churn guard (DUPLICATE_HELPER_SYMBOL, ORPHAN_NEW_SYMBOL)");
+const churnRepo = fs.mkdtempSync(path.join(os.tmpdir(), "zgate-churn-"));
+fs.mkdirSync(path.join(churnRepo, "Helpers"), { recursive: true });
+fs.mkdirSync(path.join(churnRepo, "Utils"), { recursive: true });
+fs.mkdirSync(path.join(churnRepo, "src"), { recursive: true });
+fs.writeFileSync(
+  path.join(churnRepo, "Helpers", "DateTimeHelper.cs"),
+  `namespace ERP.Helpers {
+    public static class DateTimeHelper {
+        public static string FormatVnDate(DateTime dt) => dt.ToString("dd/MM/yyyy");
+    }
+}`
+);
+fs.writeFileSync(
+  path.join(churnRepo, "Utils", "textUtils.js"),
+  "export function slugifyTitle(text) { return String(text).toLowerCase().replace(/\\s+/g, '-'); }\n"
+);
+// Existing on-disk caller for a symbol the diff (re)introduces in another file
+fs.writeFileSync(path.join(churnRepo, "src", "legacy.js"), "export function cleanup(rows) { return pruneStaleRows(rows); }\n");
+
+const churnKinds = (review) => review.findings.filter(f => f.category === "DUPLICATE_HELPER_SYMBOL" || f.category === "ORPHAN_NEW_SYMBOL");
+const runChurnReview = (diff) => reviewCode({ diff, commitMessage: "feat(core): add symbols", cwd: churnRepo });
+
+// Positive 1: near-duplicate helpers of Helpers/ (C#) and Utils/ (JS)
+const dupReview = await runChurnReview(`
+diff --git a/Services/InvoiceService.cs b/Services/InvoiceService.cs
+--- a/Services/InvoiceService.cs
++++ b/Services/InvoiceService.cs
+@@ -1,2 +1,4 @@
++    public static string FormatVnDateText(DateTime d) => d.ToString("dd/MM/yyyy");
+diff --git a/src/posts.js b/src/posts.js
+--- a/src/posts.js
++++ b/src/posts.js
+@@ -1,2 +1,4 @@
++export function slugifyTitleText(text) { return String(text).toLowerCase(); }
+`);
+const dupFindings = dupReview.findings.filter(f => f.category === "DUPLICATE_HELPER_SYMBOL");
+ok(dupFindings.some(f => f.severity === "P2" && f.file === "Services/InvoiceService.cs" && f.message.includes("FormatVnDate") && f.message.includes("Helpers/DateTimeHelper.cs")),
+  "flags C# helper duplicating Helpers/DateTimeHelper.FormatVnDate as DUPLICATE_HELPER_SYMBOL");
+ok(dupFindings.some(f => f.file === "src/posts.js" && f.message.includes("slugifyTitle") && f.message.includes("Utils/textUtils.js")),
+  "flags JS helper duplicating Utils/textUtils.slugifyTitle as DUPLICATE_HELPER_SYMBOL");
+ok(!dupReview.findings.some(f => f.category === "ORPHAN_NEW_SYMBOL"), "exported/public duplicates are not also flagged as orphans");
+
+// Positive 2: private helper with zero callers in diff and repo
+const orphanReview = await runChurnReview(`
+diff --git a/src/report.js b/src/report.js
+--- a/src/report.js
++++ b/src/report.js
+@@ -1,2 +1,6 @@
++function buildLegacyFooter(rows) {
++  return rows.length;
++}
++export function renderReport(rows) { return rows.map(String); }
+`);
+const orphanFindings = orphanReview.findings.filter(f => f.category === "ORPHAN_NEW_SYMBOL");
+ok(orphanFindings.length === 1 && orphanFindings[0].severity === "P2" && orphanFindings[0].message.includes("buildLegacyFooter"),
+  `flags unexported zero-caller helper as ORPHAN_NEW_SYMBOL (got: ${orphanFindings.map(f => f.message).join(" | ")})`);
+ok(orphanFindings[0].file === "src/report.js" && orphanFindings[0].line === 1, "orphan finding points at declaration line");
+
+// Negative 1: exported public API, CLI entrypoint, DI registrar
+const apiReview = await runChurnReview(`
+diff --git a/src/invoice.js b/src/invoice.js
+--- a/src/invoice.js
++++ b/src/invoice.js
+@@ -1,2 +1,3 @@
++export function computeInvoiceTotal(items) { return items.length; }
+diff --git a/Services/PricingService.cs b/Services/PricingService.cs
+--- a/Services/PricingService.cs
++++ b/Services/PricingService.cs
+@@ -1,2 +1,3 @@
++    public decimal CalculateDiscountRate(Customer c) => 0m;
+diff --git a/bin/tool.mjs b/bin/tool.mjs
+--- a/bin/tool.mjs
++++ b/bin/tool.mjs
+@@ -1,2 +1,4 @@
++function runToolCommand(argv) { return argv; }
++async function main() {}
+diff --git a/Composition/AppRegistrar.cs b/Composition/AppRegistrar.cs
+--- a/Composition/AppRegistrar.cs
++++ b/Composition/AppRegistrar.cs
+@@ -1,2 +1,3 @@
++    private static void WireRepositories(IServiceCollection services) {}
+`);
+ok(churnKinds(apiReview).length === 0, `0 churn false positives on public API / CLI entrypoint / DI registrar (got: ${churnKinds(apiReview).map(f => f.message).join(" | ")})`);
+
+// Negative 2: internal helper called within the diff, and one with an existing repo caller
+const calledReview = await runChurnReview(`
+diff --git a/src/amounts.js b/src/amounts.js
+--- a/src/amounts.js
++++ b/src/amounts.js
+@@ -1,2 +1,5 @@
++function normalizeAmount(v) { return Number(v) || 0; }
++export function sumAmounts(list) { return list.reduce((a, v) => a + normalizeAmount(v), 0); }
+diff --git a/src/rows.js b/src/rows.js
+--- a/src/rows.js
++++ b/src/rows.js
+@@ -1,2 +1,3 @@
++function pruneStaleRows(rows) { return rows.filter(Boolean); }
+`);
+ok(churnKinds(calledReview).length === 0, `0 churn false positives when helper is called in diff or repo (got: ${churnKinds(calledReview).map(f => f.message).join(" | ")})`);
+
+// Negative 3: test helpers in test/ are ignored, even when they mirror helper names
+const testHelperReview = await runChurnReview(`
+diff --git a/test/helpers.mjs b/test/helpers.mjs
+--- a/test/helpers.mjs
++++ b/test/helpers.mjs
+@@ -1,2 +1,4 @@
++function makeFakeOrderFixture() { return {}; }
++export function FormatVnDate(d) { return String(d); }
+`);
+ok(churnKinds(testHelperReview).length === 0, "test/ helpers ignored by churn guard (0 false positives)");
+
+// Negative 4: opposite prefixes, singular/plural pairs, [RelayCommand], markdown snippets, and no .zero-gate cache side effect
+fs.writeFileSync(
+  path.join(churnRepo, "Utils", "htmlUtils.js"),
+  "export function escapeHtml(s) { return s; }\nexport function getUserById(id) { return id; }\n"
+);
+const semanticPairReview = await runChurnReview(`
+diff --git a/src/render.js b/src/render.js
+--- a/src/render.js
++++ b/src/render.js
+@@ -1,2 +1,4 @@
++export function unescapeHtml(s) { return s; }
++export function getUserByIds(ids) { return ids; }
+`);
+ok(semanticPairReview.findings.filter(f => f.category === "DUPLICATE_HELPER_SYMBOL").length === 0,
+  `opposite prefix / plural pairs are not flagged as duplicate helpers (got: ${semanticPairReview.findings.filter(f => f.category === "DUPLICATE_HELPER_SYMBOL").map(f => f.message).join(" | ")})`);
+
+const relayCmdReview = await runChurnReview(`
+diff --git a/ViewModels/OrderViewModel.cs b/ViewModels/OrderViewModel.cs
+--- a/ViewModels/OrderViewModel.cs
++++ b/ViewModels/OrderViewModel.cs
+@@ -1,2 +1,5 @@
++    [RelayCommand]
++    private async Task SaveOrder() { await Task.CompletedTask; }
+diff --git a/Views/OrderView.xaml b/Views/OrderView.xaml
+--- a/Views/OrderView.xaml
++++ b/Views/OrderView.xaml
+@@ -1,2 +1,3 @@
++    <Button Command="{Binding SaveOrderCommand}" />
+`);
+ok(relayCmdReview.findings.filter(f => f.category === "ORPHAN_NEW_SYMBOL").length === 0,
+  `[RelayCommand] method is not flagged as orphan (got: ${relayCmdReview.findings.filter(f => f.category === "ORPHAN_NEW_SYMBOL").map(f => f.message).join(" | ")})`);
+
+const mdExampleReview = await runChurnReview(`
+diff --git a/docs/guide.md b/docs/guide.md
+--- a/docs/guide.md
++++ b/docs/guide.md
+@@ -1,2 +1,5 @@
++\`\`\`js
++function computeInvoiceExample(items) {
++  return items.length;
++}
++\`\`\`
+`);
+ok(mdExampleReview.findings.filter(f => f.category === "ORPHAN_NEW_SYMBOL").length === 0,
+  `markdown sample code is not flagged as orphan (got: ${mdExampleReview.findings.filter(f => f.category === "ORPHAN_NEW_SYMBOL").map(f => f.message).join(" | ")})`);
+ok(!fs.existsSync(path.join(churnRepo, ".zero-gate")), "reviewCode churn guard does not write .zero-gate cache directory");
+
+fs.rmSync(churnRepo, { recursive: true, force: true });
+
 // Cleanup
 fs.rmSync(tempRepo, { recursive: true, force: true });
 

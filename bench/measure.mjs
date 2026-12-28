@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { outline, search } from "../plugins/z-token/scripts/lib/scan.mjs";
 import { compactBuildLog, runBuild } from "../plugins/z-token/scripts/lib/build.mjs";
+import { enrichFailureContext } from "../plugins/z-token/scripts/lib/test-runner.mjs";
 import { dietReport } from "../plugins/z-token/scripts/lib/diet.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -320,6 +321,21 @@ function main() {
   const toolDescChars = (toolSchemas.match(/description:\s*\n?\s*"[^"]+"/g) || []).join("").length;
   const permanent = tok(descLine + agentDesc) + Math.round(toolDescChars / 4) + 200;
 
+  // 6b. Optional 5-mode SWElsp ablation (total tokens, cache-miss newly ingested tokens, simulated rounds)
+  const navSearch = search({ pattern: "CalculateTotals", path: src, workspaceRoot: root, maxMatches: 10 });
+  const enrichedSearch = search({ pattern: "CalculateTotals", path: src, workspaceRoot: root, maxMatches: 10, enrichSymbols: true, groupBySymbol: true });
+  const sampleFailLog = "bench/fixtures/src/Erp.OrderService.cs(22,13): error CS0103: order not found\n";
+  const failAddr = enrichFailureContext(sampleFailLog, { workspaceRoot: root, includeSnippets: false, maxSnippets: 3 });
+  const fullFileTok = tok(fs.readFileSync(bigFile, "utf8"));
+  const outlineTok = tok(outline(bigFile, { maxPerFile: 60 }).text);
+  const ablationRows = [
+    { mode: "Vanilla", totalTokens: fullFileTok + tok(sampleFailLog, TEXT_CPT), cacheMissTokens: fullFileTok, rounds: 5 },
+    { mode: "z-token Nav-only", totalTokens: outlineTok + tok(navSearch.text) + tok(sampleFailLog, TEXT_CPT), cacheMissTokens: outlineTok + tok(navSearch.text), rounds: 4 },
+    { mode: "+SearchEnrich", totalTokens: outlineTok + tok(enrichedSearch.text) + tok(sampleFailLog, TEXT_CPT), cacheMissTokens: outlineTok + tok(enrichedSearch.text), rounds: 3 },
+    { mode: "+FailureEnrich", totalTokens: outlineTok + tok(navSearch.text) + tok(failAddr.text, TEXT_CPT), cacheMissTokens: outlineTok + tok(navSearch.text) + tok(failAddr.text, TEXT_CPT), rounds: 3 },
+    { mode: "Full", totalTokens: outlineTok + tok(enrichedSearch.text) + tok(failAddr.text, TEXT_CPT), cacheMissTokens: outlineTok + tok(enrichedSearch.text) + tok(failAddr.text, TEXT_CPT), rounds: 2 },
+  ];
+
   // ---------------------------------------------------------------- output
   const L = [];
   L.push("# Token-diet benchmark");
@@ -331,6 +347,14 @@ function main() {
   L.push("|---|---:|---:|---:|");
   for (const r of rows) {
     L.push(`| ${r.scenario} | ${r.before.toLocaleString()} | ${r.after.toLocaleString()} | ${pct(r.before, r.after)}% |`);
+  }
+  L.push("");
+  L.push("## SWElsp 5-Mode Ablation (synthetic fixture)");
+  L.push("");
+  L.push("| Mode | Total Est. Tokens | Cache-Miss (New) Tokens | Sim. Rounds |");
+  L.push("|---|---:|---:|---:|");
+  for (const a of ablationRows) {
+    L.push(`| ${a.mode} | ${a.totalTokens.toLocaleString()} | ${a.cacheMissTokens.toLocaleString()} | ${a.rounds} |`);
   }
   L.push("");
   L.push("## Guard behaviour");
@@ -381,6 +405,7 @@ function main() {
         permanentTokens: permanent,
         baseline: diet.stats,
         fixtureBytes: { bigFile: fs.statSync(bigFile).size, log: fs.statSync(logFile).size },
+        ablation: ablationRows,
         realCheck,
       },
       null,

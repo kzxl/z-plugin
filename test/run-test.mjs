@@ -5,8 +5,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { detectEcosystem, planAction, compactCommandLog, runAction } from "../plugins/z-token/scripts/lib/run.mjs";
-import { compactTestLog } from "../plugins/z-token/scripts/lib/test-runner.mjs";
+import { compactTestLog, parseSourceLocations, enrichFailureContext, buildSymbolContextForShell } from "../plugins/z-token/scripts/lib/test-runner.mjs";
+import { resolveFailureWorkspaceRoot } from "../plugins/z-token/scripts/lib/build.mjs";
 import { compactStreamOutput } from "../plugins/z-token/scripts/lib/sampler.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zero-token-run-"));
@@ -225,6 +228,127 @@ check("streaming sampler folds noise", /Folded \d+ lines of repetitive stdout no
 check("streaming sampler preserves critical error", /Exception in background thread/.test(sampled));
 check("streaming sampler keeps head", /log line 0/.test(sampled));
 check("streaming sampler keeps tail", /log line 99/.test(sampled));
+
+console.log("SWElsp failure location parsing & symbol context");
+const fcWs = mk("fc", {
+  "src/Order.cs": [
+    "namespace Demo {",
+    "  public class Order {",
+    "    public int Save(int id) {",
+    "      if (id <= 0) throw new ArgumentException();",
+    "      return id;",
+    "    }",
+    "  }",
+    "}",
+  ].join("\n"),
+  "tests/test_calc.py": [
+    "def test_add():",
+    "    assert 1 + 1 == 3",
+    "    return True",
+  ].join("\n"),
+  "src/app.mjs": [
+    "export function runCalc(x) {",
+    "  return x / 0;",
+    "}",
+  ].join("\n"),
+  "src/main.go": "package main\nfunc calc() int {\n  return 1\n}\n",
+  "src/lib.rs": "fn it_works() {\n  assert_eq!(1, 2);\n}\n",
+});
+const multiStack = [
+  "\x1b[31msrc/Order.cs(4,20): error CS0103: boom\x1b[0m",
+  "   at Demo.Order.Save(Int32 id) in src/Order.cs:line 4",
+  '  File "tests/test_calc.py", line 2, in test_add',
+  `    at runCalc (file:///${path.join(fcWs, "src/app.mjs").replace(/\\/g, "/")}:2:3)`,
+  "src/main.go:3:3: expected 1",
+  "thread 'tests::it_works' panicked at 'assert failed', src/lib.rs:2:3",
+  "    at node_modules/fake/index.js:10:1",
+  "    at /outside/workspace/foo.js:5:1",
+].join("\n");
+const locs = parseSourceLocations(multiStack, { workspaceRoot: fcWs });
+check("parses ANSI .NET error", locs.some((l) => l.file === "src/Order.cs" && l.line === 4 && l.role === "error"), JSON.stringify(locs));
+check("dedupes repeated .NET frame", locs.filter((l) => l.file === "src/Order.cs" && l.line === 4).length === 1, JSON.stringify(locs));
+check("parses pytest frame", locs.some((l) => l.file === "tests/test_calc.py" && l.line === 2), JSON.stringify(locs));
+check("parses file:/// node frame", locs.some((l) => l.file === "src/app.mjs" && l.line === 2), JSON.stringify(locs));
+check("parses go location", locs.some((l) => l.file === "src/main.go" && l.line === 3), JSON.stringify(locs));
+check("parses rust panic location", locs.some((l) => l.file === "src/lib.rs" && l.line === 2), JSON.stringify(locs));
+check("ignores node_modules and outside workspace", !locs.some((l) => /node_modules|outside/.test(l.file)), JSON.stringify(locs));
+
+const fcAddr = enrichFailureContext(multiStack, { workspaceRoot: fcWs, includeSnippets: false, maxSnippets: 3 });
+check("enrichFailureContext resolves enclosing symbol", fcAddr.matches.some((m) => m.address === "src/Order.cs:4::Save"), JSON.stringify(fcAddr.matches));
+check("includeSnippets false omits snippets", fcAddr.matches.every((m) => m.snippet === undefined));
+
+const fcSnip = enrichFailureContext(multiStack, { workspaceRoot: fcWs, includeSnippets: true, maxSnippets: 2, maxLinesPerSnippet: 2, maxTotalBytes: 80 });
+check("snippet byte and count caps enforced", fcSnip.matches.filter((m) => m.snippet).length <= 2 && fcSnip.matches.reduce((n, m) => n + Buffer.byteLength(m.snippet || ""), 0) <= 80, JSON.stringify(fcSnip.matches));
+
+const hookOff = buildSymbolContextForShell({ command: "rg needle", output: "src/Order.cs:4: boom", workspaceRoot: fcWs, cfg: { hooks: { postToolSymbolContext: false } } });
+check("postToolSymbolContext default off returns null", hookOff === null);
+const hookOn = buildSymbolContextForShell({ command: "rg needle", output: "src/Order.cs:4: boom", workspaceRoot: fcWs, cfg: { hooks: { postToolSymbolContext: true, maxLocations: 8, maxContextBytes: 2048, maxLatencyMs: 50 } } });
+check("postToolSymbolContext emits compact mapping", typeof hookOn === "string" && hookOn.includes("src/Order.cs:4 -> Save"), String(hookOn));
+const hookPass = buildSymbolContextForShell({ command: "npm test", output: "src/Order.cs:4: ok\nAll tests passed", workspaceRoot: fcWs, cfg: { hooks: { postToolSymbolContext: true, maxLocations: 8, maxContextBytes: 2048, maxLatencyMs: 50 } }, exitCode: 0 });
+check("postToolSymbolContext skips successful test command", hookPass === null);
+const hookCap = buildSymbolContextForShell({ command: "rg needle", output: "src/Order.cs:4: x\n".repeat(10), workspaceRoot: fcWs, cfg: { hooks: { postToolSymbolContext: true, maxLocations: 1, maxContextBytes: 64, maxLatencyMs: 50 } } });
+check("postToolSymbolContext respects byte cap", hookCap === null || Buffer.byteLength(hookCap) <= 64);
+
+// Regression: 60 KB minified line must finish well inside hook budget
+const longLine = "a".repeat(60000) + " foo";
+const tStart = Date.now();
+buildSymbolContextForShell({ command: "rg foo", output: longLine, workspaceRoot: fcWs, cfg: { hooks: { postToolSymbolContext: true, maxLocations: 8, maxContextBytes: 2048, maxLatencyMs: 10 } } });
+const longElapsed = Date.now() - tStart;
+check("60 KB line does not stall postToolSymbolContext", longElapsed < 100, `took ${longElapsed}ms`);
+
+// Regression: workspace path containing spaces + file:// %20 + rejecting outside sibling with spaces
+const spaceWs = mk("My App", {
+  "src/Order.cs": "namespace Demo {\n  public class Order {\n    public void Save() {\n      boom();\n    }\n  }\n}\n",
+  "src/app.mjs": "export function run() {\n  return 1;\n}\n",
+});
+const otherSpaceWs = mk("My Other", { "src/Order.cs": "class Other {}\n" });
+const spaceOut = [
+  `${path.join(spaceWs, "src", "Order.cs")}(4,20): error CS0103: boom`,
+  `    at run (${pathToFileURL(path.join(spaceWs, "src", "app.mjs")).href}:2:3)`,
+  `${path.join(otherSpaceWs, "src", "Order.cs")}(4,20): error CS0103: other`,
+].join("\n");
+const spaceLocs = parseSourceLocations(spaceOut, { workspaceRoot: spaceWs });
+check("parses absolute path with spaces", spaceLocs.some((l) => l.file === "src/Order.cs" && l.line === 4), JSON.stringify(spaceLocs));
+check("parses file:// URL with %20", spaceLocs.some((l) => l.file === "src/app.mjs" && l.line === 2), JSON.stringify(spaceLocs));
+check("rejects outside sibling path with spaces", spaceLocs.length === 2, JSON.stringify(spaceLocs));
+const spaceFc = enrichFailureContext(spaceOut, { workspaceRoot: spaceWs, includeSnippets: false });
+check("enrichFailureContext resolves symbol for path with spaces", spaceFc.matches.some((m) => m.address === "src/Order.cs:4::Save"), JSON.stringify(spaceFc.matches));
+
+// Regression: tsc error format file.ts(line,col)
+const tscLocs = parseSourceLocations("src/a.ts(2,10): error TS2304: Cannot find name 'x'.", { workspaceRoot: fcWs });
+check("parses tsc error location", tscLocs.some((l) => l.file === "src/a.ts" && l.line === 2 && l.column === 10 && l.framework === "tsc"), JSON.stringify(tscLocs));
+
+// Regression: resolveFailureWorkspaceRoot resolves .sln / .git root for sibling project errors
+const slnDir = mk("sln-root", {
+  "App.sln": "",
+  "App/App.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>",
+  "Core/A.cs": "namespace Core {\n  public class A {\n    public void Run() {\n      bad();\n    }\n  }\n}\n",
+});
+const resolvedSlnRoot = resolveFailureWorkspaceRoot(path.join(slnDir, "App", "App.csproj"));
+check("resolveFailureWorkspaceRoot walks up to .sln root", path.resolve(resolvedSlnRoot) === path.resolve(slnDir), `got ${resolvedSlnRoot}`);
+const siblingFc = enrichFailureContext(`${path.join(slnDir, "Core", "A.cs")}(4,7): error CS0103: bad`, { workspaceRoot: resolvedSlnRoot });
+check("sibling project error resolves symbol from solution root", siblingFc.matches.some((m) => m.address === "Core/A.cs:4::Run"), JSON.stringify(siblingFc.matches));
+
+const gitDir = mk("git-root", {
+  "App/App.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>",
+});
+fs.mkdirSync(path.join(gitDir, ".git"), { recursive: true });
+const resolvedGitRoot = resolveFailureWorkspaceRoot(path.join(gitDir, "App", "App.csproj"));
+check("resolveFailureWorkspaceRoot walks up to .git root", path.resolve(resolvedGitRoot) === path.resolve(gitDir), `got ${resolvedGitRoot}`);
+
+// Regression: unified-hook reads stderr for postToolSymbolContext
+const hookCfgDir = path.join(fcWs, ".zero-token.json");
+fs.writeFileSync(hookCfgDir, JSON.stringify({ hooks: { postToolSymbolContext: true, maxLocations: 8, maxContextBytes: 2048, maxLatencyMs: 50 } }));
+const hookScript = path.resolve("plugins/z-token/scripts/unified-hook.mjs");
+const hookPayload = JSON.stringify({
+  hook_event_name: "PostToolUse",
+  tool_name: "Bash",
+  tool_input: { command: "dotnet build" },
+  tool_result: { exit_code: 1, stdout: "Restored", stderr: "src/Order.cs(4,12): error CS0103: boom" },
+  cwd: fcWs,
+});
+const hookProc = spawnSync(process.execPath, [hookScript, "post"], { input: hookPayload, encoding: "utf8", cwd: fcWs });
+check("unified-hook emits symbol context for stderr errors", (hookProc.stdout || "").includes("src/Order.cs:4 -> Save"), `stdout=${hookProc.stdout} stderr=${hookProc.stderr}`);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures === 0 ? "\nall runner tests passed" : `\n${failures} test(s) failed`);

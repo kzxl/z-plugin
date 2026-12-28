@@ -465,7 +465,10 @@ function getSemanticIndex(db, includeSuperseded = false) {
     };
   });
 
-  dbCache = { signature, docs, idfMap, defaultIdf, conceptPostings };
+  const byId = new Map();
+  for (const d of docs) byId.set(d.row.id, d);
+
+  dbCache = { signature, docs, byId, idfMap, defaultIdf, conceptPostings };
   _semanticIndexCache.set(db, dbCache);
   return dbCache;
 }
@@ -599,11 +602,20 @@ function isRowInScope(row, normalizedProject, includeGlobal) {
   return row.project_id === normalizedProject;
 }
 
+// Reciprocal Rank Fusion constant (Cormack et al.; k=60 is the standard damping value).
+const RRF_K = 60;
+// Scales RRF into re-ranker points: rank 1 in one list ~= 9.8, rank 1 in both lists ~= 19.7.
+// Comparable to the project-scope bonus, so fusion acts as a vote that never overrides exact-match signals.
+const RRF_SCALE = 600;
+
 /**
- * Three-tier hybrid search:
- * 1. FTS5 BM25 lexical + synonym match
- * 2. LIKE fallback for exact substrings
- * 3. Lightweight concept + char-trigram TF-IDF cosine semantic fallback when FTS5 yields < limit strong matches
+ * Hybrid search with Reciprocal Rank Fusion over two bounded candidate lists:
+ * 1. Lexical list: FTS5 BM25 + synonym match (top `limit * 3`), plus LIKE fallback when it yields < limit rows.
+ * 2. Semantic list: bilingual concept postings + char-trigram TF-IDF cosine over a bounded candidate scan
+ *    (top `limit * 3`). Always computed for a non-empty query, so a strong paraphrase match enters the pool
+ *    even when FTS5 already returned >= limit noisy lexical matches.
+ * 3. Unified re-ranker: RRF vote (sum of 1 / (60 + rank)) plus trust, project scope, tags, concept alignment,
+ *    exact-prefix, and single-term collision dampening.
  * Filters out superseded atoms (`superseded_by IS NULL`) by default unless `includeSuperseded: true`.
  */
 export function searchKnowledge({
@@ -666,22 +678,6 @@ export function searchKnowledge({
   const gateTerms = strongTerms.length >= 2 ? strongTerms : terms;
   const qConcepts = extractConcepts(query);
 
-  const countStrongMatches = (rows) => {
-    let strong = 0;
-    for (const row of rows) {
-      const hay = `${normalizeText(row.question)} ${normalizeText(row.answer)} ${normalizeText(row.gotcha_fix)}`;
-      const matchedTerms = gateTerms.filter((t) => hay.includes(t)).length;
-      const termRatio = gateTerms.length > 0 ? matchedTerms / gateTerms.length : 0;
-      const bm25Strong = typeof row.bm25_rank === 'number' && Number.isFinite(row.bm25_rank) && -row.bm25_rank >= 3.0;
-      if ((termRatio >= 0.5 && matchedTerms >= Math.min(2, gateTerms.length)) || (bm25Strong && termRatio >= 0.34)) {
-        strong++;
-      }
-    }
-    return strong;
-  };
-
-  const strongFtsCount = countStrongMatches(results);
-
   // 2. Fallback with LIKE query if FTS returned fewer than limit
   if (results.length < limit && query) {
     const rawWords = query.split(/\s+/).filter(w => w.length >= 3).slice(0, 3);
@@ -724,13 +720,26 @@ export function searchKnowledge({
     }
   }
 
-  // 3. Semantic fallback: Bilingual Concept + Character-Trigram TF-IDF cosine similarity
-  const semanticCache = (strongFtsCount < limit && query) ? getSemanticIndex(db, includeSuperseded) : null;
+  // Lexical ranked list (1-based): FTS5 BM25 rows only (exclude loose LIKE fallback rows
+  // so accidental single-word %word% matches never receive a rank-1 RRF vote over semantic hits).
+  const lexicalRank = new Map();
+  let ftsPos = 0;
+  for (const row of results) {
+    if (typeof row.bm25_rank === 'number' && Number.isFinite(row.bm25_rank) && !lexicalRank.has(row.id)) {
+      ftsPos += 1;
+      lexicalRank.set(row.id, ftsPos);
+    }
+  }
+
+  // 3. Semantic ranked list: Bilingual Concept + Character-Trigram TF-IDF cosine similarity.
+  // Always computed for a non-empty query so paraphrase matches vote alongside BM25.
   const queryNorm = normalizeText(query);
+  const semanticCache = queryNorm ? getSemanticIndex(db, includeSuperseded) : null;
   const qRawCounts = semanticCache ? extractTrigramsAndTokens(queryNorm) : null;
   const qTfIdf = semanticCache ? buildTfIdfVector(qRawCounts, semanticCache.idfMap, semanticCache.defaultIdf) : null;
+  const semanticRank = new Map();
 
-  if (semanticCache && query) {
+  if (semanticCache) {
     const existingIds = new Set(results.map(r => r.id));
     const candidateIndices = new Set();
 
@@ -764,7 +773,10 @@ export function searchKnowledge({
     }
 
     semanticCandidates.sort((a, b) => b.combined - a.combined);
-    for (const { doc } of semanticCandidates.slice(0, limit * 2)) {
+    const semanticList = semanticCandidates.slice(0, limit * 3);
+    for (let i = 0; i < semanticList.length; i++) {
+      const { doc } = semanticList[i];
+      semanticRank.set(doc.row.id, i + 1);
       if (!existingIds.has(doc.row.id)) {
         results.push({ ...doc.row, bm25_rank: null });
         existingIds.add(doc.row.id);
@@ -778,11 +790,8 @@ export function searchKnowledge({
     .map(t => String(t).trim().toLowerCase())
     .filter(Boolean);
 
-  // Build quick lookup for cached doc representations if semantic index was loaded
-  const docById = new Map();
-  if (semanticCache) {
-    for (const d of semanticCache.docs) docById.set(d.row.id, d);
-  }
+  // Quick lookup for cached doc representations (built once per index signature)
+  const docById = semanticCache ? semanticCache.byId : new Map();
 
   const scored = results.map(row => {
     let bm25Score = 0;
@@ -790,7 +799,11 @@ export function searchKnowledge({
       bm25Score = Math.min(40, Math.max(0, -row.bm25_rank * 12));
     }
 
-    let score = 0;
+    // Reciprocal Rank Fusion vote across the lexical and semantic lists
+    const lRank = lexicalRank.get(row.id);
+    const sRank = semanticRank.get(row.id);
+    const rrfScore = (lRank ? 1 / (RRF_K + lRank) : 0) + (sRank ? 1 / (RRF_K + sRank) : 0);
+    let score = rrfScore * RRF_SCALE;
 
     if (row.trust_level === 'verified_fact') score += 5;
     else if (row.trust_level === 'observation') score += 2;

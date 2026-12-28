@@ -114,13 +114,36 @@ try {
     const rl = classifyFailure({ exitCode: 1, stderrTail: 'HTTP 429 rate limit reached' });
     check(rl.kind === 'rate_limit' && rl.retryable && rl.cooldownSec > 0, 'rate_limit classified with cooldown');
     const bal = classifyFailure({ exitCode: 1, stderrTail: 'API error (status 402 Payment Required): Grok Build usage balance exhausted' });
-    check(bal.kind === 'rate_limit' && bal.retryable && bal.cooldownSec > 0, '402 balance exhausted classified as rate_limit with cooldown');
+    check(bal.kind === 'billing_exhausted' && bal.retryable && bal.cooldownSec === 21600, '402 balance exhausted classified with six-hour cooldown');
+    const balText = classifyFailure({ stderrTail: 'balance exhausted' });
+    check(balText.kind === 'billing_exhausted' && balText.cooldownSec === 21600, 'balance exhaustion gets six-hour cooldown');
+    check(rl.cooldownSec === 120, '429 gets two-minute cooldown');
+    const forbidden = classifyFailure({ stderrTail: 'HTTP 403 Forbidden' });
+    const pricing = classifyFailure({ stderrTail: 'pricingUrl' });
+    check(forbidden.kind === 'auth_error' && forbidden.cooldownSec >= 3600, '403 gets long auth cooldown');
+    check(pricing.kind === 'billing_exhausted' && pricing.cooldownSec === 21600, 'pricingUrl classifies billing exhaustion');
     const auth = classifyFailure({ exitCode: 1, stderrTail: 'Error: Not signed in. run grok login' });
     check(auth.kind === 'auth_error' && auth.retryable && auth.cooldownSec > 0, 'auth_error classified with cooldown');
     const sb = classifyFailure({ exitCode: 1, stderrTail: 'helper_unknown_error: setup refresh had errors' });
     check(sb.kind === 'sandbox_error' && sb.retryable, 'sandbox_error classified');
+    const bin = classifyFailure({ stderrTail: 'command not found' });
+    check(bin.kind === 'binary_missing' && bin.cooldownSec === 600, 'binary_missing cooldown remains compatible');
     const vf = classifyFailure({ verificationFailed: true, errorMessage: 'exit 1' });
     check(vf.kind === 'verification_failed' && !vf.retryable, 'verification_failed is non-retryable');
+    const bare402Count = classifyFailure({ exitCode: 1, stdoutTail: 'Tests: 1 failed, 402 passed' });
+    const bare402Line = classifyFailure({ exitCode: 1, stderrTail: 'src/a.ts(402,5): error TS2304' });
+    check(bare402Count.kind === 'runtime_error' && bare402Count.cooldownSec === 0, 'bare 402 test count does not trigger billing cooldown');
+    check(bare402Line.kind === 'runtime_error' && bare402Line.cooldownSec === 0, 'bare 402 line number does not trigger billing cooldown');
+    const bare403Line = classifyFailure({ exitCode: 1, stderrTail: 'line 403: expected true' });
+    const bareCreds = classifyFailure({ exitCode: 1, stdoutTail: 'updated credentials parser' });
+    check(bare403Line.kind === 'runtime_error' && bare403Line.cooldownSec === 0, 'bare 403 line number does not trigger auth cooldown');
+    check(bareCreds.kind === 'runtime_error' && bareCreds.cooldownSec === 0, 'bare credentials mention does not trigger auth cooldown');
+    const usageWin = classifyFailure({ exitCode: 1, stderrTail: '5-hour limit reached' });
+    const usageLimit = classifyFailure({ exitCode: 1, stderrTail: 'usage limit reached' });
+    check(usageWin.kind === 'rate_limit' && usageWin.cooldownSec >= 1800, `5-hour limit gets long cooldown (got ${usageWin.cooldownSec})`);
+    check(usageLimit.kind === 'rate_limit' && usageLimit.cooldownSec >= 1800, `usage limit gets long cooldown (got ${usageLimit.cooldownSec})`);
+    const usageReset = classifyFailure({ exitCode: 1, stderrTail: 'usage limit reached; resets in 2 hours 30 minutes' });
+    check(usageReset.kind === 'rate_limit' && usageReset.cooldownSec === 9000, `parsed reset delay used (got ${usageReset.cooldownSec})`);
   }
 
   console.log('3. Roster CRUD, validation & fallback cleanup');
@@ -149,6 +172,108 @@ try {
 
     const holder = await engine.addMember({ id: 'holder', driver: 'mock', fallbackTo: 'custom-tool', roles: ['mockrole'] });
     check(holder.fallbackTo === 'custom-tool', 'holder points to custom-tool');
+
+    // C1: dimensionStats aggregation + equal-priority empirical tie-break routing
+    await engine.addMember({ id: 'tie-a-weak', driver: 'mock', roles: ['dimrole'], priority: 15, maxConcurrency: 2 });
+    await engine.addMember({ id: 'tie-z-strong', driver: 'mock', roles: ['dimrole'], priority: 15, maxConcurrency: 2 });
+    const nowIso = new Date().toISOString();
+    for (let i = 0; i < 3; i++) {
+      db.createJob({
+        id: `dim-w-${i}`,
+        title: `weak ${i}`,
+        memberId: 'tie-a-weak',
+        driver: 'mock',
+        requestedRole: 'dimrole',
+        repoPath: tmpRoot,
+        workingDir: tmpRoot,
+        isolation: 'direct',
+        permissionMode: 'auto_edit',
+        prompt: 'x',
+        allowedFilesJson: JSON.stringify([`src/file${i}.mjs`]),
+        status: 'queued',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      db.updateJob(`dim-w-${i}`, { status: 'failed', verifyExitCode: 1, startedAt: nowIso, finishedAt: nowIso });
+      db.createJob({
+        id: `dim-s-${i}`,
+        title: `strong ${i}`,
+        memberId: 'tie-z-strong',
+        driver: 'mock',
+        requestedRole: 'dimrole',
+        repoPath: tmpRoot,
+        workingDir: tmpRoot,
+        isolation: 'direct',
+        permissionMode: 'auto_edit',
+        prompt: 'x',
+        allowedFilesJson: JSON.stringify([`src/ok${i}.mjs`]),
+        status: 'queued',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      db.updateJob(`dim-s-${i}`, { status: 'completed', verifyExitCode: 0, startedAt: nowIso, finishedAt: nowIso });
+    }
+    const dimStats = db.getMemberDimensionStats();
+    const strongStat = dimStats.find((s) => s.memberId === 'tie-z-strong' && s.role === 'dimrole' && s.ext === '.mjs');
+    const weakStat = dimStats.find((s) => s.memberId === 'tie-a-weak' && s.role === 'dimrole' && s.ext === '.mjs');
+    check(strongStat?.totalJobs === 3 && strongStat?.verifyRate === 100, 'dimensionStats aggregates passing jobs by (member, role, ext)');
+    check(weakStat?.totalJobs === 3 && weakStat?.verifyRate === 0, 'dimensionStats aggregates failing jobs by (member, role, ext)');
+    const picked = await engine.selectCandidate({ role: 'dimrole', allowedFiles: ['src/new.mjs'] });
+    check(picked.member?.id === 'tie-z-strong', `equal-priority routing picks empirically stronger member over alpha order (got ${picked.member?.id})`);
+    const rosterWithDim = await engine.listRoster(false);
+    const strongMember = rosterWithDim.find((m) => m.id === 'tie-z-strong');
+    check(Array.isArray(strongMember?.dimensionStats) && strongMember.dimensionStats.length >= 1, 'listRoster surfaces dimensionStats');
+
+    // Untested member (neutral score 50) outranks a member with 0% record via resolveCandidateForQueued
+    await engine.addMember({ id: 'tie-b-new', driver: 'mock', roles: ['newrole'], priority: 15, maxConcurrency: 2 });
+    await engine.addMember({ id: 'tie-a-fail', driver: 'mock', roles: ['newrole'], priority: 15, maxConcurrency: 2 });
+    for (let i = 0; i < 3; i++) {
+      db.createJob({
+        id: `dim-fail-${i}`, title: `fail ${i}`, memberId: 'tie-a-fail', driver: 'mock',
+        requestedRole: 'newrole', repoPath: tmpRoot, workingDir: tmpRoot, isolation: 'direct',
+        permissionMode: 'auto_edit', prompt: 'x', allowedFilesJson: JSON.stringify([`src/f${i}.mjs`]),
+        status: 'queued', createdAt: nowIso, updatedAt: nowIso,
+      });
+      db.updateJob(`dim-fail-${i}`, { status: 'failed', verifyExitCode: 1, startedAt: nowIso, finishedAt: nowIso });
+    }
+    const rosterForQueued = await engine.listRoster(false);
+    const queuedPick = engine.resolveCandidateForQueued({
+      requestedRole: 'newrole', allowedFiles: ['src/check.mjs'], allowFallback: true, attempts: [],
+    }, rosterForQueued);
+    check(queuedPick.member?.id === 'tie-b-new', `untested member outranks 0% failing member in resolveCandidateForQueued (got ${queuedPick.member?.id})`);
+
+    // Pre-verify failures must lower verifyRate and win-based routing score
+    await engine.addMember({ id: 'crashy', driver: 'mock', roles: ['preverifyrole'], priority: 15, maxConcurrency: 2 });
+    await engine.addMember({ id: 'steady', driver: 'mock', roles: ['preverifyrole'], priority: 15, maxConcurrency: 2 });
+    for (let i = 0; i < 10; i++) {
+      db.createJob({
+        id: `pv-crash-${i}`, title: `c ${i}`, memberId: 'crashy', driver: 'mock',
+        requestedRole: 'preverifyrole', repoPath: tmpRoot, workingDir: tmpRoot, isolation: 'direct',
+        permissionMode: 'auto_edit', prompt: 'x', allowedFilesJson: JSON.stringify([`src/c${i}.mjs`]),
+        status: 'queued', createdAt: nowIso, updatedAt: nowIso,
+      });
+      if (i === 0) db.updateJob(`pv-crash-${i}`, { status: 'completed', verifyExitCode: 0, startedAt: nowIso, finishedAt: nowIso });
+      else db.updateJob(`pv-crash-${i}`, { status: 'failed', verifyExitCode: null, startedAt: nowIso, finishedAt: nowIso });
+
+      db.createJob({
+        id: `pv-steady-${i}`, title: `s ${i}`, memberId: 'steady', driver: 'mock',
+        requestedRole: 'preverifyrole', repoPath: tmpRoot, workingDir: tmpRoot, isolation: 'direct',
+        permissionMode: 'auto_edit', prompt: 'x', allowedFilesJson: JSON.stringify([`src/s${i}.mjs`]),
+        status: 'queued', createdAt: nowIso, updatedAt: nowIso,
+      });
+      if (i === 0) db.updateJob(`pv-steady-${i}`, { status: 'failed', verifyExitCode: 1, startedAt: nowIso, finishedAt: nowIso });
+      else db.updateJob(`pv-steady-${i}`, { status: 'completed', verifyExitCode: 0, startedAt: nowIso, finishedAt: nowIso });
+    }
+    const pvStats = db.getMemberDimensionStats();
+    const crashyStat = pvStats.find((s) => s.memberId === 'crashy' && s.role === 'preverifyrole' && s.ext === '.mjs');
+    const steadyStat = pvStats.find((s) => s.memberId === 'steady' && s.role === 'preverifyrole' && s.ext === '.mjs');
+    check(crashyStat?.verifyRate === 10 && steadyStat?.verifyRate === 90, `pre-verify failures count in verifyRate (crashy=${crashyStat?.verifyRate}, steady=${steadyStat?.verifyRate})`);
+    const rosterPv = await engine.listRoster(false);
+    const pvPick = engine.resolveCandidateForQueued({
+      requestedRole: 'preverifyrole', allowedFiles: ['src/next.mjs'], allowFallback: true, attempts: [],
+    }, rosterPv);
+    check(pvPick.member?.id === 'steady', `steady member outranks crashy member in resolveCandidateForQueued (got ${pvPick.member?.id})`);
+
     await engine.removeMember('custom-tool');
     const holderAfter = (await engine.listRoster()).find((m) => m.id === 'holder');
     check(holderAfter.fallbackTo === null, 'removeMember clears dangling fallbackTo pointer');

@@ -241,6 +241,81 @@ ok(!postCompactSearch.some(r => [c1, c2, c3].includes(r.id)), "searchKnowledge e
 const secondCompact = compactKnowledge({ db, project: "compaction-proj", minClusterSize: 3, dryRun: false });
 ok(secondCompact.clustersFound === 0 && secondCompact.canonicalCreated === 0, "compaction is idempotent on already-compacted atoms");
 
+console.log("z-brain: RRF hybrid fusion (lexical + semantic lists)");
+const { sanitizeFtsQuery } = await import("../plugins/z-brain/scripts/lib/search.mjs");
+const RRF_PROJECT = "rrf-proj";
+// Noisy distractors: each shares exactly one prefix token ("hang*" or "collection*") with the query
+// but carries none of the query's engineering concepts (UI freeze, list virtualization).
+const rrfDistractorQuestions = [
+  "Hangar maintenance report exports blank columns",
+  "Hanger SKU codes imported with leading zeros",
+  "Hangtag barcode labels print upside down",
+  "Collections module emails overdue reminders twice",
+  "Collections agent dashboard shows wrong currency",
+  "Debt collections export misses customer phone numbers",
+];
+const rrfDistractorIds = rrfDistractorQuestions.map((question) => insertAtom(db, {
+  project_id: RRF_PROJECT,
+  question,
+  answer: "Unrelated business workflow defect",
+  gotcha_fix: "Fix the export mapping",
+  tags: ["noise"]
+}));
+// Paraphrase target: zero FTS5 token overlap with the query, strong bilingual concept alignment.
+const rrfTargetId = insertAtom(db, {
+  project_id: RRF_PROJECT,
+  trust_level: "verified_fact",
+  question: "WPF window freezes when binding a large ObservableCollection",
+  answer: "ItemsControl renders every row because virtualization is off",
+  gotcha_fix: "Enable VirtualizingStackPanel row virtualization",
+  tags: ["wpf"]
+});
+const rrfQuery = "hang collection";
+const rawFtsRows = db.prepare(
+  `SELECT a.id FROM knowledge_fts f JOIN knowledge_atoms a ON a.id = f.rowid
+   WHERE knowledge_fts MATCH ? AND a.project_id = ? AND a.superseded_by IS NULL ORDER BY f.rank ASC`
+).all(sanitizeFtsQuery(rrfQuery), RRF_PROJECT).map((r) => r.id);
+ok(rawFtsRows.length >= 5, `precondition: raw FTS5 returns >= limit noisy rows (${rawFtsRows.length})`);
+ok(!rawFtsRows.includes(rrfTargetId), "precondition: paraphrase target is absent from raw FTS5 results");
+
+const rrfRes = searchKnowledge({ query: rrfQuery, project: RRF_PROJECT, includeGlobal: false, limit: 5 });
+ok(rrfRes.length > 0 && rrfRes[0].id === rrfTargetId, `strong paraphrase match outranks noisy single-term lexical distractors (top: #${rrfRes[0]?.id})`);
+ok(rrfRes.filter((r) => rrfDistractorIds.includes(r.id)).every((r) => r.score < rrfRes[0].score), "every lexical distractor scores below the paraphrase target");
+
+const exactRes = searchKnowledge({ query: "Hangar maintenance report exports blank columns", project: RRF_PROJECT, includeGlobal: false, limit: 5 });
+ok(exactRes[0]?.id === rrfDistractorIds[0], "exact lexical query still ranks its atom #1");
+const exactTargetRes = searchKnowledge({ query: "WPF window freezes when binding a large ObservableCollection", project: RRF_PROJECT, includeGlobal: false, limit: 5 });
+ok(exactTargetRes[0]?.id === rrfTargetId, "exact question of the paraphrase target ranks #1");
+
+// superseded_by filtering stays intact on the semantic list
+const rrfOldId = insertAtom(db, {
+  project_id: RRF_PROJECT,
+  question: "WPF list freezes when the ObservableCollection grows large",
+  answer: "No UI virtualization on the items panel",
+  gotcha_fix: "Turn on virtualization",
+  tags: ["wpf"]
+});
+ok(supersedeAtom(db, rrfOldId, rrfTargetId) === true, "older paraphrase atom superseded by the target");
+const rrfActive = searchKnowledge({ query: rrfQuery, project: RRF_PROJECT, includeGlobal: false, limit: 10 });
+ok(!rrfActive.some((r) => r.id === rrfOldId), "superseded atom is excluded from fused results by default");
+const rrfWithSuperseded = searchKnowledge({ query: rrfQuery, project: RRF_PROJECT, includeGlobal: false, limit: 10, includeSuperseded: true });
+ok(rrfWithSuperseded.some((r) => r.id === rrfOldId), "superseded atom returns through the semantic list when includeSuperseded: true");
+
+// project scoping stays intact on the semantic list
+const rrfOtherProjectId = insertAtom(db, {
+  project_id: "rrf-other-proj",
+  trust_level: "verified_fact",
+  question: "WPF grid hangs while the ObservableCollection reloads",
+  answer: "Collection change storm without virtualization",
+  gotcha_fix: "Enable virtualization and batch collection updates",
+  tags: ["wpf"]
+});
+const rrfScoped = searchKnowledge({ query: rrfQuery, project: RRF_PROJECT, limit: 10 });
+ok(!rrfScoped.some((r) => r.id === rrfOtherProjectId), "atom from another project never leaks into fused results");
+ok(rrfScoped.every((r) => r.project_id === RRF_PROJECT || r.project_id === "global" || r.scope === "global"), "fused results respect project + global scope");
+const rrfStrict = searchKnowledge({ query: rrfQuery, project: RRF_PROJECT, includeGlobal: false, limit: 10 });
+ok(rrfStrict.every((r) => r.project_id === RRF_PROJECT), "includeGlobal: false keeps fused results inside the project");
+
 // Cleanup
 closeDb();
 fs.rmSync(tempDir, { recursive: true, force: true });

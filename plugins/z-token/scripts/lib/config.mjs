@@ -64,7 +64,11 @@ export const DEFAULT_CONFIG = {
     contextSparse: 1,
     sparseThreshold: 10,
     legacyEncodings: ["windows-1258"],
+    enrichSymbols: false,
+    groupBySymbol: false,
   },
+  failureContext: { enabled: false, includeSnippets: false, maxSnippets: 3, maxLinesPerSnippet: 12, maxTotalBytes: 4096 },
+  hooks: { postToolSymbolContext: false, maxLocations: 8, maxContextBytes: 2048, maxLatencyMs: 10 },
   run: {
     timeoutMs: 600000,
   },
@@ -105,6 +109,33 @@ export function userConfigPath() {
   return zcodeCfg;
 }
 
+function clampInt(val, fallback, min, max) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function normalizeConfig(cfg) {
+  if (cfg?.failureContext && typeof cfg.failureContext === "object") {
+    cfg.failureContext.enabled = cfg.failureContext.enabled === true;
+    cfg.failureContext.includeSnippets = cfg.failureContext.includeSnippets === true;
+    cfg.failureContext.maxSnippets = clampInt(cfg.failureContext.maxSnippets, 3, 0, 20);
+    cfg.failureContext.maxLinesPerSnippet = clampInt(cfg.failureContext.maxLinesPerSnippet, 12, 1, 80);
+    cfg.failureContext.maxTotalBytes = clampInt(cfg.failureContext.maxTotalBytes, 4096, 0, 32768);
+  }
+  if (cfg?.hooks && typeof cfg.hooks === "object") {
+    cfg.hooks.postToolSymbolContext = cfg.hooks.postToolSymbolContext === true;
+    cfg.hooks.maxLocations = clampInt(cfg.hooks.maxLocations, 8, 1, 32);
+    cfg.hooks.maxContextBytes = clampInt(cfg.hooks.maxContextBytes, 2048, 64, 8192);
+    cfg.hooks.maxLatencyMs = clampInt(cfg.hooks.maxLatencyMs, 10, 1, 200);
+  }
+  if (cfg?.search && typeof cfg.search === "object") {
+    cfg.search.enrichSymbols = cfg.search.enrichSymbols === true;
+    cfg.search.groupBySymbol = cfg.search.groupBySymbol === true;
+  }
+  return cfg;
+}
+
 export function loadConfig(scriptDir, cwd) {
   let cfg = mergeConfig(structuredClone(DEFAULT_CONFIG), readJson(path.join(scriptDir, "config.json")) || {});
   const user = readJson(userConfigPath());
@@ -113,5 +144,5 @@ export function loadConfig(scriptDir, cwd) {
     const workspace = readJson(path.join(cwd, ".zero-token.json")) || readJson(path.join(cwd, ".token-diet.json"));
     if (workspace) cfg = mergeConfig(cfg, workspace);
   }
-  return cfg;
+  return normalizeConfig(cfg);
 }
