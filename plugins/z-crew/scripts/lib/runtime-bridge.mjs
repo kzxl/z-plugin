@@ -280,3 +280,43 @@ export async function buildEnrichedContext({
     return null;
   }
 }
+
+export async function selectSkillsForTask({
+  repoPath,
+  prompt,
+  title = '',
+  role = '',
+  allowedFiles = [],
+  skills = 'auto',
+  maxSkills = 2,
+  maxTokens = 450,
+} = {}) {
+  if (skills === false || skills === 'off') return null;
+  if (!prompt || typeof prompt !== 'string') return null;
+  try {
+    const skillMod = await loadCapability('capability:skill-router', { from: import.meta.url });
+    if (!skillMod || typeof skillMod.selectSkills !== 'function') return null;
+    const explicitSkills = Array.isArray(skills) ? skills : null;
+    const res = skillMod.selectSkills({
+      prompt,
+      title,
+      role,
+      allowedFiles,
+      repoPath,
+      maxSkills,
+      maxTokens,
+      explicitSkills,
+    });
+    if (!res || !Array.isArray(res.selected) || res.selected.length === 0 || !res.briefMarkdown) {
+      return null;
+    }
+    return {
+      selected: res.selected,
+      totalTokens: res.totalTokens,
+      briefMarkdown: res.briefMarkdown,
+      latencyMs: res.latencyMs,
+    };
+  } catch {
+    return null;
+  }
+}

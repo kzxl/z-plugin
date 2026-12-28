@@ -1,0 +1,8 @@
+{
+  "name": "z-skill",
+  "description": "Curated multi-domain engineering skill library with deterministic <2ms multi-signal routing and L1 token-capped brief injection.",
+  "version": "1.23.0",
+  "author": {
+    "name": "kzxl"
+  }
+}

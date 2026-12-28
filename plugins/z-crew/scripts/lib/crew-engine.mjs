@@ -9,7 +9,7 @@ import { runArtifactGc } from './gc.mjs';
 import { syncInboxHintFile } from './inbox.mjs';
 import { isCommandTrusted, loadRepoConfig, loadTrustStore, revokeRepoTrust, trustRepoCommands } from './repo-config.mjs';
 import { RefineryQueue } from './refinery.mjs';
-import { buildEnrichedContext } from './runtime-bridge.mjs';
+import { buildEnrichedContext, selectSkillsForTask } from './runtime-bridge.mjs';
 import { CrewScheduler, findPathLeaseConflict, pathsOverlap } from './scheduler.mjs';
 import { advanceTeam, decideTeam, isTeamActive, planTeam, startPreflight } from './team-workflow.mjs';
 import { appendRawLog, writePromptFile } from './db.mjs';
@@ -121,6 +121,7 @@ export function buildTaskBrief({
   teamSuggestions,
   teamDirective,
   enrichedBrief,
+  skillBrief,
 }) {
   const lines = [];
 
@@ -140,6 +141,12 @@ export function buildTaskBrief({
   if (enrichedBrief && !isResume) {
     lines.push('Repository intelligence brief (auto-enriched, capped):');
     lines.push(enrichedBrief.trim());
+    lines.push('');
+  }
+
+  if (skillBrief && !isResume) {
+    lines.push('Selected tactical skills (auto-routed, L1 capped):');
+    lines.push(skillBrief.trim());
     lines.push('');
   }
 
@@ -1121,6 +1128,13 @@ export class CrewEngine extends EventEmitter {
     const failoverOnIdle = Boolean(input.failoverOnIdle);
     const allowOverlap = Boolean(input.allowOverlap);
     const enrichBrief = Boolean(input.enrichBrief ?? repoCfg.config?.enrichBrief ?? false);
+    const rawSkills = input.skills ?? repoCfg.config?.skills ?? 'auto';
+    const skills =
+      rawSkills === false || rawSkills === 'off'
+        ? false
+        : Array.isArray(rawSkills)
+          ? rawSkills.map((s) => String(s || '').trim()).filter(Boolean)
+          : 'auto';
     const onComplete = normalizeOnComplete(input.onComplete);
     const mergeStrategy = normalizeAutoMergeStrategy(input.mergeStrategy);
     const sessionKey =
@@ -1139,6 +1153,7 @@ export class CrewEngine extends EventEmitter {
       failoverOnIdle,
       allowOverlap,
       enrichBrief,
+      skills,
       onComplete,
       mergeStrategy,
       sessionKey,
@@ -1387,6 +1402,7 @@ export class CrewEngine extends EventEmitter {
         queuePriority: slice.queuePriority,
         allowOverlap: input.allowOverlap !== undefined ? Boolean(input.allowOverlap) || item.allowOverlap : item.allowOverlap,
         enrichBrief: slice.enrichBrief !== undefined ? slice.enrichBrief : input.enrichBrief,
+        skills: slice.skills !== undefined ? slice.skills : input.skills,
         onComplete: slice.onComplete !== undefined ? slice.onComplete : input.onComplete,
         mergeStrategy: slice.mergeStrategy !== undefined ? slice.mergeStrategy : input.mergeStrategy,
         sessionKey: slice.sessionKey !== undefined ? slice.sessionKey : input.sessionKey,
@@ -1690,6 +1706,26 @@ export class CrewEngine extends EventEmitter {
       job.dispatchOpts?.enrichBrief && !isResume
         ? await buildEnrichedContext({ repoPath: job.repoPath, prompt: rawPrompt, allowedFiles })
         : null;
+    const skillOpt = job.dispatchOpts?.skills ?? 'auto';
+    const skillResult =
+      skillOpt !== false && !isResume
+        ? await selectSkillsForTask({
+            repoPath: job.repoPath,
+            prompt: rawPrompt,
+            title: job.title || '',
+            role: job.requestedRole || member.roles?.[0] || '',
+            allowedFiles,
+            skills: skillOpt,
+          })
+        : null;
+    if (skillResult?.selected?.length) {
+      this.emitAndStoreEvent(
+        jobId,
+        'status',
+        `Skills equipped: ${skillResult.selected.map((s) => s.id).join(', ')} (~${skillResult.totalTokens} tok, ${skillResult.latencyMs}ms)`,
+        { skills: skillResult.selected.map((s) => s.id), totalTokens: skillResult.totalTokens },
+      );
+    }
     const useNativeResume = Boolean(isResume && driver.capabilities.resume && job.sessionId && !failoverNote);
     const team = job.team?.kind === 'root' ? job.team : null;
     const wrappedPrompt = buildTaskBrief({
@@ -1706,6 +1742,7 @@ export class CrewEngine extends EventEmitter {
       teamSuggestions: team?.directive ? team.acceptedSuggestions ?? team.suggestions : team?.suggestions,
       teamDirective: team?.directive,
       enrichedBrief,
+      skillBrief: skillResult?.briefMarkdown || null,
     });
 
     const promptFilePath = writePromptFile(this.db.dataDir, jobId, turn, wrappedPrompt);
