@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { isLinkedWorktree } from "./linked-worktree.mjs";
+import { enrichFailureContext } from "./test-runner.mjs";
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".vs", "bin", "obj", "packages", "TestResults"]);
 
@@ -237,6 +238,30 @@ export function compactBuildLog(text, opts = {}) {
   return out.join("\n");
 }
 
+function isAncestorDir(ancestor, child) {
+  const rel = path.relative(path.resolve(ancestor), path.resolve(child));
+  return Boolean(rel) && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+export function resolveFailureWorkspaceRoot(project, opts = {}) {
+  if (opts.workspaceRoot) return path.resolve(opts.workspaceRoot);
+  const resolvedProject = path.resolve(project);
+  let dir = path.dirname(resolvedProject);
+  for (let i = 0; i < 8; i++) {
+    try {
+      const entries = fs.readdirSync(dir);
+      if (entries.some((e) => /\.(?:sln|slnx)$/i.test(e))) return dir;
+      if (entries.includes(".git")) return dir;
+    } catch {}
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  if (opts.cwd && isAncestorDir(opts.cwd, resolvedProject)) return path.resolve(opts.cwd);
+  if (isAncestorDir(process.cwd(), resolvedProject)) return path.resolve(process.cwd());
+  return path.dirname(resolvedProject);
+}
+
 export function runBuild(opts = {}, cfg = {}) {
   const project = findProject(opts.project || opts.cwd || process.cwd());
   if (!project) return { text: "build: no .sln/.csproj found under the working directory." };
@@ -269,17 +294,25 @@ export function runBuild(opts = {}, cfg = {}) {
     fs.writeFileSync(logFile, text);
   } catch {}
 
-  const compact = compactBuildLog(text, { ...opts, failed: res.status !== 0 });
+  const failed = Boolean(res.error) || res.status !== 0;
+  const compact = compactBuildLog(text, { ...opts, failed });
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   const status = res.error ? `FAILED (${res.error.code || res.error.message})` : res.status === 0 ? "ok" : `FAILED (exit ${res.status ?? "?"})`;
   const kb = (Buffer.byteLength(text) / 1024).toFixed(0);
   const timing = res.error?.code === "ETIMEDOUT" ? ` | timed out after ${Math.round(timeout / 1000)}s` : "";
+  const fcCfg = cfg?.failureContext;
+  const failureContext =
+    failed && fcCfg?.enabled === true
+      ? enrichFailureContext(text, { ...fcCfg, workspaceRoot: resolveFailureWorkspaceRoot(project, opts) })
+      : null;
+  const fcSection = failureContext?.text ? `\n\n## Failure Symbol Context\n${failureContext.text}` : "";
   return {
     text:
       `build ${status} in ${seconds}s${timing} | ${plan.toolchain} | project: ${path.basename(project)}\n` +
-      `full log: ${path.relative(process.cwd(), logFile)} (${kb} KB)\n\n${compact}`,
+      `full log: ${path.relative(process.cwd(), logFile)} (${kb} KB)\n\n${compact}${fcSection}`,
     status: res.status,
     toolchain: plan.toolchain,
     style: plan.style,
+    ...(failureContext?.matches?.length ? { failureContext } : {}),
   };
 }

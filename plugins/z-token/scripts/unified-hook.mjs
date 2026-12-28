@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "./lib/config.mjs";
 import { appendLedger } from "./lib/ledger.mjs";
 import { evaluateTokenGuard, checkLoopAntigravity, checkLoopPost } from "./lib/guard-core.mjs";
+import { buildSymbolContextForShell } from "./lib/test-runner.mjs";
 import { loadCapability, loadRuntimeModule } from "./lib/capability-loader.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -226,6 +227,22 @@ async function runPost(ev, isAntigravity, cwd, tool, input) {
     const h = await loadHarnessModules();
     const harvestMsg = typeof h?.checkHarvestAdvice === "function" ? h.checkHarvestAdvice(ev, input) : null;
     if (harvestMsg) contexts.push(harvestMsg);
+    if (cfg?.hooks?.postToolSymbolContext === true) {
+      const tr = ev.tool_result ?? ev.tool_response;
+      const outText =
+        typeof tr === "string"
+          ? tr
+          : [tr?.output, tr?.stdout, tr?.stderr].filter(Boolean).join("\n");
+      const exitCode = typeof tr?.exit_code === "number" ? tr.exit_code : typeof tr?.exitCode === "number" ? tr.exitCode : null;
+      const symCtx = buildSymbolContextForShell({
+        command: input.command || input.CommandLine || "",
+        output: outText,
+        workspaceRoot: cwd,
+        cfg,
+        exitCode,
+      });
+      if (symCtx) contexts.push(symCtx);
+    }
   }
 
   if (contexts.length > 0) {

@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "./lib/config.mjs";
 import { appendLedger } from "./lib/ledger.mjs";
 import { evaluateTokenGuard, checkLoopAntigravity, checkLoopPost } from "./lib/guard-core.mjs";
+import { buildSymbolContextForShell } from "./lib/test-runner.mjs";
 import { loadCapability, loadRuntimeModule } from "./lib/capability-loader.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -304,6 +305,17 @@ async function main() {
         { command }
       );
       if (harvestMsg) contexts.push(harvestMsg);
+    }
+
+    if (cfg?.hooks?.postToolSymbolContext === true && output.trim()) {
+      const symCtx = buildSymbolContextForShell({
+        command,
+        output,
+        workspaceRoot: cwd,
+        cfg,
+        exitCode: outcome.conclusive ? (outcome.passed ? 0 : (outcome.exitCode ?? 1)) : null,
+      });
+      if (symCtx) contexts.push(symCtx);
     }
 
     if (contexts.length) {

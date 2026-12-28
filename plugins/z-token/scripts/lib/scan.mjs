@@ -642,24 +642,44 @@ export function search(opts) {
     }
     const from = Math.max(0, hit.lineIdx - ctxLines);
     const to = Math.min(hit.rows.length - 1, hit.lineIdx + ctxLines);
+    const wsRoot = path.resolve(opts.workspaceRoot || process.cwd());
+    const wantEnrich = opts.enrichSymbols === true || opts.groupBySymbol === true;
     for (let j = from; j <= to; j++) {
       let suffix = "";
-      if (j === hit.lineIdx && (opts.enrichSymbols === true || opts.groupBySymbol === true)) {
-        const abs = path.resolve(process.cwd(), hit.rel);
-        const code = /\.(cs|ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|swift|c|cc|cpp|h|hpp)$/i.test(hit.rel);
+      if (j === hit.lineIdx && wantEnrich) {
+        const abs = hit.file ? path.resolve(hit.file) : path.resolve(wsRoot, hit.rel);
+        const relRaw = path.relative(wsRoot, abs);
+        const relNorm = relRaw.split(path.sep).join("/");
+        const isInsideWs = Boolean(relNorm) && relNorm !== ".." && !relNorm.startsWith("../") && !path.isAbsolute(relRaw);
+        const fileKey = isInsideWs ? relNorm : hit.rel.split(path.sep).join("/");
+        const code = CODE_EXT.has(path.extname(abs).toLowerCase());
         let sym = null;
         if (code) {
           if (!symbolByFile.has(abs)) {
             let syms = [];
-            try { syms = extractFileSymbols(fs.readFileSync(abs, "utf8")); } catch {}
+            try {
+              const st = fs.statSync(abs);
+              if (st.size <= 2_000_000) {
+                const raw = fs.readFileSync(abs, "utf8");
+                if (!raw.includes("\0")) {
+                  syms = extractFileSymbols(raw);
+                  if (isInsideWs) {
+                    try { storeSymbolsForFile(wsRoot, fileKey, syms, st.mtimeMs); } catch {}
+                  }
+                }
+              }
+            } catch {}
             symbolByFile.set(abs, syms);
           }
-          const containing = symbolByFile.get(abs).filter(s => Number(s.line) <= j + 1 && Number(s.endLine || s.line) >= j + 1).sort((a,b) => (a.endLine-a.line)-(b.endLine-b.line));
+          const syms = symbolByFile.get(abs);
+          const lineNo = j + 1;
+          const containing = syms
+            .filter((s) => Number(s.line) <= lineNo && Number(s.endLine || s.line) >= lineNo)
+            .sort((a, b) => (Number(a.endLine || a.line) - Number(a.line)) - (Number(b.endLine || b.line) - Number(b.line)));
           sym = containing[0]?.name || null;
         }
-        const file = path.relative(path.resolve(opts.workspaceRoot || process.cwd()), abs).split(path.sep).join("/");
-        const address = `${file}:${j + 1}${sym ? `::${sym}` : ""}`;
-        enrichedMatches.push({ file, line: j + 1, text: hit.rows[j], symbol: sym, address });
+        const address = `${fileKey}:${j + 1}${sym ? `::${sym}` : ""}`;
+        enrichedMatches.push({ file: fileKey, line: j + 1, text: hit.rows[j], symbol: sym, address });
         if (opts.enrichSymbols === true && sym) suffix = `::${sym}`;
       }
       const prefix = j === hit.lineIdx ? `${hit.rel}:${j + 1}${suffix}: ` : `  ${j + 1}| `;
@@ -700,7 +720,7 @@ export function search(opts) {
 
       if (resolvedContext === null) {
         if (pendingHits.length < maxMatches) {
-          pendingHits.push({ rel, encoding, legacy, rows, lineIdx: i });
+          pendingHits.push({ file: f, rel, encoding, legacy, rows, lineIdx: i });
         }
         if (totalMatches > sparseThreshold) {
           resolvedContext = Math.min(defaultContext, 5);
@@ -718,7 +738,7 @@ export function search(opts) {
       if (matches >= maxMatches) continue;
       matches++;
       hitFiles.add(rel);
-      if (!renderHit({ rel, encoding, legacy, rows, lineIdx: i }, resolvedContext)) {
+      if (!renderHit({ file: f, rel, encoding, legacy, rows, lineIdx: i }, resolvedContext)) {
         break;
       }
     }
@@ -744,9 +764,23 @@ export function search(opts) {
   const result = { text, stats: { matches, totalMatches, contextLines: resolvedContext ?? 0 } };
   if (opts.enrichSymbols === true || opts.groupBySymbol === true) result.matches = enrichedMatches;
   if (opts.groupBySymbol === true) {
-    const tree = {};
-    for (const m of enrichedMatches) { const bucket = m.symbol || (m.file ? "(top-level)" : "(unresolved)"); tree[m.file] ||= {}; tree[m.file][bucket] ||= { references: 0, matches: [] }; tree[m.file][bucket].references++; tree[m.file][bucket].matches.push({ line: m.line, text: m.text }); }
-    result.text += `\n\n## References\n${JSON.stringify(tree, null, 2)}`;
+    const tree = Object.create(null);
+    for (const m of enrichedMatches) {
+      const bucket = m.symbol || (m.file ? "(top-level)" : "(unresolved)");
+      if (!tree[m.file]) tree[m.file] = Object.create(null);
+      if (!tree[m.file][bucket]) tree[m.file][bucket] = { references: 0, matches: [] };
+      tree[m.file][bucket].references++;
+      tree[m.file][bucket].matches.push({ line: m.line, text: m.text });
+    }
+    const refLines = [];
+    for (const [f, groups] of Object.entries(tree).sort(([a], [b]) => a.localeCompare(b))) {
+      refLines.push(f);
+      for (const [sym, info] of Object.entries(groups).sort(([a], [b]) => a.localeCompare(b))) {
+        const ls = info.matches.map((x) => `L${x.line}`).join(", ");
+        refLines.push(`  ${sym} (${info.references}): ${ls}`);
+      }
+    }
+    result.text += `\n\n## References\n${refLines.join("\n")}`;
     result.references = tree;
   }
   return result;

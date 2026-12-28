@@ -293,6 +293,15 @@ try {
   assert.strictEqual(delRes.found, false, "Deleted symbol must not be returned");
   console.log("  ok   handles file deletion gracefully without throwing");
 
+  // 7. Enriched search over 500-file repo stays bounded & cache-backed
+  const { search } = await import("../plugins/z-token/scripts/lib/scan.mjs");
+  const tEnr0 = performance.now();
+  const enrRes = search({ pattern: "CalculateVatDiscount", path: TEST_DIR, workspaceRoot: TEST_DIR, enrichSymbols: true, maxMatches: 10 });
+  const enrMs = performance.now() - tEnr0;
+  assert.ok(Array.isArray(enrRes.matches) && enrRes.matches.length >= 1, "Enriched search finds symbol in 500-file repo");
+  assert.ok(enrRes.matches.some((m) => m.symbol === "CalculateVatDiscount"), "Enriched search resolves enclosing symbol name");
+  console.log(`  ok   500-file enriched search resolved in ${enrMs.toFixed(1)}ms`);
+
   console.log("\n=== ALL LARGE REPO SYMBOL CACHE TESTS PASSED SUCCESSFULLY! ===");
 } finally {
   // Cleanup test fixture

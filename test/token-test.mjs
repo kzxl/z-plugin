@@ -340,6 +340,88 @@ namespace Enterprise.Orders {
   assert.ok(/^\s*18\s+export const buildReport = async \(/m.test(tsOutline), "TS multiline export const arrow must start at line 18");
   assert.ok(/^\s*26\s+public async dispatchOrder\(/m.test(tsOutline), "TS multiline class method must start at line 26");
   console.log("  ok   Multiline C# & TypeScript outline folding and line numbers verified");
+
+  // 7. SWElsp Pillar 1: Default-off parity, enrichSymbols & groupBySymbol
+  assert.strictEqual(DEFAULT_CONFIG.search.enrichSymbols, false, "search.enrichSymbols defaults off");
+  assert.strictEqual(DEFAULT_CONFIG.search.groupBySymbol, false, "search.groupBySymbol defaults off");
+  assert.strictEqual(DEFAULT_CONFIG.failureContext.enabled, false, "failureContext.enabled defaults off");
+  assert.strictEqual(DEFAULT_CONFIG.hooks.postToolSymbolContext, false, "hooks.postToolSymbolContext defaults off");
+
+  const enrichFile = path.join(tempWs, "EnrichTarget.cs");
+  fs.writeFileSync(
+    enrichFile,
+    [
+      "namespace Demo {",
+      "  public class BillingService {",
+      "    public decimal ComputeTotal(decimal amount) {",
+      "      var needleVal = amount * 1.1m;",
+      "      return needleVal;",
+      "    }",
+      "    public void Helper(decimal x) {",
+      "      var fn = (decimal y) => needleValHelper(y);",
+      "      void Local() { var needleVal = x; }",
+      "    }",
+      "  }",
+      "}",
+    ].join("\n"),
+    "utf8"
+  );
+  const mdFile = path.join(tempWs, "notes.md");
+  fs.writeFileSync(mdFile, "Docs mention needleVal here.\n", "utf8");
+
+  clearCaches();
+  const flatRes = search({ pattern: "needleVal", path: tempWs, workspaceRoot: tempWs, cacheTtlMs: 0 });
+  assert.strictEqual(flatRes.matches, undefined, "Default search must not emit enriched matches array");
+  assert.ok(!flatRes.text.includes("::ComputeTotal"), "Default search text must stay unannotated");
+
+  const enrichedRes = search({ pattern: "needleVal", path: tempWs, workspaceRoot: tempWs, enrichSymbols: true, cacheTtlMs: 0 });
+  assert.ok(Array.isArray(enrichedRes.matches) && enrichedRes.matches.length >= 2, "Enriched search returns matches metadata");
+  const csHit = enrichedRes.matches.find((m) => m.file.endsWith("EnrichTarget.cs") && m.line === 4);
+  assert.ok(csHit && csHit.symbol === "ComputeTotal", `Expected ComputeTotal enclosing symbol, got ${JSON.stringify(csHit)}`);
+  assert.ok(enrichedRes.text.includes("::ComputeTotal"), "Enriched text appends ::EnclosingSymbol");
+  const mdHit = enrichedRes.matches.find((m) => m.file.endsWith("notes.md"));
+  assert.ok(mdHit && mdHit.symbol === null, "Non-code .md match keeps null symbol");
+
+  const groupedRes = search({ pattern: "needleVal", path: tempWs, workspaceRoot: tempWs, groupBySymbol: true, cacheTtlMs: 0 });
+  assert.ok(groupedRes.references && groupedRes.text.includes("## References"), "groupBySymbol emits reference tree");
+  const csRefKeys = Object.keys(groupedRes.references).filter((k) => k.endsWith("EnrichTarget.cs"));
+  assert.ok(csRefKeys.length === 1 && groupedRes.references[csRefKeys[0]].ComputeTotal?.references >= 1, "Reference tree groups matches under enclosing symbol");
+
+  // groupBySymbol must not crash on Object.prototype property names (constructor, toString)
+  const protoFile = path.join(tempWs, "ProtoClass.js");
+  fs.writeFileSync(
+    protoFile,
+    [
+      "export class Widget {",
+      "  constructor(x) {",
+      "    this.needleProto = x;",
+      "  }",
+      "  toString() {",
+      "    return String(this.needleProto);",
+      "  }",
+      "}",
+    ].join("\n"),
+    "utf8"
+  );
+  const protoGrouped = search({ pattern: "needleProto", path: tempWs, workspaceRoot: tempWs, groupBySymbol: true, cacheTtlMs: 0 });
+  assert.ok(protoGrouped.text.includes("## References") && protoGrouped.text.includes("constructor"), "groupBySymbol handles constructor/toString without throwing");
+
+  // Enriched search targeting an outside directory must not pollute workspaceRoot's symbol cache
+  const otherRepo = fs.mkdtempSync(path.join(os.tmpdir(), "z-token-other-"));
+  try {
+    fs.writeFileSync(
+      path.join(otherRepo, "external.js"),
+      "export function onlyInOtherRepo() { return 'externalNeedle'; }\n",
+      "utf8"
+    );
+    search({ pattern: "externalNeedle", path: otherRepo, workspaceRoot: tempWs, enrichSymbols: true, cacheTtlMs: 0 });
+    const leaked = readSymbol(tempWs, "onlyInOtherRepo");
+    assert.ok(!leaked.text.includes("externalNeedle") && !leaked.text.includes("onlyInOtherRepo() {"), `out-of-workspace symbol must not leak into cache (got: ${leaked.text})`);
+  } finally {
+    try { fs.rmSync(otherRepo, { recursive: true, force: true }); } catch {}
+  }
+
+  console.log("  ok   SWElsp search enrichment, default-off parity & groupBySymbol verified");
 } finally {
   try { fs.rmSync(tempWs, { recursive: true, force: true }); } catch {}
 }
